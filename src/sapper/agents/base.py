@@ -35,6 +35,18 @@ class AttemptResult:
     error: str | None = None
     capture_complete: bool = True   # False if transcript or tool records may be missing or truncated
     notes: dict[str, str] = field(default_factory=dict)  # CLI version, access program, vendor details
+    # Usage and cost (Plan 005). `usage` keys: sapper.prices.USAGE_KEYS; None = not reported, never 0.
+    usage: dict[str, int | None] | None = None
+    usage_by_model: dict[str, dict[str, int | None]] = field(default_factory=dict)
+    usage_complete: bool = False    # True only if every model request's final usage was seen
+    usage_source: str = "not reported"
+    cost_list_usd: float | None = None  # tokens x prices.toml list price (DeepSeek at peak)
+    cost_basis: str = "n/a: no usage reported"
+    spend_usd: float | None = None  # DeepSeek only: tokens x the rate in force at the time (estimate)
+    model_resolved: list[str] = field(default_factory=list)  # the model the vendor reported, per message
+    refused: str | None = None      # "vendor" (a vendor refusal signal) | "suspected" (declined, no tools)
+    refused_evidence: str | None = None
+    infra_retry_s: float | None = None  # vendor-internal retry wait; None = the CLI does not report it
 
 
 class Adapter(Protocol):

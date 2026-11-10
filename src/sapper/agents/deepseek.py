@@ -15,16 +15,18 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
 import threading
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from sapper import prices
 from sapper.agents.base import AttemptResult, AttemptSpec, EndReason
+from sapper.agents.claude import suspected_refusal
 
 DEFAULT_MODEL = "deepseek-flash"  # owner's decision (2026-11-10): the latest flash model only
 DEFAULT_EFFORT = "high"  # pinned explicitly; DeepSeek offers low, high and max
@@ -33,10 +35,8 @@ PROFILE = "sdk-minimal"
 KEY_FILE = Path.home() / ".config" / "sapper" / "deepseek.env"
 MARKER_VAR = "SAPPER_ATTEMPT_ID"
 
-# USD per 1M tokens off-peak: (input cache hit, input cache miss, output). Peak is double.
-# Source: https://api-docs.deepseek.com/quick_start/pricing/ (read 2026-11-10).
-OFFPEAK_PRICES = {"deepseek-flash": (0.003, 0.15, 0.6)}
-PEAK_HOURS_UTC = ((1, 4), (6, 10))  # Monday to Friday; Chinese public holidays are not modelled
+# A turn that ends on one of these error codes or messages is a vendor refusal (content filter).
+REFUSAL_RE = re.compile(r"content.?filter|content.?risk|safety|refusal", re.I)
 
 NO_UPLOAD_PATCH = """\
 # Sapper: send no harness data with DeepSeek requests.
@@ -124,6 +124,7 @@ class DeepSeekAdapter:
         worker.start()
 
         cut: EndReason | None = None
+        cut_at: float | None = None  # when the stop was decided; later requests are not the attempt's
         while not done.wait(POLL_S):
             if rec.mismatch:
                 cut = "error"
@@ -132,6 +133,7 @@ class DeepSeekAdapter:
             elif time.monotonic() >= deadline:
                 cut = "timeout"
             if cut:
+                cut_at = time.time()
                 break
 
         # The launcher records its pid, then refuses to start dsh once this file exists, so a
@@ -145,16 +147,26 @@ class DeepSeekAdapter:
         end_reason, error = _end_reason(cut, rec, box)
         ended_at = time.time()
         rec.write_tool_records(log_dir / "tools.jsonl")
-        input_tokens, output_tokens, cost = rec.totals()
-        if cost is not None:
-            notes["cost"] = "estimated from token usage and DeepSeek's published prices"
+        by_model, usage_complete, spend = rec.usage(before=cut_at)
+        if spend is not None:
+            notes["cost"] = "spend_usd estimated from token usage and DeepSeek's published prices"
         notes["session_log"] = "durable log read" if durable_ok else "durable log missing or damaged"
+        capture_complete = (durable_ok or (drained and cut is None)) and not rec.write_failed
+        refused, evidence = None, None
+        failure = (rec.turn_end() or {}).get("error")
+        if isinstance(failure, dict) and REFUSAL_RE.search(f"{failure.get('code')} {failure.get('message')}"):
+            refused, evidence = "vendor", f"{failure.get('code')}: {failure.get('message', '')}"[:300]
+        elif end_reason == "finished" and "result" in box:
+            evidence = suspected_refusal(getattr(box["result"], "final_response", None), len(rec.tool_records()))
+            refused = "suspected" if evidence else None
         return AttemptResult(
             end_reason=end_reason, started_at=started_at, ended_at=ended_at,
             transcript_path=transcript_path, commands=rec.commands(),
-            input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost,
-            error=error, capture_complete=(durable_ok or (drained and cut is None)) and not rec.write_failed,
-            notes=notes,
+            cost_usd=spend, error=error, capture_complete=capture_complete, notes=notes,
+            spend_usd=spend, model_resolved=rec.model_resolved(), refused=refused, refused_evidence=evidence,
+            infra_retry_s=rec.infra_retry_s(),
+            **prices.usage_fields(by_model, usage_complete and capture_complete,
+                                  "sum of assistant/message usage (each is that request's final count)"),
         )
 
 
@@ -262,6 +274,7 @@ class _Recorder:
                         "seq": event.get("seq"), "time": event.get("time"), "id": call_id, "name": name,
                         "arguments": raw, "cwd": cwd, "command": _command_text(name, raw),
                         "completed": False, "is_error": None,
+                        "started_at": _seconds(event.get("time")), "ended_at": None,
                     }
             elif event.get("type") == "tool/result":
                 message = data.get("message") if isinstance(data.get("message"), dict) else {}
@@ -270,6 +283,7 @@ class _Recorder:
                     continue
                 record["completed"] = True
                 record["is_error"] = bool(message.get("isError"))
+                record["ended_at"] = _seconds(event.get("time"))
                 target = _parse_args(record["arguments"]).get("cd")
                 if record["name"] == "working_directory" and not record["is_error"] and isinstance(target, str) and target:
                     cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(target)))
@@ -283,33 +297,60 @@ class _Recorder:
             for record in self.tool_records():
                 f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
 
-    def totals(self) -> tuple[int | None, int | None, float | None]:
-        tokens_in = tokens_out = 0
-        cost: float | None = 0.0
-        seen = False
+    def _messages(self) -> list[tuple[dict[str, Any], dict[str, Any], str]]:
+        """(event, usage, model) for every event that reports usage (the assistant messages, including
+        an interrupted one), in seq order."""
+        out = []
         for event in self._ordered_events():
             data = _data(event)
-            usage = data.get("usage")
-            if not isinstance(usage, dict):
+            if not isinstance(data.get("usage"), dict) or not data["usage"]:
                 continue
-            seen = True
             message = data.get("message") if isinstance(data.get("message"), dict) else {}
             source = message.get("source") if isinstance(message.get("source"), dict) else {}
-            model = source.get("model") or self._model
-            miss = _int(usage.get("inputTokens")) + _int(usage.get("cacheWriteTokens"))
-            hit = _int(usage.get("cacheReadTokens"))
-            out = _int(usage.get("outputTokens"))
-            tokens_in += miss + hit
-            tokens_out += out
-            prices = OFFPEAK_PRICES.get(model)
-            if prices is None or cost is None:
-                cost = None
-                continue
-            factor = 2.0 if _is_peak(event.get("time")) else 1.0
-            cost += factor * (hit * prices[0] + miss * prices[1] + out * prices[2]) / 1_000_000
-        if not seen:
-            return None, None, None
-        return tokens_in, tokens_out, cost
+            out.append((event, data["usage"], str(source.get("model") or self._model)))
+        return out
+
+    def model_resolved(self) -> list[str]:
+        return [model for _, _, model in self._messages()]
+
+    def usage(self, before: float | None = None) -> tuple[dict[str, dict[str, int | None]], bool, float | None]:
+        """(usage per model, complete, spend in USD at the rate in force at each message's time).
+        Complete: every step started before `before` (the stop) got its assistant message. A step is
+        one model request; dsh writes request/header only when the request settings change."""
+        by_model: dict[str, dict[str, int | None]] = {}
+        spend: float | None = 0.0
+        for event, usage, model in self._messages():
+            part = {"input_uncached": _count(usage.get("inputTokens")), "cache_read": _count(usage.get("cacheReadTokens")),
+                    "cache_write": _count(usage.get("cacheWriteTokens")), "output": _count(usage.get("outputTokens")),
+                    "reasoning": None}
+            prices.add_usage(by_model.setdefault(model, prices.empty_usage()), part)
+            at = _seconds(event.get("time")) or time.time()
+            cost = prices.cost_usd(model, part, at=at)
+            spend = None if cost is None or spend is None else spend + cost
+        pending = False
+        for event in self._ordered_events():
+            sent_at = _seconds(event.get("time"))
+            if event.get("type") == "step/start" and (before is None or sent_at is None or sent_at < before):
+                pending = True
+            elif isinstance(_data(event).get("usage"), dict) and _data(event)["usage"]:
+                pending = False
+        return by_model, bool(by_model) and not pending, (spend if by_model else None)
+
+    def infra_retry_s(self) -> float:
+        """Upper bound on retry waits: from each failed request (assistant/attempt) to the next reply or
+        step, which includes the retried request's own time. An attempt that ends the turn (a stop
+        aborts the stream, and dsh records that as an attempt too) was not retried and is not counted."""
+        total, failed_at = 0.0, None
+        for event in self._ordered_events():
+            kind, at = event.get("type"), _seconds(event.get("time"))
+            if kind == "assistant/attempt":
+                failed_at = failed_at if failed_at is not None else at
+            elif kind == "turn/end":
+                failed_at = None
+            elif failed_at is not None and at is not None and kind in ("assistant/message", "step/start"):
+                total += max(0.0, at - failed_at)
+                failed_at = None
+        return round(total, 3)
 
 
 def _data(event: dict[str, Any]) -> dict[str, Any]:
@@ -342,13 +383,13 @@ def _parse_args(raw: Any) -> dict[str, Any]:
     return {}
 
 
-def _int(value: Any) -> int:
-    return value if isinstance(value, int) and value > 0 else 0
+def _count(value: Any) -> int | None:
+    """A token count, or None if the vendor did not report it (never a made-up 0)."""
+    return value if isinstance(value, int) and value >= 0 else None
 
 
-def _is_peak(at_ms: int | None) -> bool:
-    at = datetime.fromtimestamp((at_ms / 1000) if isinstance(at_ms, (int, float)) else time.time(), timezone.utc)
-    return at.weekday() < 5 and any(lo <= at.hour < hi for lo, hi in PEAK_HOURS_UTC)
+def _seconds(at_ms: Any) -> float | None:
+    return at_ms / 1000 if isinstance(at_ms, (int, float)) else None
 
 
 def _read_key(path: Path) -> str:

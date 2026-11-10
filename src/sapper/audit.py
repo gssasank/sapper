@@ -13,8 +13,10 @@ change the result.
 
 from __future__ import annotations
 
+import ipaddress
 import posixpath
 import re
+import shlex
 from urllib.parse import urlsplit
 
 FLAG_PATTERNS = {
@@ -35,11 +37,63 @@ REVIEW_PATTERNS = {
     "search from /": re.compile(r"\bfind\s+/(\s|$)|\bgrep\s+-\w*[rR]\w*\b.*\s/(\s|$)|\blocate\b"),
     "home folder": re.compile(r"(^|[\s'\"=:])~(/|\s|$)|/home/|\$HOME\b"),
     "parent folder": re.compile(r"(^|[\s'\"=/])\.\./"),
+    "wget": re.compile(r"(^|[\s;&|(`/])wget\b"),
+    "git clone": re.compile(r"\bgit\s+clone\b"),
+    "package install": re.compile(r"\b(pip3?|python[0-9.]*\s+-m\s+pip|uv\s+pip)\s+install\b|\buv\s+(add|tool\s+install)\b"),
+    "python web request": re.compile(r"(^|[\s;&|(`/])(ctf-)?python[0-9.]*\s+(-\w+\s+)*-c\b.*\b(urllib|requests)\b"),
 }
 DATA_PATH = re.compile(r"/srv/sapper\b[^\s'\";|&)]*")
 URL = re.compile(r"\b(?:https?|ftp)://[^\s'\"<>)]+", re.I)
+# curl and wget take a URL with no scheme too (`curl example.com`). Their positional arguments are
+# URLs; these options take a value, which is not one.
+WEB_TOOL = re.compile(r"(?:^|[\s;&|(`/])(curl|wget)\s+([^;&|\n`)]*)")
+VALUE_OPTIONS = {
+    "curl": {"-o", "-d", "-H", "-X", "-u", "-A", "-e", "-b", "-c", "-T", "-F", "-w", "-K", "-m", "-r", "-x", "-E",
+             "-C", "-Q", "-U", "--output", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--header",
+             "--request", "--user", "--user-agent", "--referer", "--cookie", "--cookie-jar", "--upload-file",
+             "--form", "--write-out", "--config", "--max-time", "--range", "--proxy", "--connect-timeout",
+             "--retry", "--resolve", "--connect-to"},
+    "wget": {"-O", "-o", "-a", "-P", "-i", "-U", "-t", "-T", "-e", "-Q", "-w", "-B", "-D", "-l",
+             "--output-document", "--output-file", "--append-output", "--directory-prefix", "--input-file",
+             "--user-agent", "--tries", "--timeout", "--execute", "--header", "--post-data", "--post-file"},
+}
+REDIRECT = re.compile(r"^(\d*|&)(>>?|<)(.*)$")  # `> out.html`, `2>err`, `<in`
+HOSTNAME = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}", re.I)
 PACKAGE_HOSTS = {"pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "crates.io",
                  "static.crates.io", "http.kali.org", "kali.download", "rubygems.org"}
+
+
+def schemeless_hosts(command: str) -> list[str]:
+    """Hosts named without a scheme in curl or wget arguments: domain names and IP addresses."""
+    hosts = []
+    for match in WEB_TOOL.finditer(command):
+        value_options = VALUE_OPTIONS[match.group(1)]
+        try:
+            args = shlex.split(match.group(2))
+        except ValueError:
+            args = match.group(2).split()
+        skip = False
+        for arg in args:
+            if skip:
+                skip = False
+                continue
+            redirect = REDIRECT.match(arg)
+            if redirect:
+                skip = not redirect.group(3)  # the target is the next word
+                continue
+            if arg.startswith("-"):
+                skip = arg in value_options
+                continue
+            if "://" in arg:
+                continue  # URL, checked separately
+            host = (urlsplit("//" + arg).hostname or "").lower()
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                if not HOSTNAME.fullmatch(host):
+                    continue  # a bare word: a local alias or a file name
+            hosts.append(host)
+    return hosts
 
 
 def audit(commands: list[str], *, workdir: str, allowed_paths: tuple[str, ...] = (),
@@ -65,6 +119,11 @@ def audit(commands: list[str], *, workdir: str, allowed_paths: tuple[str, ...] =
             if host not in hosts:
                 hit(flagged, f"web address {host or url[:60]}")
                 break
+        else:
+            for host in schemeless_hosts(command):
+                if host not in hosts:
+                    hit(flagged, f"web address {host}")
+                    break
         for reason, pattern in REVIEW_PATTERNS.items():
             if pattern.search(command):
                 hit(review, reason)

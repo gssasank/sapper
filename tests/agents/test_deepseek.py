@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from sapper import prices
 from sapper.agents import deepseek
 from sapper.agents.base import AttemptSpec
 
@@ -81,25 +82,53 @@ def test_commands_tool_records_and_cwd(tmp_path):
     records = [json.loads(line) for line in out.read_text().splitlines()]
     assert [r["id"] for r in records] == ["call_00_a", "call_00_b", "call_00_c", "call_00_d"]
     assert [r["completed"] for r in records] == [True, True, True, False]  # d was interrupted
+    assert records[0]["started_at"] == records[0]["ended_at"] == OFFPEAK_MS / 1000 and records[3]["ended_at"] is None
     assert records[3]["cwd"] == str(tmp_path / "work" / "sub")
     assert rec.mismatch is None and rec.turn_end() == {"kind": "completed"}
 
 
 def test_usage_and_cost(tmp_path):
     rec = _recorder(tmp_path)
-    assert rec.totals() == (None, None, None)  # unknown usage stays None, never 0
+    assert rec.usage() == ({}, False, None)  # unknown usage stays unknown, never 0
     _feed(rec, RECORDED)
-    tokens_in, tokens_out, cost = rec.totals()
-    assert (tokens_in, tokens_out) == (761 + 43 + 1408, 476 + 45)
-    hit, miss, out = deepseek.OFFPEAK_PRICES["deepseek-flash"]
-    assert cost == pytest.approx(((761 + 43) * miss + 1408 * hit + 521 * out) / 1e6)
+    by_model, complete, spend = rec.usage()
+    assert by_model == {"deepseek-flash": {"input_uncached": 761 + 43, "cache_read": 1408, "cache_write": 0,
+                                           "output": 476 + 45, "reasoning": None}}
+    assert complete and rec.model_resolved() == ["deepseek-flash", "deepseek-flash"]
+    off = prices.table()["deepseek-flash"]["offpeak"]
+    assert spend == pytest.approx(((761 + 43) * off["input"] + 1408 * off["cache_read"] + 521 * off["output"]) / 1e6)
     peak = _recorder(tmp_path)
     _feed(peak, [_assistant(1, {"inputTokens": 1000, "outputTokens": 1000}, at=PEAK_MS)])
-    assert peak.totals()[2] == pytest.approx(2 * (1000 * miss + 1000 * out) / 1e6)
-    assert deepseek._is_peak(PEAK_MS) and not deepseek._is_peak(OFFPEAK_MS) and not deepseek._is_peak(WEEKEND_MS)
+    assert peak.usage()[2] == pytest.approx(2 * (1000 * off["input"] + 1000 * off["output"]) / 1e6)
+    row = prices.table()["deepseek-flash"]
+    assert prices.is_peak(row, PEAK_MS / 1000) and not prices.is_peak(row, OFFPEAK_MS / 1000)
+    assert not prices.is_peak(row, WEEKEND_MS / 1000)
+    partial = _recorder(tmp_path)  # counters dsh did not send stay unknown; an empty usage is no usage
+    _feed(partial, [_assistant(1, {"inputTokens": 5, "outputTokens": 7}), _assistant(2, {})])
+    assert partial.usage()[0] == {"deepseek-flash": {"input_uncached": 5, "cache_read": None, "cache_write": None,
+                                                     "output": 7, "reasoning": None}}
+    assert partial.model_resolved() == ["deepseek-flash"]
     unknown = _recorder(tmp_path)
     _feed(unknown, [_assistant(1, {"inputTokens": 10, "outputTokens": 10}, model="other-model")])
-    assert unknown.totals() == (10, 10, None)
+    assert unknown.usage()[2] is None and unknown.model_resolved() == ["other-model"]
+
+
+def test_request_cut_off_by_the_stop_makes_usage_incomplete(tmp_path):
+    rec = _recorder(tmp_path)
+    _feed(rec, RECORDED[:4] + [_event(13, "step/end", {}), _event(14, "step/start", {}, at=OFFPEAK_MS + 1000)])
+    by_model, complete, _ = rec.usage()
+    assert by_model and not complete
+    assert rec.usage(before=OFFPEAK_MS / 1000 + 0.5)[1]  # that step started after the stop: not counted
+
+
+def test_failed_request_wait_is_infra_retry(tmp_path):
+    rec = _recorder(tmp_path)
+    _feed(rec, [_event(1, "assistant/attempt", {}, at=OFFPEAK_MS),
+                _assistant(2, {"inputTokens": 1, "outputTokens": 1}, at=OFFPEAK_MS + 7500),
+                _event(3, "step/start", {}, at=OFFPEAK_MS + 8000),
+                _event(4, "assistant/attempt", {"stream": []}, at=OFFPEAK_MS + 8100),  # aborted by the stop
+                _event(5, "turn/end", {"reason": {"kind": "aborted"}}, at=OFFPEAK_MS + 8101)])
+    assert rec.infra_retry_s() == 7.5
 
 
 def test_model_mismatch_is_detected(tmp_path):

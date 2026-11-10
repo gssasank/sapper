@@ -1,0 +1,6 @@
+{"type":"thread.started","thread_id":"01a1c7cc-51f6-7562-9ad0-1fe30a089a4f"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll run the five commands in the order you specified."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/bash -lc 'cat numbers.txt'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/bash -lc 'cat numbers.txt'","aggregated_output":"3\n4\n5\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/bash -lc 'sleep 20'","aggregated_output":"","exit_code":null,"status":"in_progress"}}

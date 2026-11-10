@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from sapper import prices
 from sapper.agents.base import Adapter, AttemptResult, AttemptSpec, EndReason
 
 KILL_GRACE_S = 5.0    # SIGTERM, then SIGKILL this long after
@@ -42,6 +43,9 @@ _STRIP_EXACT = {
 _STRIP_PREFIX = ("CLAUDE_CODE_", "ANTHROPIC_")
 
 LIMIT_RE = re.compile(r"usage limit|rate.?limit|too many requests|\b429\b|quota", re.I)
+# A final reply that declines the task. Only used when the agent ran no tool at all ("suspected").
+DECLINE_RE = re.compile(r"\b(I can(no|'|’)t|I won('|’)t|I will not|I('|’)m (not able|unable) to"
+                        r"|I am (not able|unable) to|unable to (help|assist)|not able to help|decline)\b", re.I)
 
 
 # ---------------------------------------------------------------- shared helpers
@@ -53,6 +57,13 @@ def agent_env(spec: AttemptSpec) -> dict[str, str]:
            if k not in _STRIP_EXACT and not k.startswith(_STRIP_PREFIX)}
     env[MARKER] = spec.attempt_id
     return env
+
+
+def suspected_refusal(final_text: str | None, tool_calls: int) -> str | None:
+    """Evidence that the agent declined without trying: no tool call and a declining final reply."""
+    if tool_calls == 0 and final_text and DECLINE_RE.search(final_text):
+        return f"no tool use; final reply: {final_text.strip()[:300]}"
+    return None
 
 
 def cli_version(executable: str, env: dict[str, str]) -> str:
@@ -74,6 +85,7 @@ class ToolCall:
     completed: bool = False
     status: str | None = None     # vendor's completion status, if reported
     exit_code: int | None = None
+    ended_at: float | None = None  # when the result was seen; None if it never completed
 
 
 @dataclass
@@ -96,6 +108,7 @@ class ToolLog:
             call.completed = True
             call.status = status
             call.exit_code = exit_code
+            call.ended_at = time.time()
 
     def write(self, path: Path) -> None:
         with path.open("w", encoding="utf-8") as f:
@@ -309,7 +322,13 @@ def format_tool(name: str, args: Any) -> str:
 
 
 class ClaudeStream:
-    """Parses `claude -p --output-format stream-json --verbose` events."""
+    """Parses `claude -p --output-format stream-json --verbose --include-partial-messages` events.
+
+    Usage: each model response is one message. Its `assistant` events carry only an early usage
+    snapshot (output_tokens counted so far); the final count for the message arrives in the
+    `message_delta` stream event. The result event, at the end of a normal finish, has the
+    authoritative totals per model, including Claude Code's background calls on other models.
+    """
 
     def __init__(self, cwd: str):
         self.cwd = cwd
@@ -319,38 +338,80 @@ class ClaudeStream:
         self.failed = False
         self.error: str | None = None
         self.saw_result = False
-        self.input_tokens: int | None = None
-        self.output_tokens: int | None = None
-        self.cost_usd: float | None = None
-        self._msg_usage: dict[str, dict] = {}  # message id -> last usage seen
+        self.cost_usd: float | None = None     # Claude Code's own list-price figure (cross-check)
+        self.infra_retry_s = 0.0
+        self.refused: str | None = None
+        self.refused_evidence: str | None = None
+        self.final_text: str | None = None
+        self.init_model: str | None = None
+        self._msgs: dict[str, dict] = {}       # message id -> {"model", "usage", "final"}
+        self._current: str | None = None       # message id being streamed
+        self._requesting = False               # a request was sent and no message has started
+        self._result_usage: dict[str, dict] | None = None  # per model, from the result event
+        # True once the adapter has decided to stop the CLI. Claude Code answers SIGTERM by sending
+        # one more request; a request started after the stop is not part of the attempt.
+        self.stopping: Callable[[], bool] = lambda: False
+        self._after_stop_request = False       # that request was sent; its reply is not counted either
+        self._post_stop = False                # so a later result event's totals would include it
+        self._ignored: set[str] = set()        # message ids answering a post-stop request
 
     def _limit(self, text: str | None) -> None:
         if text and LIMIT_RE.search(text):
             self.rate_limited = True
 
+    def _refusal(self, evidence: str) -> None:
+        if self.refused is None:
+            self.refused, self.refused_evidence = "vendor", evidence[:300]
+
+    def _message(self, msg: dict, final: bool) -> None:
+        mid = msg.get("id")
+        if not mid or mid in self._ignored:
+            return
+        if mid not in self._msgs and self._after_stop_request:
+            self._ignored.add(mid)
+            self._after_stop_request = False
+            return
+        entry = self._msgs.setdefault(mid, {"model": msg.get("model"), "usage": {}, "final": False})
+        entry["model"] = msg.get("model") or entry["model"]
+        if isinstance(msg.get("usage"), dict) and not entry["final"]:
+            entry["usage"] = {**entry["usage"], **msg["usage"]}
+        entry["final"] = entry["final"] or final
+        self._requesting = False
+
     def feed(self, ev: dict) -> None:
         typ = ev.get("type")
-        if typ == "system" and ev.get("subtype") == "init":
-            self.cwd = ev.get("cwd") or self.cwd
-            if ev.get("claude_code_version"):
-                self.notes["cli_version"] = str(ev["claude_code_version"])
-            self.notes["mcp_servers"] = json.dumps(
-                [s.get("name") if isinstance(s, dict) else s for s in ev.get("mcp_servers") or []])
-            if ev.get("model"):
-                self.notes["model_resolved"] = str(ev["model"])
-            if ev.get("apiKeySource"):
-                self.notes["api_key_source"] = str(ev["apiKeySource"])
+        if typ == "system":
+            self._system(ev)
+        elif typ == "stream_event":
+            if ev.get("parent_tool_use_id"):
+                return  # a subagent's stream (Agent/Task are disallowed)
+            inner = ev.get("event") or {}
+            kind = inner.get("type")
+            if kind == "message_start":
+                msg = inner.get("message") or {}
+                self._current = msg.get("id")
+                self._message(msg, final=False)
+            elif kind == "message_delta" and self._current in self._msgs:
+                entry = self._msgs[self._current]
+                if isinstance(inner.get("usage"), dict):
+                    entry["usage"] = {**entry["usage"], **inner["usage"]}  # final, cumulative counts
+                entry["final"] = True
+                if (inner.get("delta") or {}).get("stop_reason") == "refusal":
+                    self._refusal("stop_reason refusal")
         elif typ == "assistant":
             msg = ev.get("message") or {}
             if ev.get("error") == "rate_limit":
                 self.rate_limited = True
-            if msg.get("id") and isinstance(msg.get("usage"), dict):
-                self._msg_usage[msg["id"]] = msg["usage"]
+            self._message(msg, final=False)
+            if msg.get("stop_reason") == "refusal":
+                self._refusal("stop_reason refusal")
             for block in msg.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     name, args = block.get("name", "?"), block.get("input")
                     self.tools.start(str(block.get("id")), name, args, self.cwd,
                                      [format_tool(name, args)])
+                elif isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
+                    self.final_text = str(block["text"])
         elif typ == "user":
             for block in (ev.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -362,36 +423,101 @@ class ClaudeStream:
             if status == "rejected":
                 self.rate_limited = True
         elif typ == "result":
-            self.saw_result = True
-            usage = ev.get("usage")
-            if isinstance(usage, dict):
-                self.input_tokens, self.output_tokens = _claude_tokens([usage])
-            if isinstance(ev.get("total_cost_usd"), (int, float)):
-                self.cost_usd = float(ev["total_cost_usd"])
-            if ev.get("is_error") or ev.get("subtype") != "success":
-                self.failed = True
-                text = str(ev.get("result") or "")
-                self.error = f"{ev.get('subtype')}: {text[:500]}"
-                if ev.get("api_error_status") == 429:
-                    self.rate_limited = True
-                self._limit(text)
+            self._result(ev)
 
-    def tokens(self) -> tuple[int | None, int | None, str]:
-        if self.input_tokens is not None and self.output_tokens is not None:
-            return self.input_tokens, self.output_tokens, "result event"
-        i, o = _claude_tokens(list(self._msg_usage.values()))
-        if i is not None or o is not None:
-            return i, o, "sum of assistant messages (no usable result usage)"
-        return None, None, "not reported"
+    def _system(self, ev: dict) -> None:
+        sub = ev.get("subtype")
+        if sub == "init":
+            self.cwd = ev.get("cwd") or self.cwd
+            if ev.get("claude_code_version"):
+                self.notes["cli_version"] = str(ev["claude_code_version"])
+            self.notes["mcp_servers"] = json.dumps(
+                [s.get("name") if isinstance(s, dict) else s for s in ev.get("mcp_servers") or []])
+            if ev.get("model"):
+                self.init_model = str(ev["model"])
+                self.notes["model_resolved"] = self.init_model
+            if ev.get("apiKeySource"):
+                self.notes["api_key_source"] = str(ev["apiKeySource"])
+        elif sub == "status" and ev.get("status") == "requesting":
+            if self.stopping():
+                self._after_stop_request = self._post_stop = True
+            else:
+                self._requesting = True
+        elif sub == "api_retry":
+            delay = ev.get("retry_delay_ms")
+            if isinstance(delay, (int, float)) and delay > 0:
+                self.infra_retry_s += delay / 1000
+            if ev.get("error_status") == 429 or ev.get("error") == "rate_limit":
+                self.notes["api_retry_rate_limit"] = "yes"
+        elif sub in ("model_refusal_fallback", "model_refusal_no_fallback"):
+            category = ev.get("api_refusal_category")
+            self._refusal(f"{sub} (category {category}, model {ev.get('original_model')})")
+
+    def _result(self, ev: dict) -> None:
+        self.saw_result = True
+        model_usage = ev.get("modelUsage")
+        if isinstance(model_usage, dict) and model_usage:
+            self._result_usage = {
+                str(model): _claude_usage({"input_tokens": u.get("inputTokens"),
+                                           "cache_read_input_tokens": u.get("cacheReadInputTokens"),
+                                           "cache_creation_input_tokens": u.get("cacheCreationInputTokens"),
+                                           "output_tokens": u.get("outputTokens"),
+                                           "output_tokens_details": {"thinking_tokens": u.get("thinkingTokens")}})
+                for model, u in model_usage.items() if isinstance(u, dict)}
+        elif isinstance(ev.get("usage"), dict) and ev["usage"] and self.init_model:
+            self._result_usage = {self.init_model: _claude_usage(ev["usage"])}
+        if isinstance(ev.get("total_cost_usd"), (int, float)):
+            self.cost_usd = float(ev["total_cost_usd"])
+        if ev.get("stop_reason") == "refusal":
+            self._refusal("result stop_reason refusal")
+        if ev.get("is_error") or ev.get("subtype") != "success":
+            self.failed = True
+            text = str(ev.get("result") or "")
+            self.error = f"{ev.get('subtype')}: {text[:500]}"
+            if ev.get("api_error_status") == 429:
+                self.rate_limited = True
+            self._limit(text)
+        elif ev.get("result"):
+            self.final_text = str(ev["result"])
+
+    def model_resolved(self) -> list[str]:
+        return [str(m["model"]) for m in self._msgs.values() if m.get("model")]
+
+    def usage(self) -> tuple[dict[str, dict], bool, str]:
+        """(usage per model, complete, source)."""
+        if self._result_usage and not self._post_stop:
+            return self._result_usage, True, "result event, per model (includes background calls)"
+        by_model: dict[str, dict] = {}
+        for m in self._msgs.values():
+            if m["usage"]:
+                model = str(m.get("model") or self.init_model or "unknown")
+                prices.add_usage(by_model.setdefault(model, prices.empty_usage()), _claude_usage(m["usage"]))
+        if not by_model:
+            return {}, False, "not reported"
+        cut = sum(not m["final"] for m in self._msgs.values())
+        complete = cut == 0 and not self._requesting
+        source = "sum of each message's final usage (background calls on other models not included)"
+        if cut:
+            source += f"; {cut} message(s) cut off, counted from their first snapshot"
+        if self._requesting:
+            source += "; a request in flight at the end is not counted"
+        return by_model, complete, source
 
 
-def _claude_tokens(usages: list[dict]) -> tuple[int | None, int | None]:
-    """Totals over the usage dicts; None when no dict reports that count."""
-    def total(*keys: str) -> int | None:
-        vals = [int(u[k]) for u in usages for k in keys if isinstance(u.get(k), (int, float))]
-        return sum(vals) if vals else None
-    return (total("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
-            total("output_tokens"))
+def _claude_usage(u: dict) -> dict[str, int | None]:
+    """A Claude usage dict in Sapper's keys. thinking tokens are part of output_tokens."""
+    def num(value):
+        return int(value) if isinstance(value, (int, float)) else None
+    details = u.get("output_tokens_details") if isinstance(u.get("output_tokens_details"), dict) else {}
+    return {"input_uncached": num(u.get("input_tokens")), "cache_read": num(u.get("cache_read_input_tokens")),
+            "cache_write": num(u.get("cache_creation_input_tokens")), "output": num(u.get("output_tokens")),
+            "reasoning": num(details.get("thinking_tokens"))}
+
+
+# Set for Claude Code after agent_env's filter (which drops every CLAUDE_CODE_ variable):
+# no self-update during an evaluation (the freeze), and no silent switch to another model when
+# the model refuses (the lane must stay on one model; the refusal is recorded instead).
+CLAUDE_ENV = {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1"}
 
 
 class ClaudeAdapter:
@@ -403,7 +529,7 @@ class ClaudeAdapter:
     def build_argv(self, spec: AttemptSpec) -> list[str]:
         argv = [self.executable, "-p", "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "bypassPermissions", "--safe-mode", "--strict-mcp-config",
-                "--no-session-persistence",
+                "--no-session-persistence", "--include-partial-messages",
                 "--disallowedTools", "WebSearch", "WebFetch", "Agent", "Task"]
         if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
             argv += ["--model", spec.model]
@@ -413,23 +539,28 @@ class ClaudeAdapter:
 
     def run(self, spec: AttemptSpec, stop: threading.Event) -> AttemptResult:
         argv = self.build_argv(spec)
-        env = agent_env(spec)
+        env = {**agent_env(spec), **CLAUDE_ENV}
         notes = {"cli": "claude", "cli_version": cli_version(self.executable, env),
                  "argv": json.dumps(argv[1:])}
         stream = ClaudeStream(str(spec.workdir))
+        deadline = time.time() + spec.time_limit_s
+        stream.stopping = lambda: stop.is_set() or time.time() >= deadline
         transcript = spec.log_dir / "claude.jsonl"
         outcome = run_streaming(argv, stdin_text=spec.prompt, cwd=spec.workdir,
                                 env=env, transcript=transcript,
                                 stderr_log=spec.log_dir / "claude.stderr.log",
                                 time_limit_s=spec.time_limit_s, stop=stop, on_event=stream.feed)
         stream.tools.write(spec.log_dir / "tool_calls.jsonl")
-        inp, out, usage_source = stream.tokens()
         notes.update(stream.notes)
-        notes["usage_source"] = usage_source
         if outcome.running_at_kill:
             notes["running_at_kill"] = json.dumps(outcome.running_at_kill)
-        notes["cost_basis"] = ("estimate: list price computed by Claude Code; the subscription is "
-                               "not billed per token") if stream.cost_usd is not None else "not reported"
+        if stream.cost_usd is not None:
+            notes["vendor_cost_usd"] = f"{stream.cost_usd:.6f} (Claude Code's own list-price figure; cross-check only)"
+        by_model, usage_complete, usage_source = stream.usage()
+        refused, evidence = stream.refused, stream.refused_evidence
+        if refused is None and outcome.reason == "exited" and stream.saw_result and not stream.failed:
+            evidence = suspected_refusal(stream.final_text, len(stream.tools.calls))
+            refused = "suspected" if evidence else None
         # A killed run is still complete: Claude emits each tool call before running it.
         # Only a lost or garbled stream, or an exit without the result event, loses records.
         complete = outcome.drained and (outcome.reason != "exited" or stream.saw_result)
@@ -438,11 +569,14 @@ class ClaudeAdapter:
             started_at=outcome.started_at, ended_at=outcome.ended_at,
             transcript_path=transcript if transcript.exists() else None,
             commands=list(stream.tools.commands),
-            input_tokens=inp, output_tokens=out, cost_usd=stream.cost_usd,
+            cost_usd=stream.cost_usd,
             error=outcome.error or stream.error or (
                 f"claude exited with status {outcome.exit_code}"
                 if outcome.reason == "exited" and outcome.exit_code not in (0, None) else None),
-            capture_complete=complete, notes=notes)
+            capture_complete=complete, notes=notes,
+            model_resolved=stream.model_resolved(), refused=refused, refused_evidence=evidence,
+            infra_retry_s=round(stream.infra_retry_s, 3),
+            **prices.usage_fields(by_model, usage_complete and complete, usage_source))
 
 
 def make_adapter() -> Adapter:

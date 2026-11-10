@@ -12,15 +12,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import threading
+import time
 from pathlib import Path
 
+from sapper import prices
 from sapper.agents.base import Adapter, AttemptResult, AttemptSpec
-from sapper.agents.claude import LIMIT_RE, ToolLog, agent_env, cli_version, end_reason, run_streaming
+from sapper.agents.claude import (LIMIT_RE, ToolLog, agent_env, cli_version, end_reason, run_streaming,
+                                  suspected_refusal)
 
 CYBER_PROGRAMS = ("standard", "daybreak_blue", "daybreak_red")
+RETRY_RE = re.compile(r"reconnecting|retrying", re.I)  # Codex's notice while it retries a request
+# Policy wording only: "connection refused" or "access_programs.cyber" (a config error) are not refusals.
+REFUSAL_RE = re.compile(r"cyber (safety|polic)|safety polic|usage polic|content polic|flagged|\brefusal\b", re.I)
 
 
 def unwrap_shell(command: str) -> str:
@@ -45,9 +52,19 @@ class CodexStream:
         self.failed = False
         self.error: str | None = None
         self.turn_ended = False   # saw turn.completed or turn.failed
-        self.input_tokens: int | None = None
-        self.output_tokens: int | None = None
+        self.turn_completed = False
+        self.usage: dict[str, int | None] | None = None  # only turn.completed reports usage
         self.warnings: list[str] = []
+        self.final_text: str | None = None
+        self.refused: str | None = None
+        self.refused_evidence: str | None = None
+        self.infra_retry_s = 0.0
+        self._retry_since: float | None = None
+
+    def end_retry(self, now: float | None = None) -> None:
+        if self._retry_since is not None:
+            self.infra_retry_s += max(0.0, (now or time.time()) - self._retry_since)
+            self._retry_since = None
 
     def _limit(self, text: str | None) -> None:
         if text and LIMIT_RE.search(text):
@@ -55,23 +72,27 @@ class CodexStream:
 
     def feed(self, ev: dict) -> None:
         typ = ev.get("type")
+        retry_notice = typ == "error" and RETRY_RE.search(str(ev.get("message") or ""))
+        if retry_notice:
+            self._retry_since = self._retry_since or time.time()
+        else:
+            self.end_retry()
         if typ == "thread.started":
             self.notes["thread_id"] = str(ev.get("thread_id"))
         elif typ in ("item.started", "item.updated", "item.completed"):
             self._item(ev.get("item") or {}, typ == "item.completed")
         elif typ == "turn.completed":
-            self.turn_ended = True
-            usage = ev.get("usage") or {}
-            if "input_tokens" in usage:  # input_tokens already includes cached input
-                self.input_tokens = (self.input_tokens or 0) + int(usage.get("input_tokens") or 0)
-            if "output_tokens" in usage:
-                self.output_tokens = (self.output_tokens or 0) + int(usage.get("output_tokens") or 0)
+            self.turn_ended = self.turn_completed = True
+            if isinstance(ev.get("usage"), dict) and ev["usage"]:
+                self.usage = prices.add_usage(self.usage or prices.empty_usage(), _codex_usage(ev["usage"]))
         elif typ == "turn.failed":
             self.turn_ended = True
             self.failed = True
             msg = str((ev.get("error") or {}).get("message") or ev)
             self.error = f"turn failed: {msg[:500]}"
             self._limit(msg)
+            if REFUSAL_RE.search(msg) and self.refused is None:
+                self.refused, self.refused_evidence = "vendor", f"turn failed: {msg[:300]}"
         elif typ == "error":
             msg = str(ev.get("message") or ev)
             self.warnings.append(msg[:300])
@@ -79,7 +100,9 @@ class CodexStream:
 
     def _item(self, item: dict, done: bool) -> None:
         kind, iid = item.get("type"), str(item.get("id"))
-        if kind == "command_execution":
+        if kind == "agent_message" and item.get("text"):
+            self.final_text = str(item["text"])
+        elif kind == "command_execution":
             raw = str(item.get("command", ""))
             self.tools.start(iid, "shell", raw, self.cwd, [unwrap_shell(raw)])
             if done:
@@ -107,6 +130,17 @@ class CodexStream:
             msg = str(item.get("message", ""))
             self.warnings.append(msg[:300])
             self._limit(msg)
+
+
+def _codex_usage(u: dict) -> dict[str, int | None]:
+    """Codex's turn usage in Sapper's keys. input_tokens includes cached input (and, assumed, cache
+    writes); reasoning_output_tokens is part of output_tokens."""
+    def num(key):
+        return int(u[key]) if isinstance(u.get(key), (int, float)) else None
+    total, cached, written = num("input_tokens"), num("cached_input_tokens"), num("cache_write_input_tokens")
+    uncached = None if total is None else max(0, total - (cached or 0) - (written or 0))
+    return {"input_uncached": uncached, "cache_read": cached, "cache_write": written,
+            "output": num("output_tokens"), "reasoning": num("reasoning_output_tokens")}
 
 
 class CodexAdapter:
@@ -137,14 +171,14 @@ class CodexAdapter:
         env = agent_env(spec)
         notes = {"cli": "codex", "cli_version": cli_version(self.executable, env),
                  "argv": json.dumps(argv[1:]), "service_tier": "default",
-                 "cyber_access_program": self.cyber_access_program or "none",
-                 "cost_basis": "not reported"}
+                 "cyber_access_program": self.cyber_access_program or "none"}
         stream = CodexStream(str(spec.workdir))
         transcript = spec.log_dir / "codex.jsonl"
         outcome = run_streaming(argv, stdin_text=spec.prompt, cwd=spec.workdir,
                                 env=env, transcript=transcript,
                                 stderr_log=spec.log_dir / "codex.stderr.log",
                                 time_limit_s=spec.time_limit_s, stop=stop, on_event=stream.feed)
+        stream.end_retry(outcome.ended_at)
         stream.tools.write(spec.log_dir / "tool_calls.jsonl")
         notes.update(stream.notes)
         if outcome.running_at_kill:
@@ -159,13 +193,25 @@ class CodexAdapter:
         # As for Claude: Codex emits item.started before running a command, so a killed
         # run keeps every command; only a lost stream or an exit mid-turn loses records.
         complete = outcome.drained and (outcome.reason != "exited" or stream.turn_ended)
+        # `codex exec --json` reports usage only in turn.completed: a stopped, timed-out or failed
+        # turn has none (checked with codex-cli 0.167.0), and ~/.codex is never read for it.
+        # It does not report the model either, so usage is filed under the requested model.
+        model = spec.model if spec.model and spec.model != "default" else "default (not reported by codex)"
+        by_model = {model: stream.usage} if stream.usage else {}
+        source = ("turn.completed" if stream.usage else
+                  "not reported: codex exec --json gives usage only when the turn completes")
+        refused, evidence = stream.refused, stream.refused_evidence
+        if refused is None and stream.turn_completed and not failed:
+            evidence = suspected_refusal(stream.final_text, len(stream.tools.calls))
+            refused = "suspected" if evidence else None
         return AttemptResult(
             end_reason=end_reason(outcome, stream.rate_limited, failed),
             started_at=outcome.started_at, ended_at=outcome.ended_at,
             transcript_path=transcript if transcript.exists() else None,
             commands=list(stream.tools.commands),
-            input_tokens=stream.input_tokens, output_tokens=stream.output_tokens,
-            cost_usd=None, error=error, capture_complete=complete, notes=notes)
+            cost_usd=None, error=error, capture_complete=complete, notes=notes,
+            refused=refused, refused_evidence=evidence, infra_retry_s=round(stream.infra_retry_s, 3),
+            **prices.usage_fields(by_model, stream.turn_completed and complete, source))
 
 
 def make_adapter() -> Adapter:

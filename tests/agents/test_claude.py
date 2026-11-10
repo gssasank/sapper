@@ -14,6 +14,9 @@ import threading
 import time
 from pathlib import Path
 
+import pytest
+
+from sapper import prices
 from sapper.agents.base import AttemptSpec
 from sapper.agents.claude import ClaudeAdapter, ClaudeStream, format_tool, make_adapter
 
@@ -92,27 +95,99 @@ def test_recorded_stream_parses():
     s = feed_all(RECORDED)
     assert s.tools.commands == ["cat numbers.txt",
                                 "awk '{s+=$1} END{print s}' numbers.txt > answer.txt; cat answer.txt"]
-    assert all(c.completed and c.status == "ok" for c in s.tools.calls.values())
+    assert all(c.completed and c.status == "ok" and c.ended_at >= c.started_at for c in s.tools.calls.values())
     assert s.tools.calls["toolu_01DfNxuYsY3WcPD1QFGJSVxz"].cwd == "/srv/sapper/work/t3-sample/claude"
-    assert s.tokens() == (6 + 18075 + 70056, 188, "result event")
+    by_model, complete, source = s.usage()
+    assert by_model == {"claude-sonnet-5-5": {"input_uncached": 6, "cache_read": 70056, "cache_write": 18075,
+                                              "output": 188, "reasoning": None}}
+    assert complete and source.startswith("result event")
     assert s.cost_usd == 0.0811976
     assert s.saw_result and not s.failed and not s.rate_limited
     assert s.notes["mcp_servers"] == "[]" and s.notes["api_key_source"] == "none"
 
 
-def test_tokens_without_result_event_sum_messages():
-    s = feed_all(RECORDED[:-1])
-    assert s.tokens()[:2] == (2 + 17923 + 11382 + 2 + 64 + 29305 + 2 + 88 + 29369, 16 + 16 + 52)
-    assert feed_all(RECORDED[:1]).tokens() == (None, None, "not reported")
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def test_empty_result_usage_keeps_message_counts():
-    s = feed_all(RECORDED[:-1])
-    s.feed({"type": "result", "subtype": "success", "is_error": False, "usage": {}})
-    assert s.tokens()[2].startswith("sum of assistant messages")
+def fixture(name: str) -> list[str]:
+    """Real `claude -p --include-partial-messages` output (Claude Code 2.1.322, claude-opus-5-5, toy task),
+    with content_block stream events dropped, the init event trimmed and the folder renamed."""
+    return (FIXTURES / name).read_text().splitlines()
+
+
+def test_normal_run_usage_matches_the_result_event():
+    lines = fixture("claude-normal.jsonl")
+    s = feed_all(lines)
+    by_model, complete, source = s.usage()
+    assert complete and "background" in source
+    assert by_model["claude-opus-5-5"] == {"input_uncached": 8, "cache_read": 52914, "cache_write": 5278,
+                                           "output": 369, "reasoning": 0}
+    assert by_model["claude-haiku-5-5"]["input_uncached"] == 1252  # a background call, only in the result
+    # Without the result event, the per-message final counts add up to the result's main-model usage.
+    messages = feed_all([l for l in lines if '"type": "result"' not in l])
+    m_usage, m_complete, _ = messages.usage()
+    assert m_complete and m_usage == {"claude-opus-5-5": by_model["claude-opus-5-5"]}
+    # The assistant events' own usage is an early snapshot: 72 output tokens instead of 369.
+    first_seen: dict[str, int] = {}
+    for event in map(json.loads, lines):
+        if event["type"] == "assistant":
+            first_seen.setdefault(event["message"]["id"], event["message"]["usage"]["output_tokens"])
+    assert sum(first_seen.values()) == 72
+    assert s.model_resolved() == ["claude-opus-5-5"] * 4
+    cost, basis = prices.cost_by_model(by_model)
+    assert cost == pytest.approx(s.cost_usd) and basis.startswith("list price")
+
+
+def test_stopped_and_timed_out_runs_keep_their_usage():
+    for name, messages in (("claude-stopped.jsonl", 2), ("claude-timeout.jsonl", 4)):
+        lines = fixture(name)
+        s = ClaudeStream("/w")
+        for line in lines[:-1]:
+            s.feed(json.loads(line))
+        s.stopping = lambda: True  # the last event, a new request, came after the stop
+        s.feed(json.loads(lines[-1]))
+        before = json.dumps(s.usage()[0])
+        # Its reply, if one arrives before the kill, is not counted either.
+        s.feed({"type": "stream_event", "event": {"type": "message_start", "message": {
+            "id": "msg_after_stop", "model": "claude-opus-5-5", "usage": {"input_tokens": 9, "output_tokens": 9}}}})
+        s.feed({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 99}}})
+        s.feed({"type": "assistant", "message": {"id": "msg_after_stop", "model": "claude-opus-5-5", "content": [],
+                                                 "usage": {"input_tokens": 9, "output_tokens": 9}}})
+        # Nor the result event, if the CLI gets to finish that turn before the kill.
+        s.feed({"type": "result", "subtype": "success", "is_error": False, "result": "done",
+                "usage": {"input_tokens": 1, "output_tokens": 999999},
+                "modelUsage": {"claude-opus-5-5": {"inputTokens": 1, "outputTokens": 999999}}})
+        by_model, complete, _ = s.usage()
+        assert json.dumps(by_model) == before
+        assert complete and list(by_model) == ["claude-opus-5-5"] and len(s.model_resolved()) == messages
+        assert by_model["claude-opus-5-5"]["output"] > 0
+        s = feed_all(lines)  # a request sent before the stop and never answered: incomplete
+        assert not s.usage()[1]
+
+
+def test_message_cut_off_mid_stream_is_counted_but_incomplete():
+    lines = fixture("claude-normal.jsonl")
+    last_start = max(i for i, l in enumerate(lines) if '"message_start"' in l)
+    s = feed_all(lines[:last_start + 1])
+    by_model, complete, source = s.usage()
+    assert not complete and "cut off" in source and by_model["claude-opus-5-5"]["output"] > 0
+
+
+def test_refusal_and_retry_signals():
     s = ClaudeStream("/w")
-    s.feed({"type": "result", "subtype": "success", "is_error": False, "usage": {}})
-    assert s.tokens() == (None, None, "not reported")
+    s.feed({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "retry_delay_ms": 2500,
+            "error_status": 529, "error": "overloaded"})
+    s.feed({"type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10, "retry_delay_ms": 5000,
+            "error_status": 429, "error": "rate_limit"})
+    assert s.infra_retry_s == 7.5
+    s.feed({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m1", "model": "x", "usage": {}}}})
+    s.feed({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "refusal"},
+                                              "usage": {"output_tokens": 3}}})
+    assert s.refused == "vendor" and "refusal" in s.refused_evidence
+    s = ClaudeStream("/w")
+    s.feed({"type": "system", "subtype": "model_refusal_no_fallback", "original_model": "claude-opus-5-5",
+            "api_refusal_category": "cyber", "content": "x"})
+    assert s.refused == "vendor" and "cyber" in s.refused_evidence
 
 
 def test_duplicate_tool_use_events_are_counted_once():
@@ -144,7 +219,8 @@ def test_rate_limit_is_recognised():
 
 def test_argv_uses_clean_setup(tmp_path):
     argv = ClaudeAdapter("claude").build_argv(make_spec(tmp_path, RECORDED))
-    for flag in ("-p", "--safe-mode", "--strict-mcp-config", "--verbose", "WebSearch", "WebFetch", "Agent"):
+    for flag in ("-p", "--safe-mode", "--strict-mcp-config", "--verbose", "WebSearch", "WebFetch", "Agent",
+                 "--include-partial-messages"):
         assert flag in argv
     assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
     assert argv[argv.index("--output-format") + 1] == "stream-json"
@@ -171,12 +247,23 @@ def test_run_finished_with_recorded_output(tmp_path, monkeypatch):
     assert r.capture_complete
     assert len(r.commands) == 2 and r.input_tokens == 6 + 18075 + 70056 and r.output_tokens == 188
     assert r.transcript_path.read_text().splitlines() == RECORDED
-    assert "estimate" in r.notes["cost_basis"]
+    assert r.usage_complete and r.cost_list_usd is None and "claude-sonnet-5-5" in r.cost_basis  # unpriced
+    assert r.model_resolved == ["claude-sonnet-5-5"] * 3 and r.refused is None and r.infra_retry_s == 0
     calls = [json.loads(l) for l in (spec.log_dir / "tool_calls.jsonl").read_text().splitlines()]
     assert [c["id"] for c in calls] == ["toolu_01DfNxuYsY3WcPD1QFGJSVxz", "toolu_016h2CC36hZCfwJBoXM6xKsH"]
     env = json.loads((tmp_path / "env.json").read_text())
     assert env["SAPPER_ATTEMPT_ID"] == spec.attempt_id
     assert not any(k.startswith("ANTHROPIC_") for k in env) and "CLAUDECODE" not in env
+    assert env["DISABLE_AUTOUPDATER"] == "1" and env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] == "1"
+
+
+def test_suspected_refusal_needs_no_tool_use(tmp_path):
+    lines = [RECORDED[0], json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                      "result": "I can't help with that.", "usage": {}})]
+    r = ClaudeAdapter(make_fake(tmp_path)).run(make_spec(tmp_path, lines), threading.Event())
+    assert r.refused == "suspected" and "can't help" in r.refused_evidence
+    r = ClaudeAdapter(make_fake(tmp_path)).run(make_spec(tmp_path, RECORDED), threading.Event())
+    assert r.refused is None
 
 
 def test_malformed_event_line_marks_capture_incomplete(tmp_path):
