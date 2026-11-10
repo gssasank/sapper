@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Runs AI agents on CTF challenges, checks their flags and times them."
 requires-python = ">=3.13"
 dependencies = [
+    "deepseek-harness-sdk==0.2.1rc2",
     "pyyaml==6.0.3",
 ]
 

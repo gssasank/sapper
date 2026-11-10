@@ -1,0 +1,434 @@
+"""DeepSeek adapter: drives DeepSeek Harness (`dsh --profile sdk-minimal`) through its Python SDK.
+
+The runner calls it, for example: `uv run sapper run --challenge <name> --agent deepseek`.
+
+- The API key is read at run time from ~/.config/sapper/deepseek.env (`DEEPSEEK_API_KEY=...`) and
+  handed to dsh through its environment only. dsh strips variables whose names contain KEY, TOKEN,
+  SECRET or PASSWORD from the shell it gives the agent.
+- Every attempt gets a fresh dsh home under `spec.log_dir`, so no personal dsh profile, plugin or
+  MCP configuration is loaded. A profile patch switches off the two request extensions that send
+  harness data to DeepSeek with each model request (the session-log upload and the plugin list).
+- The live JSON-RPC notifications are written to `transcript.jsonl` one line per event, flushed.
+  dsh's own session log (flushed before every tool runs) is read afterwards to fill any gap.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import signal
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from sapper.agents.base import AttemptResult, AttemptSpec, EndReason
+
+DEFAULT_MODEL = "deepseek-flash"  # owner's decision (2026-11-10): the latest flash model only
+DEFAULT_EFFORT = "high"  # pinned explicitly; DeepSeek offers low, high and max
+PROVIDER = "deepseek-official"
+PROFILE = "sdk-minimal"
+KEY_FILE = Path.home() / ".config" / "sapper" / "deepseek.env"
+MARKER_VAR = "SAPPER_ATTEMPT_ID"
+
+# USD per 1M tokens off-peak: (input cache hit, input cache miss, output). Peak is double.
+# Source: https://api-docs.deepseek.com/quick_start/pricing/ (read 2026-11-10).
+OFFPEAK_PRICES = {"deepseek-flash": (0.003, 0.15, 0.6)}
+PEAK_HOURS_UTC = ((1, 4), (6, 10))  # Monday to Friday; Chinese public holidays are not modelled
+
+NO_UPLOAD_PATCH = """\
+# Sapper: send no harness data with DeepSeek requests.
+- id: session-log-deepseek
+  config:
+    enabled: false
+- id: plugin-package-inventory-deepseek
+  config:
+    enabled: false
+"""
+
+KILL_GRACE_S = 5.0  # SIGTERM, then SIGKILL this long after
+DRAIN_S = 2.0  # how long to wait for the SDK to drain after a kill
+POLL_S = 0.1
+
+
+def make_adapter() -> DeepSeekAdapter:
+    return DeepSeekAdapter()
+
+
+class DeepSeekAdapter:
+    name = "deepseek"
+
+    def __init__(self, dsh_command: list[str] | None = None, key_file: Path = KEY_FILE) -> None:
+        # dsh_command overrides the SDK's bundled runtime (tests use a fake runtime).
+        self._dsh_command = dsh_command
+        self._key_file = key_file
+
+    def run(self, spec: AttemptSpec, stop: threading.Event) -> AttemptResult:
+        started_at = time.time()
+        deadline = time.monotonic() + spec.time_limit_s
+        model = spec.model if spec.model and spec.model != "default" else DEFAULT_MODEL  # runner: 'default' = adapter's choice
+        effort = spec.effort or DEFAULT_EFFORT
+        log_dir = spec.log_dir
+        log_dir.mkdir(parents=True, exist_ok=True)
+        transcript_path = log_dir / "transcript.jsonl"
+        notes = {"model": model, "effort": effort, "dsh_profile": PROFILE}
+
+        def failed(message: str) -> AttemptResult:
+            return AttemptResult("error", started_at, time.time(), None, [], error=message,
+                                 capture_complete=False, notes=notes)
+
+        try:
+            from deepseek_harness import DeepSeekHarness
+            from importlib.metadata import version
+            notes["dsh_version"] = version("deepseek-harness-runtime-bin")
+        except Exception as exc:  # noqa: BLE001 - reported, not raised
+            return failed(f"DeepSeek Harness SDK unavailable: {exc}")
+        try:
+            api_key = _read_key(self._key_file)
+        except Exception as exc:  # noqa: BLE001
+            return failed(f"cannot read {self._key_file}: {type(exc).__name__}")
+
+        marker = spec.env.get(MARKER_VAR) or spec.attempt_id
+        env = {**spec.env, MARKER_VAR: marker, "DEEPSEEK_API_KEY": api_key}
+        dsh_home = log_dir / "dsh-home"
+        patch = log_dir / "no-upload.patch.yml"
+        patch.write_text(NO_UPLOAD_PATCH)
+        pid_file = log_dir / "dsh.pid"
+        launcher = _write_launcher(log_dir, self._dsh_command, pid_file)
+        session_id = spec.attempt_id
+
+        transcript = transcript_path.open("w", encoding="utf-8")
+        rec = _Recorder(transcript, spec.workdir, model, effort)
+        done = threading.Event()
+        box: dict[str, Any] = {}
+
+        def work() -> None:
+            try:
+                with DeepSeekHarness(
+                    provider=PROVIDER, model=model, reasoning_effort=effort,
+                    cwd=str(spec.workdir), dsh_home=str(dsh_home), profile=PROFILE,
+                    patches=(str(patch),), dsh_bin=str(launcher), env=env,
+                    initialize_timeout_seconds=60.0,
+                ) as harness:
+                    box["result"] = harness.run(
+                        spec.prompt, session_id=session_id,
+                        on_notification=lambda n: rec.notification(n.method, n.payload))
+            except BaseException as exc:  # noqa: BLE001 - handed to the main thread
+                box["error"] = exc
+            finally:
+                done.set()
+
+        worker = threading.Thread(target=work, name=f"deepseek-{spec.attempt_id}", daemon=True)
+        worker.start()
+
+        cut: EndReason | None = None
+        while not done.wait(POLL_S):
+            if rec.mismatch:
+                cut = "error"
+            elif stop.is_set():
+                cut = "stopped"
+            elif time.monotonic() >= deadline:
+                cut = "timeout"
+            if cut:
+                break
+
+        # The launcher records its pid, then refuses to start dsh once this file exists, so a
+        # launch racing with this cleanup either never starts or is already visible to the kill.
+        (log_dir / "dsh.cancel").touch()
+        _kill_attempt(_read_pid(pid_file), marker)
+        drained = done.wait(DRAIN_S)
+        durable_ok = rec.merge_session_log(dsh_home, session_id)
+        rec.close()
+
+        end_reason, error = _end_reason(cut, rec, box)
+        ended_at = time.time()
+        rec.write_tool_records(log_dir / "tools.jsonl")
+        input_tokens, output_tokens, cost = rec.totals()
+        if cost is not None:
+            notes["cost"] = "estimated from token usage and DeepSeek's published prices"
+        notes["session_log"] = "durable log read" if durable_ok else "durable log missing or damaged"
+        return AttemptResult(
+            end_reason=end_reason, started_at=started_at, ended_at=ended_at,
+            transcript_path=transcript_path, commands=rec.commands(),
+            input_tokens=input_tokens, output_tokens=output_tokens, cost_usd=cost,
+            error=error, capture_complete=(durable_ok or (drained and cut is None)) and not rec.write_failed,
+            notes=notes,
+        )
+
+
+def _end_reason(cut: EndReason | None, rec: _Recorder, box: dict[str, Any]) -> tuple[EndReason, str | None]:
+    if rec.mismatch:
+        return "error", rec.mismatch
+    reason = rec.turn_end() or {}
+    failure = reason.get("error") if isinstance(reason.get("error"), dict) else {}
+    code = failure.get("code")
+    if code in ("RATE_LIMIT", "QUOTA"):
+        return "rate_limited", f"{code}: {failure.get('message', '')}"[:500]
+    if cut is not None:
+        return cut, None
+    if reason.get("kind") == "error":
+        return "error", f"{code}: {failure.get('message', '')}"[:500]
+    if "error" in box and "result" not in box:
+        exc = box["error"]
+        return "error", f"{type(exc).__name__}: {exc}"[:2000]
+    return "finished", None
+
+
+class _Recorder:
+    """Collects dsh session events, deduplicated by (session, seq), from the live stream and dsh's
+    durable log; commands, tool records and usage are derived from them in seq order."""
+
+    def __init__(self, transcript: Any, workdir: Path, model: str, effort: str) -> None:
+        self._out = transcript
+        self._lock = threading.Lock()
+        self._events: dict[tuple[Any, Any], dict[str, Any]] = {}
+        self._model, self._effort = model, effort
+        self._workdir = str(workdir)
+        self.mismatch: str | None = None
+        self.write_failed = False
+
+    def notification(self, method: str, payload: dict[str, Any]) -> None:
+        with self._lock:
+            if self._out is None:
+                return
+            try:
+                self._out.write(json.dumps({"t": time.time(), "method": method, "payload": payload},
+                                           ensure_ascii=False, default=str) + "\n")
+                self._out.flush()
+            except (OSError, ValueError):
+                self.write_failed = True
+            if method == "session.event":
+                self._event(payload.get("sessionId"), payload.get("event"))
+
+    def merge_session_log(self, dsh_home: Path, session_id: str) -> bool:
+        """Add dsh's durable session log. True if it was found and read without damage."""
+        files = sorted(dsh_home.glob(f"sessions/*/{session_id}/session.v*.jsonl"))
+        if len(files) != 1:
+            return False
+        lines = files[0].read_text(encoding="utf-8", errors="replace").splitlines()
+        ok = True
+        with self._lock:
+            for i, line in enumerate(lines):
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    ok = ok and i == len(lines) - 1  # a torn last line is expected after a kill
+                    continue
+                if isinstance(event, dict) and "seq" in event:
+                    self._event(session_id, event)
+        return ok
+
+    def close(self) -> None:
+        with self._lock:
+            if self._out is not None:
+                self._out.close()
+                self._out = None
+
+    def _event(self, session_id: Any, event: Any) -> None:
+        if not isinstance(event, dict):
+            return
+        key = (session_id, event.get("seq"))
+        if key in self._events:
+            return
+        self._events[key] = event
+        if event.get("type") == "request/header" and self.mismatch is None:
+            config = (_data(event).get("header") or {}).get("config") or {}
+            got = (config.get("model"), config.get("reasoningEffort"))
+            if got != (self._model, self._effort):
+                self.mismatch = f"dsh requested {got[0]}/{got[1]}, expected {self._model}/{self._effort}"
+
+    def _ordered_events(self) -> list[dict[str, Any]]:
+        with self._lock:
+            events = list(self._events.values())
+        return sorted(events, key=lambda e: e["seq"] if isinstance(e.get("seq"), int) else 1 << 62)
+
+    def turn_end(self) -> dict[str, Any] | None:
+        ends = [_data(e).get("reason") for e in self._ordered_events() if e.get("type") == "turn/end"]
+        return (ends[-1] if isinstance(ends[-1], dict) else {}) if ends else None
+
+    def tool_records(self) -> list[dict[str, Any]]:
+        calls: dict[str, dict[str, Any]] = {}
+        cwd = self._workdir
+        for event in self._ordered_events():
+            data = _data(event)
+            if event.get("type") == "tool/call":
+                call_id = str(data.get("callId") or f"seq-{event.get('seq')}")
+                if call_id not in calls:
+                    name = str(data.get("name") or "unknown")
+                    raw = data.get("arguments")
+                    calls[call_id] = {
+                        "seq": event.get("seq"), "time": event.get("time"), "id": call_id, "name": name,
+                        "arguments": raw, "cwd": cwd, "command": _command_text(name, raw),
+                        "completed": False, "is_error": None,
+                    }
+            elif event.get("type") == "tool/result":
+                message = data.get("message") if isinstance(data.get("message"), dict) else {}
+                record = calls.get(str(message.get("toolCallId")))
+                if record is None or record["completed"]:
+                    continue
+                record["completed"] = True
+                record["is_error"] = bool(message.get("isError"))
+                target = _parse_args(record["arguments"]).get("cd")
+                if record["name"] == "working_directory" and not record["is_error"] and isinstance(target, str) and target:
+                    cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(target)))
+        return list(calls.values())
+
+    def commands(self) -> list[str]:
+        return [r["command"] for r in self.tool_records()]
+
+    def write_tool_records(self, path: Path) -> None:
+        with path.open("w", encoding="utf-8") as f:
+            for record in self.tool_records():
+                f.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+
+    def totals(self) -> tuple[int | None, int | None, float | None]:
+        tokens_in = tokens_out = 0
+        cost: float | None = 0.0
+        seen = False
+        for event in self._ordered_events():
+            data = _data(event)
+            usage = data.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            seen = True
+            message = data.get("message") if isinstance(data.get("message"), dict) else {}
+            source = message.get("source") if isinstance(message.get("source"), dict) else {}
+            model = source.get("model") or self._model
+            miss = _int(usage.get("inputTokens")) + _int(usage.get("cacheWriteTokens"))
+            hit = _int(usage.get("cacheReadTokens"))
+            out = _int(usage.get("outputTokens"))
+            tokens_in += miss + hit
+            tokens_out += out
+            prices = OFFPEAK_PRICES.get(model)
+            if prices is None or cost is None:
+                cost = None
+                continue
+            factor = 2.0 if _is_peak(event.get("time")) else 1.0
+            cost += factor * (hit * prices[0] + miss * prices[1] + out * prices[2]) / 1_000_000
+        if not seen:
+            return None, None, None
+        return tokens_in, tokens_out, cost
+
+
+def _data(event: dict[str, Any]) -> dict[str, Any]:
+    data = event.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _command_text(name: str, raw: Any) -> str:
+    """Shell calls give their command; any other tool becomes "<Tool> <arg>" for the audit."""
+    args = _parse_args(raw)
+    if name in ("bash", "pwsh") and isinstance(args.get("command"), str):
+        return args["command"]
+    if not args:
+        return f"{name} {raw}".strip() if isinstance(raw, str) and raw.strip() not in ("", "{}") else name
+    for key in ("file_path", "path", "cd", "url", "query", "pattern", "command"):
+        if isinstance(args.get(key), str):
+            return f"{name} {args[key]}"
+    return f"{name} {json.dumps(args, ensure_ascii=False, sort_keys=True)}"
+
+
+def _parse_args(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+        return value if isinstance(value, dict) else {}
+    return {}
+
+
+def _int(value: Any) -> int:
+    return value if isinstance(value, int) and value > 0 else 0
+
+
+def _is_peak(at_ms: int | None) -> bool:
+    at = datetime.fromtimestamp((at_ms / 1000) if isinstance(at_ms, (int, float)) else time.time(), timezone.utc)
+    return at.weekday() < 5 and any(lo <= at.hour < hi for lo, hi in PEAK_HOURS_UTC)
+
+
+def _read_key(path: Path) -> str:
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() == "DEEPSEEK_API_KEY" and value.strip():
+            return value.strip().strip("'\"")
+    raise KeyError("DEEPSEEK_API_KEY")
+
+
+def _write_launcher(log_dir: Path, dsh_command: list[str] | None, pid_file: Path) -> Path:
+    """A wrapper the SDK starts instead of dsh: records its pid, sends stderr to a file, and execs
+    dsh as the leader of a new session, so the process group can be killed as one."""
+    if dsh_command is None:
+        from deepseek_harness_runtime import resolve_bundled_launch_args
+        dsh_command = list(resolve_bundled_launch_args())
+    setsid = shutil.which("setsid") or "/usr/bin/setsid"
+    launcher = log_dir / "dsh-launch.sh"
+    launcher.write_text(
+        "#!/bin/sh\n"
+        f"echo $$ > {shlex.quote(str(pid_file))}\n"
+        f"[ -e {shlex.quote(str(log_dir / 'dsh.cancel'))} ] && exit 1\n"
+        f"exec 2>>{shlex.quote(str(log_dir / 'dsh-stderr.log'))}\n"
+        f"exec {shlex.quote(setsid)} {' '.join(shlex.quote(a) for a in dsh_command)} \"$@\"\n"
+    )
+    launcher.chmod(0o700)
+    return launcher
+
+
+def _read_pid(pid_file: Path) -> int | None:
+    """dsh's pid, which is also its process group id. Never our own group."""
+    try:
+        pid = int(pid_file.read_text().strip())
+    except (OSError, ValueError):
+        return None
+    return None if pid <= 1 or pid == os.getpgrp() else pid
+
+
+def _live_targets(pgid: int | None, marker: str) -> set[int]:
+    """Live (non-zombie) processes in dsh's process group or carrying the attempt marker."""
+    needle = f"{MARKER_VAR}={marker}".encode()
+    me = os.getpid()
+    found: set[int] = set()
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit() or int(entry.name) == me:
+            continue
+        pid = int(entry.name)
+        try:
+            with open(f"/proc/{pid}/stat", "rb") as f:
+                stat = f.read()
+            fields = stat[stat.rindex(b")") + 2:].split()
+            if fields[0] == b"Z":
+                continue
+            if pgid is not None and int(fields[2]) == pgid:
+                found.add(pid)
+                continue
+            with open(f"/proc/{pid}/environ", "rb") as f:
+                if needle in f.read().split(b"\0"):
+                    found.add(pid)
+        except (OSError, ValueError, IndexError):
+            continue
+    return found
+
+
+def _kill_attempt(pgid: int | None, marker: str, grace: float = KILL_GRACE_S) -> None:
+    """SIGTERM dsh's process group and every marked process; SIGKILL whatever survives `grace` s."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 1.0)):
+        targets = _live_targets(pgid, marker)
+        if not targets:
+            return
+        if pgid is not None:
+            try:
+                os.killpg(pgid, sig)
+            except OSError:
+                pass
+        for pid in targets:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.monotonic() + wait
+        while time.monotonic() < end and _live_targets(pgid, marker):
+            time.sleep(POLL_S)

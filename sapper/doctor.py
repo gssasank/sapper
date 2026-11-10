@@ -69,7 +69,8 @@ def checks(selected: str | None = None) -> list[tuple[str, str, str]]:
         if shutil.which(cli) is None:
             add(missing, f"{agent}: {cli} present", "not on PATH")
             continue
-        code, version = _run([cli, "--version"])
+        with tempfile.TemporaryDirectory() as home:  # dsh refuses to start without an explicit DSH_HOME
+            code, version = _run([cli, "--version"], env={**os.environ, "DSH_HOME": home})
         add("pass" if code == 0 else missing, f"{agent}: {cli} present", version)
         ok = code == 0
         if login:
