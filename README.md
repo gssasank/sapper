@@ -5,7 +5,24 @@ It runs Claude and GPT coding agents side by side, checks every flag before it c
 
 ## Status
 
-Early. The design is settled and the machine is set up, but the code is not written yet, so there is nothing to run.
+Early. The runner core works: it prepares NYU CTF Bench development-split challenges, runs one agent on one
+challenge, stops it on the first correct flag, times it, and audits what it did. Only a fake agent ships so far;
+the Claude, Codex and DeepSeek adapters are being built.
+
+## Usage
+
+```bash
+uv sync                                         # set up the environment
+uv run sapper doctor                            # check the machine: tools, logins, data folder, flag checker
+uv run sapper prepare 2016q-rev-rock            # prepare development-split challenges (no names: refresh the list)
+uv run sapper list                              # development challenges, and which are prepared
+uv run sapper run --challenge 2016q-rev-rock --agent claude --time-limit 1800
+uv run pytest                                   # offline tests
+```
+
+Run data goes to `/srv/sapper` (set `SAPPER_DATA_DIR` to change it): `work/<attempt>/` is the agent's folder,
+`runs/dev/<attempt>/attempt.json` the record, and `runs/dev/attempts.jsonl` one line per attempt.
+The flag checker's address and token are read from `~/.config/sapper/checker.env`.
 
 ## Requirements
 
@@ -24,7 +41,7 @@ uv add <package>==<version>    # add a pinned dependency
 uv remove <package>            # remove one
 ```
 
-`pyproject.toml` and `uv.lock` are committed; `.venv/` is not. These commands apply once the project file lands with the first code.
+`pyproject.toml` and `uv.lock` are committed; `.venv/` is not.
 
 ## Scope
 
