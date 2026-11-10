@@ -6,6 +6,7 @@ The event lines below were recorded from Claude Code 2.1.322 on a toy task
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sys
@@ -150,6 +151,13 @@ def test_argv_uses_clean_setup(tmp_path):
     assert argv[argv.index("--model") + 1] == "sonnet" and argv[argv.index("--effort") + 1] == "low"
     assert "do the toy task" not in argv  # prompt goes on stdin
     assert make_adapter().name == "claude"
+
+
+def test_default_model_omits_the_model_flag(tmp_path):
+    spec = dataclasses.replace(make_spec(tmp_path, RECORDED), model="default")
+    argv = ClaudeAdapter("claude").build_argv(spec)
+    assert "--model" not in argv and "default" not in argv
+    assert argv[argv.index("--effort") + 1] == "low"
 
 
 def test_run_finished_with_recorded_output(tmp_path, monkeypatch):

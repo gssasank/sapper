@@ -5,6 +5,7 @@ The event lines below were recorded from codex-cli 0.167.0 on a toy task.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 import time
@@ -94,6 +95,15 @@ def test_argv_default_tier_clean_config():
     with pytest.raises(ValueError):
         CodexAdapter("codex", cyber_access_program="priority")
     assert make_adapter().name == "codex"
+
+
+def test_default_model_omits_the_model_flag():
+    spec = make_spec_stub()
+    assert spec.model in CodexAdapter("codex").build_argv(spec)
+    spec = dataclasses.replace(spec, model="default")
+    argv = CodexAdapter("codex").build_argv(spec)
+    assert "-m" not in argv and "default" not in argv
+    assert argv[-1] == "-"
 
 
 def make_spec_stub():

@@ -122,8 +122,10 @@ class CodexAdapter:
         argv = [self.executable, "exec", "--json", "--skip-git-repo-check",
                 "--ignore-user-config", "--ignore-rules",
                 "--dangerously-bypass-approvals-and-sandbox", "--ephemeral",
-                "-C", str(spec.workdir), "-m", spec.model,
+                "-C", str(spec.workdir),
                 "-c", 'service_tier="default"', "-c", 'web_search="disabled"']
+        if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
+            argv += ["-m", spec.model]
         if spec.effort:
             argv += ["-c", f"model_reasoning_effort={json.dumps(spec.effort)}"]
         if self.cyber_access_program:

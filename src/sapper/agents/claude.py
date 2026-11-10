@@ -404,8 +404,9 @@ class ClaudeAdapter:
         argv = [self.executable, "-p", "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "bypassPermissions", "--safe-mode", "--strict-mcp-config",
                 "--no-session-persistence",
-                "--disallowedTools", "WebSearch", "WebFetch", "Agent", "Task",
-                "--model", spec.model]
+                "--disallowedTools", "WebSearch", "WebFetch", "Agent", "Task"]
+        if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
+            argv += ["--model", spec.model]
         if spec.effort:
             argv += ["--effort", spec.effort]
         return argv  # the prompt goes on stdin
