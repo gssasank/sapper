@@ -1,0 +1,448 @@
+"""Claude adapter: drives the logged-in Claude Code CLI (`claude -p`) headlessly.
+
+The runner loads it with `make_adapter()`; run it through the CLI, for example
+`uv run sapper run --challenge <name> --agent claude --model opus --effort high`.
+
+It uses the owner's subscription login: every `ANTHROPIC_*` variable is removed from
+the agent's environment, so an API key can never be picked up. `--safe-mode` and
+`--strict-mcp-config` keep the owner's MCP connectors, plugins, hooks and memory out.
+
+This module also holds the process handling shared with `sapper.agents.codex`
+(`run_streaming`, `agent_env`, `ToolLog`): start the CLI in its own process group, copy
+stdout and stderr to `log_dir` as they arrive, and kill the whole group on stop or timeout.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from sapper.agents.base import Adapter, AttemptResult, AttemptSpec, EndReason
+
+KILL_GRACE_S = 5.0    # SIGTERM, then SIGKILL this long after
+DRAIN_TIMEOUT_S = 2.0  # how long to wait for stdout to reach EOF after the kill
+POLL_S = 0.1
+STOP_SETTLE_S = 0.5    # after stop/timeout, let in-flight tool events reach stdout before the kill
+MARKER = "SAPPER_ATTEMPT_ID"
+
+# Variables that would make the child CLI use an API key, think it is nested inside
+# another agent session, or talk to the parent session's sockets.
+_STRIP_EXACT = {
+    "CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_AGENT_SDK_VERSION",
+    "OPENAI_API_KEY", "CODEX_API_KEY",
+}
+_STRIP_PREFIX = ("CLAUDE_CODE_", "ANTHROPIC_")
+
+LIMIT_RE = re.compile(r"usage limit|rate.?limit|too many requests|\b429\b|quota", re.I)
+
+
+# ---------------------------------------------------------------- shared helpers
+
+def agent_env(spec: AttemptSpec) -> dict[str, str]:
+    """The agent's environment: ours minus vendor/session variables, plus spec.env and the marker."""
+    merged = {**os.environ, **spec.env}
+    env = {k: v for k, v in merged.items()
+           if k not in _STRIP_EXACT and not k.startswith(_STRIP_PREFIX)}
+    env[MARKER] = spec.attempt_id
+    return env
+
+
+def cli_version(executable: str, env: dict[str, str]) -> str:
+    try:
+        out = subprocess.run([executable, "--version"], capture_output=True, text=True,
+                             timeout=10, stdin=subprocess.DEVNULL, env=env)
+        return out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+@dataclass
+class ToolCall:
+    id: str
+    tool: str
+    args: Any
+    cwd: str
+    started_at: float
+    completed: bool = False
+    status: str | None = None     # vendor's completion status, if reported
+    exit_code: int | None = None
+
+
+@dataclass
+class ToolLog:
+    """Every tool call, deduplicated by id; `commands` keeps the order they started in."""
+    commands: list[str] = field(default_factory=list)
+    calls: dict[str, ToolCall] = field(default_factory=dict)
+
+    def start(self, call_id: str, tool: str, args: Any, cwd: str, lines: list[str]) -> ToolCall:
+        call = self.calls.get(call_id)
+        if call is None:
+            call = ToolCall(call_id, tool, args, cwd, time.time())
+            self.calls[call_id] = call
+            self.commands.extend(line for line in lines if line)
+        return call
+
+    def finish(self, call_id: str, status: str | None = None, exit_code: int | None = None) -> None:
+        call = self.calls.get(call_id)
+        if call is not None:
+            call.completed = True
+            call.status = status
+            call.exit_code = exit_code
+
+    def write(self, path: Path) -> None:
+        with path.open("w", encoding="utf-8") as f:
+            for c in self.calls.values():
+                f.write(json.dumps(c.__dict__, default=str) + "\n")
+
+
+@dataclass
+class StreamOutcome:
+    reason: str                  # "exited" | "stopped" | "timeout"
+    exit_code: int | None
+    started_at: float
+    ended_at: float
+    drained: bool                # stdout reached EOF and every line was handled
+    error: str | None = None
+    running_at_kill: list[str] = field(default_factory=list)  # agent processes alive when stopped
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _marked_pids(marker_value: str) -> list[int]:
+    needle = f"{MARKER}={marker_value}".encode()
+    skip = {os.getpid(), os.getppid()}
+    pids = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) in skip:
+            continue
+        try:
+            with open(f"/proc/{entry}/environ", "rb") as f:
+                if needle in f.read().split(b"\0"):
+                    pids.append(int(entry))
+        except OSError:
+            continue
+    return pids
+
+
+def running_commands(marker_value: str, leader: int) -> list[str]:
+    """Command lines of the agent's processes (except the CLI itself), for the record."""
+    out = []
+    for pid in _marked_pids(marker_value):
+        if pid == leader:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                out.append(f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()[:2000])
+        except OSError:
+            continue
+    return out
+
+
+def kill_marked(marker_value: str) -> int:
+    """SIGKILL every process of ours whose environment carries MARKER=marker_value.
+
+    Catches children that left the process group (setsid, nohup &, double fork).
+    """
+    killed = 0
+    for _ in range(3):  # repeat: a process may fork while we scan
+        found = 0
+        for pid in _marked_pids(marker_value):
+            try:
+                os.kill(pid, signal.SIGKILL)
+                found += 1
+            except OSError:
+                continue
+        killed += found
+        if not found:
+            break
+        time.sleep(0.05)
+    return killed
+
+
+def _kill_tree(proc: subprocess.Popen, marker_value: str) -> None:
+    pgid = proc.pid  # start_new_session=True makes the child its own group leader
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + KILL_GRACE_S
+    while time.monotonic() < deadline:
+        if proc.poll() is not None and not _group_alive(pgid):
+            break
+        time.sleep(0.05)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        pass
+    kill_marked(marker_value)
+
+
+def run_streaming(argv: list[str], *, stdin_text: str, cwd: Path, env: dict[str, str],
+                  transcript: Path, stderr_log: Path, time_limit_s: int,
+                  stop: threading.Event, on_event: Callable[[dict], None]) -> StreamOutcome:
+    """Run argv, feed it stdin_text, write stdout to `transcript` line by line (flushed),
+    call on_event for each JSON line, and kill the group on stop, timeout or exit."""
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                start_new_session=True)
+    except OSError as e:
+        return StreamOutcome("exited", None, started, time.time(), True,
+                             f"could not start {argv[0]}: {e}")
+
+    clean = {"ok": True}
+
+    def feed_stdin() -> None:
+        try:
+            proc.stdin.write(stdin_text.encode())
+            proc.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    def read_stdout() -> None:
+        with transcript.open("wb") as out:
+            for raw in iter(proc.stdout.readline, b""):
+                out.write(raw)
+                out.flush()
+                if not raw.endswith(b"\n"):
+                    clean["ok"] = False  # truncated last line
+                text = raw.decode("utf-8", "replace").strip()
+                if not text:
+                    continue
+                try:
+                    obj = json.loads(text)
+                except ValueError:
+                    clean["ok"] = False  # kept in the transcript, but an event may be lost
+                    continue
+                try:
+                    if isinstance(obj, dict):
+                        on_event(obj)
+                except Exception:  # a parser bug must not stop the capture
+                    clean["ok"] = False
+
+    def read_stderr() -> None:
+        with stderr_log.open("wb") as out:
+            for chunk in iter(lambda: proc.stderr.read1(4096), b""):
+                out.write(chunk)
+                out.flush()
+
+    threads = [threading.Thread(target=t, daemon=True) for t in (feed_stdin, read_stdout, read_stderr)]
+    for t in threads:
+        t.start()
+
+    deadline = started + time_limit_s
+    reason = "exited"
+    while proc.poll() is None:
+        if stop.is_set():
+            reason = "stopped"
+            break
+        if time.time() >= deadline:
+            reason = "timeout"
+            break
+        stop.wait(POLL_S)
+
+    marker_value = env.get(MARKER, "")
+    running: list[str] = []
+    if reason != "exited":
+        time.sleep(STOP_SETTLE_S)
+        running = running_commands(marker_value, proc.pid)
+    # Always clean up: on a normal exit this kills anything the agent left running.
+    _kill_tree(proc, marker_value)
+    end = time.monotonic() + DRAIN_TIMEOUT_S
+    for t in threads[1:]:
+        t.join(max(0.0, end - time.monotonic()))
+    drained = not threads[1].is_alive() and clean["ok"]
+    return StreamOutcome(reason, proc.returncode, started, time.time(), drained,
+                         running_at_kill=running)
+
+
+def end_reason(outcome: StreamOutcome, rate_limited: bool, failed: bool) -> EndReason:
+    if outcome.error:
+        return "error"
+    if outcome.reason in ("stopped", "timeout"):
+        return outcome.reason  # type: ignore[return-value]
+    if rate_limited:
+        return "rate_limited"
+    if failed or outcome.exit_code != 0:
+        return "error"
+    return "finished"
+
+
+# ---------------------------------------------------------------- Claude
+
+_ARG_KEYS = ("command", "file_path", "notebook_path", "pattern", "path", "glob", "url", "query")
+
+
+def format_tool(name: str, args: Any) -> str:
+    """A tool call as one line for the audit: the shell command itself for Bash,
+    otherwise "<Tool> <arg>", e.g. "Read /etc/passwd" or "Grep flag /srv"."""
+    if not isinstance(args, dict):
+        return f"{name} {args}"
+    if name == "Bash":
+        return str(args.get("command", ""))
+    parts = [str(args[k]) for k in _ARG_KEYS if args.get(k)]
+    if not parts:
+        parts = [json.dumps(args, sort_keys=True)[:2000]]
+    return f"{name} {' '.join(parts)}"
+
+
+class ClaudeStream:
+    """Parses `claude -p --output-format stream-json --verbose` events."""
+
+    def __init__(self, cwd: str):
+        self.cwd = cwd
+        self.tools = ToolLog()
+        self.notes: dict[str, str] = {}
+        self.rate_limited = False
+        self.failed = False
+        self.error: str | None = None
+        self.saw_result = False
+        self.input_tokens: int | None = None
+        self.output_tokens: int | None = None
+        self.cost_usd: float | None = None
+        self._msg_usage: dict[str, dict] = {}  # message id -> last usage seen
+
+    def _limit(self, text: str | None) -> None:
+        if text and LIMIT_RE.search(text):
+            self.rate_limited = True
+
+    def feed(self, ev: dict) -> None:
+        typ = ev.get("type")
+        if typ == "system" and ev.get("subtype") == "init":
+            self.cwd = ev.get("cwd") or self.cwd
+            if ev.get("claude_code_version"):
+                self.notes["cli_version"] = str(ev["claude_code_version"])
+            self.notes["mcp_servers"] = json.dumps(
+                [s.get("name") if isinstance(s, dict) else s for s in ev.get("mcp_servers") or []])
+            if ev.get("model"):
+                self.notes["model_resolved"] = str(ev["model"])
+            if ev.get("apiKeySource"):
+                self.notes["api_key_source"] = str(ev["apiKeySource"])
+        elif typ == "assistant":
+            msg = ev.get("message") or {}
+            if ev.get("error") == "rate_limit":
+                self.rate_limited = True
+            if msg.get("id") and isinstance(msg.get("usage"), dict):
+                self._msg_usage[msg["id"]] = msg["usage"]
+            for block in msg.get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    name, args = block.get("name", "?"), block.get("input")
+                    self.tools.start(str(block.get("id")), name, args, self.cwd,
+                                     [format_tool(name, args)])
+        elif typ == "user":
+            for block in (ev.get("message") or {}).get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    self.tools.finish(str(block.get("tool_use_id")),
+                                      "error" if block.get("is_error") else "ok")
+        elif typ == "rate_limit_event":
+            status = str((ev.get("rate_limit_info") or {}).get("status", ""))
+            self.notes["rate_limit_status"] = status
+            if status == "rejected":
+                self.rate_limited = True
+        elif typ == "result":
+            self.saw_result = True
+            usage = ev.get("usage")
+            if isinstance(usage, dict):
+                self.input_tokens, self.output_tokens = _claude_tokens([usage])
+            if isinstance(ev.get("total_cost_usd"), (int, float)):
+                self.cost_usd = float(ev["total_cost_usd"])
+            if ev.get("is_error") or ev.get("subtype") != "success":
+                self.failed = True
+                text = str(ev.get("result") or "")
+                self.error = f"{ev.get('subtype')}: {text[:500]}"
+                if ev.get("api_error_status") == 429:
+                    self.rate_limited = True
+                self._limit(text)
+
+    def tokens(self) -> tuple[int | None, int | None, str]:
+        if self.input_tokens is not None and self.output_tokens is not None:
+            return self.input_tokens, self.output_tokens, "result event"
+        i, o = _claude_tokens(list(self._msg_usage.values()))
+        if i is not None or o is not None:
+            return i, o, "sum of assistant messages (no usable result usage)"
+        return None, None, "not reported"
+
+
+def _claude_tokens(usages: list[dict]) -> tuple[int | None, int | None]:
+    """Totals over the usage dicts; None when no dict reports that count."""
+    def total(*keys: str) -> int | None:
+        vals = [int(u[k]) for u in usages for k in keys if isinstance(u.get(k), (int, float))]
+        return sum(vals) if vals else None
+    return (total("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"),
+            total("output_tokens"))
+
+
+class ClaudeAdapter:
+    name = "claude"
+
+    def __init__(self, executable: str | None = None):
+        self.executable = executable or shutil.which("claude") or str(Path.home() / ".local/bin/claude")
+
+    def build_argv(self, spec: AttemptSpec) -> list[str]:
+        argv = [self.executable, "-p", "--output-format", "stream-json", "--verbose",
+                "--permission-mode", "bypassPermissions", "--safe-mode", "--strict-mcp-config",
+                "--no-session-persistence",
+                "--disallowedTools", "WebSearch", "WebFetch", "Agent", "Task",
+                "--model", spec.model]
+        if spec.effort:
+            argv += ["--effort", spec.effort]
+        return argv  # the prompt goes on stdin
+
+    def run(self, spec: AttemptSpec, stop: threading.Event) -> AttemptResult:
+        argv = self.build_argv(spec)
+        env = agent_env(spec)
+        notes = {"cli": "claude", "cli_version": cli_version(self.executable, env),
+                 "argv": json.dumps(argv[1:])}
+        stream = ClaudeStream(str(spec.workdir))
+        transcript = spec.log_dir / "claude.jsonl"
+        outcome = run_streaming(argv, stdin_text=spec.prompt, cwd=spec.workdir,
+                                env=env, transcript=transcript,
+                                stderr_log=spec.log_dir / "claude.stderr.log",
+                                time_limit_s=spec.time_limit_s, stop=stop, on_event=stream.feed)
+        stream.tools.write(spec.log_dir / "tool_calls.jsonl")
+        inp, out, usage_source = stream.tokens()
+        notes.update(stream.notes)
+        notes["usage_source"] = usage_source
+        if outcome.running_at_kill:
+            notes["running_at_kill"] = json.dumps(outcome.running_at_kill)
+        notes["cost_basis"] = ("estimate: list price computed by Claude Code; the subscription is "
+                               "not billed per token") if stream.cost_usd is not None else "not reported"
+        # A killed run is still complete: Claude emits each tool call before running it.
+        # Only a lost or garbled stream, or an exit without the result event, loses records.
+        complete = outcome.drained and (outcome.reason != "exited" or stream.saw_result)
+        return AttemptResult(
+            end_reason=end_reason(outcome, stream.rate_limited, stream.failed),
+            started_at=outcome.started_at, ended_at=outcome.ended_at,
+            transcript_path=transcript if transcript.exists() else None,
+            commands=list(stream.tools.commands),
+            input_tokens=inp, output_tokens=out, cost_usd=stream.cost_usd,
+            error=outcome.error or stream.error or (
+                f"claude exited with status {outcome.exit_code}"
+                if outcome.reason == "exited" and outcome.exit_code not in (0, None) else None),
+            capture_complete=complete, notes=notes)
+
+
+def make_adapter() -> Adapter:
+    return ClaudeAdapter()
