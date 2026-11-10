@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sapper-checker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-26",
+  "workers_dev": true,
+  "vars": {
+    "RATE_LIMIT_PER_MINUTE": "30"
+  },
+  // Hashes, receipts, attempt bindings and the rate counter. Never a flag.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sapper-checker",
+      "database_id": "0b9bb61c-18aa-403e-9608-cefd0a19c75d",
+      "migrations_dir": "migrations"
+    }
+  ]
+  // Secrets (wrangler secret put): CHECK_TOKENS, ADMIN_TOKEN_SHA256.
+}

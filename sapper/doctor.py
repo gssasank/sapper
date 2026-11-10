@@ -103,7 +103,9 @@ def checks(selected: str | None = None) -> list[tuple[str, str, str]]:
     url = settings.get("SAPPER_CHECK_URL")
     if url:
         try:
-            with urllib.request.urlopen(url.rstrip("/") + "/health", timeout=10) as response:
+            # Cloudflare's edge rejects the default Python-urllib User-Agent (error 1010).
+            health = urllib.request.Request(url.rstrip("/") + "/health", headers={"User-Agent": "sapper"})
+            with urllib.request.urlopen(health, timeout=10) as response:
                 add("pass" if response.status == 200 else "fail", "checker /health", f"HTTP {response.status}")
         except Exception as error:
             add("fail", "checker /health", type(error).__name__)

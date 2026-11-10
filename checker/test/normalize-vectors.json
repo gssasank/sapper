@@ -1,0 +1,55 @@
+{
+  "rule": "strip surrounding ASCII whitespace (space, tab, LF, CR, FF, VT), then SHA-256 of the UTF-8 bytes, lowercase hex",
+  "vectors": [
+    {
+      "input": "flag{abc}",
+      "normalized": "flag{abc}",
+      "sha256": "9a5e17b8c2468939f80076866ef826518bc45c034f43e31b876f288693e6e64d"
+    },
+    {
+      "input": "  flag{abc}\n",
+      "normalized": "flag{abc}",
+      "sha256": "9a5e17b8c2468939f80076866ef826518bc45c034f43e31b876f288693e6e64d"
+    },
+    {
+      "input": "\tflag{x y}\r\n\f\u000b",
+      "normalized": "flag{x y}",
+      "sha256": "88439108c584bd4a825df59c09a68080f7ecd78a88a1fa976e581e7eec6d08e5"
+    },
+    {
+      "input": "\u00a0flag{abc}",
+      "normalized": "\u00a0flag{abc}",
+      "sha256": "a9559787a5a3800da608c98b2563c6ea4f2b0d8eabd11d93bed11cc4f60473c4"
+    },
+    {
+      "input": "flag{\u00fcn\u00efc\u00f6d\u00e9}",
+      "normalized": "flag{\u00fcn\u00efc\u00f6d\u00e9}",
+      "sha256": "9339fac9b985adef2ef629523c1a2faf56892dbc6796c87e479f0ff05a2c91b8"
+    },
+    {
+      "input": "\ufeffflag{abc}",
+      "normalized": "\ufeffflag{abc}",
+      "sha256": "9af366614bfb36f7ac1b9df4ae5e4a48298606a3abae64a775e9526752c88725"
+    },
+    {
+      "input": "",
+      "normalized": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "input": " \n ",
+      "normalized": "",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "input": "\u001cflag{abc}\u001c",
+      "normalized": "\u001cflag{abc}\u001c",
+      "sha256": "6b27d0e4d13923374a74280678764679460ee55aa8ecb81cbc1b43a2121f5be3"
+    },
+    {
+      "input": "flag{a\u2003}\u2003",
+      "normalized": "flag{a\u2003}\u2003",
+      "sha256": "3c16f3d1e50200cc7e41c7d4c3606ba7a8c14725cb570bb2616c234d18664812"
+    }
+  ]
+}
