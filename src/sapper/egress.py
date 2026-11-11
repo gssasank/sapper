@@ -189,7 +189,9 @@ def _literal(host: str) -> bool:
         return bool(audit.HOSTNAME.fullmatch(host))
 
 
-SUBSTITUTION = re.compile(r"\$\((.*?)\)|`([^`]*)`|<\((.*?)\)", re.S)
+# A submission exempt from the scan: `sapper-submit` and one literal argument (single-quoted, double-quoted with
+# no $ ` or \, or a bare word). Anything else (substitutions, redirections, more words) is scanned whole.
+LITERAL_SUBMISSION = re.compile(r"""\s*sapper-submit\s+('[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>()]+)\s*""")
 
 
 def _split_unquoted(command: str) -> list[str]:
@@ -228,23 +230,15 @@ def _split_unquoted(command: str) -> list[str]:
 
 
 def _without_submissions(command: str) -> str:
-    """The command with the literal answers given to ``sapper-submit`` taken out: an answer that names a host
-    is not a contact. Commands run inside a submission ($(...), backticks, <(...)) are kept and scanned."""
-    from .kits import programs
-
+    """The command minus its literal submissions (``sapper-submit 'answer'``): an answer that names a host is
+    not a contact. A submission that runs anything (``$(...)``, backticks, redirections) stays and is scanned."""
     try:
         argv = shlex.split(command)
     except ValueError:
         argv = []
     if len(argv) == 3 and os.path.basename(argv[0]) in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc"):
         command = argv[2]  # Codex wraps every command in `bash -lc '...'`
-    kept = []
-    for part in _split_unquoted(command):
-        if programs(part)[:1] == ["sapper-submit"]:
-            kept += [next(g for g in m.groups() if g is not None) for m in SUBSTITUTION.finditer(part)]
-        else:
-            kept.append(part)
-    return "\n".join(kept)
+    return "\n".join(part for part in _split_unquoted(command) if not LITERAL_SUBMISSION.fullmatch(part))
 
 
 def named_hosts(commands: list[str], allowed_hosts: tuple[str, ...]) -> list[dict]:
