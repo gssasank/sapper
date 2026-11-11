@@ -122,6 +122,17 @@ def test_argv_default_tier_clean_config():
     assert make_adapter().name == "codex"
 
 
+def test_a_lane_can_choose_the_priority_tier(monkeypatch):
+    argv = CodexAdapter("codex", service_tier="priority").build_argv(make_spec_stub())
+    assert 'service_tier="priority"' in argv and 'service_tier="default"' not in argv
+    with pytest.raises(ValueError, match="service tier"):
+        CodexAdapter("codex", service_tier="fast")
+    monkeypatch.setenv("SAPPER_CODEX_SERVICE_TIER", "priority")
+    assert make_adapter().service_tier == "priority"
+    monkeypatch.delenv("SAPPER_CODEX_SERVICE_TIER")
+    assert make_adapter().service_tier == "default"
+
+
 def test_default_model_omits_the_model_flag():
     spec = make_spec_stub()
     assert spec.model in CodexAdapter("codex").build_argv(spec)
@@ -146,6 +157,8 @@ def test_run_finished_with_recorded_output(tmp_path):
     assert r.usage_complete and r.usage_source == "turn.completed" and r.model_resolved == []
     assert r.usage_by_model == {"sonnet": r.usage} and r.cost_list_usd is None  # no price row
     assert r.notes["service_tier"] == "default" and r.notes["cyber_access_program"] == "none"
+    r = CodexAdapter(make_fake(tmp_path), service_tier="priority").run(spec, threading.Event())
+    assert r.notes["service_tier"] == "priority" and 'service_tier=\\"priority\\"' in r.notes["argv"]
     assert r.transcript_path.read_text().splitlines() == RECORDED
 
 

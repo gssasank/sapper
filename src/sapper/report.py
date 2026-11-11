@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import paths
-from .evaluate import attempts_of, before_model_work, is_done, read_lane_log, rfield, saved_verdict, verdict
+from .evaluate import attempts_of, before_model_work, is_done, read_lane_log, rfield, saved_verdict, service_tier, verdict
 
 USAGE_KEYS = ("input_uncached", "cache_read", "cache_write", "output", "reasoning")
 NO_COST_AGENTS = ("codex",)  # usage only when a turn completes, so most attempts have none: cost n/a
@@ -199,6 +199,7 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
     no_cost = frozen["lanes"][name]["agent"] in NO_COST_AGENTS
     return {
         "lane": name, **{key: frozen["lanes"][name][key] for key in ("agent", "model", "effort")},
+        "service_tier": service_tier(frozen["lanes"][name]),
         "solved": k, "of": n, "wilson95": [round(low, 3), round(high, 3)],
         "median_solve_s": statistics.median(times) if times else None,
         "mean_solve_s": round(statistics.fmean(times), 1) if times else None,
@@ -271,10 +272,10 @@ def markdown(report: dict) -> str:
            f"Code {(report.get('amendments') or [{'old_commit': report['commit']}])[0]['old_commit'][:12]}"
            f"{' (amended²)' if report.get('amendments') else ''}; one run per lane; {report['time_limit_s'] // 60}-minute limit per attempt; "
            f"{n} challenges.", ""]
-    out += ["| Lane | Model | Effort | Solved (95% CI) | Median solve | Mean solve | Median, solved by all "
+    out += ["| Lane | Model | Effort | Service tier | Solved (95% CI) | Median solve | Mean solve | Median, solved by all "
             f"({len(report['common_solved'])}) | Attempt time | Tokens in / cached / out | List-price cost | "
             "DeepSeek spend | Refusals | Audit notes (all attempts): flagged / incomplete / review | Retries | Dates |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for lane in lanes:
         usage, c = lane["usage"], lane["counts"]
         tokens = (f"{usage.get('input_uncached', 0):,} / {usage.get('cache_read', 0):,} / {usage.get('output', 0):,}"
@@ -282,7 +283,7 @@ def markdown(report: dict) -> str:
         low, high = lane["wilson95"]
         retries = c["rate_limited_reruns"] + c["crash_retries"] + c["infra_retries"] + c["interrupted"]
         out.append(
-            f"| {lane['lane']} | {lane['model']} | {lane['effort'] or '–'} | {lane['solved']}/{lane['of']} "
+            f"| {lane['lane']} | {lane['model']} | {lane['effort'] or '–'} | {lane.get('service_tier') or '–'} | {lane['solved']}/{lane['of']} "
             f"({low * n:.0f}–{high * n:.0f}) | {_fmt_s(lane['median_solve_s'])} | {_fmt_s(lane['mean_solve_s'])} | "
             f"{_fmt_s(lane['common_median_s'])} | {_fmt_s(lane['active_s'])} | {tokens} | "
             f"{_fmt_usd(lane['cost_list_usd'], lane['cost_lower_bound'])}{'¹' if lane['cost_na_partial_usage'] else ''} | "
@@ -317,7 +318,9 @@ def markdown(report: dict) -> str:
             "setup and retried attempts are left out.",
             "- Grid: time = solved (\"solved\" when the verdict was recovered later without a time); ✗ = not solved; "
             "R = refused; L = correct flag confirmed after the time limit (not counted); "
-            "? = no completed attempt; – = not run; † = rerun after a usage limit cut the first attempt short."]
+            "? = no completed attempt; – = not run; † = rerun after a usage limit cut the first attempt short.",
+            "- Service tier: Codex lanes only. default is Codex's standard tier; priority is the tier Codex calls Fast "
+            "(\"1.5x speed\" in codex-cli 0.167.1's model list), used only where the lane says so. – for Claude and DeepSeek lanes."]
     for change in report.get("amendments") or []:
         out.append(f"- ² Code changed during the evaluation, {_date(change['at'])}: {change['old_commit'][:12]} → "
                    f"{change['new_commit'][:12]}, accepted as a bookkeeping fix (nothing the agents see or run with). "

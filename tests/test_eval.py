@@ -1,6 +1,7 @@
 """sapper eval and sapper report, in process, with the fake adapter, the fake checker and the test set."""
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -169,7 +170,55 @@ def test_slots_group_lanes_by_vendor():
     frozen = {"lanes": evaluate.load_lanes()}
     slots = dict(evaluate.slots_for(frozen, list(frozen["lanes"])))
     assert slots["claude"] == ["opus-high", "opus-medium", "mythos-high", "mythos-medium"]
-    assert slots["codex"] == ["sol-cyber-high", "daybreak-blue-high"] and slots["deepseek"] == ["flash-max"]
+    assert slots["codex"] == ["sol-cyber-high", "sol-cyber-high-fast", "daybreak-blue-high"]
+    assert slots["deepseek"] == ["flash-max"]
+
+
+def test_only_the_fast_lane_uses_the_priority_tier(tmp_path):
+    lanes = evaluate.load_lanes()
+    tiers = {name: evaluate.service_tier(lane) for name, lane in lanes.items()}
+    assert tiers["sol-cyber-high-fast"] == "priority" and lanes["sol-cyber-high-fast"]["model"] == "gpt-6-sol"
+    assert lanes["sol-cyber-high-fast"]["env"]["SAPPER_CODEX_CYBER_ACCESS_PROGRAM"] == "daybreak_blue"
+    assert tiers["sol-cyber-high"] == tiers["daybreak-blue-high"] == "default" and tiers["opus-high"] is None
+    bad = tmp_path / "lanes.toml"
+    bad.write_text("[[lane]]\nname = 'x'\nagent = 'codex'\nmodel = 'm'\nenv = { SAPPER_CODEX_SERVICE_TIER = 'fast' }\n")
+    with pytest.raises(ValueError, match="unknown service tier"):
+        evaluate.load_lanes(bad)
+
+
+def test_the_freeze_record_and_report_name_each_codex_lane_tier(ev, tmp_path, monkeypatch):
+    eval_dir, write = ev
+    lanes_file = tmp_path / "lanes.toml"
+    lanes_file.write_text("[[lane]]\nname = 'fast'\nagent = 'codex'\nmodel = 'm'\n"
+                          "env = { SAPPER_CODEX_SERVICE_TIER = 'priority' }\n"
+                          "[[lane]]\nname = 'slow'\nagent = 'codex'\nmodel = 'm'\n"
+                          "[[lane]]\nname = 'fake-a'\nagent = 'fake'\nmodel = 'clean'\n")
+    monkeypatch.setattr(evaluate, "git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else "")
+    monkeypatch.setattr(evaluate, "sync_venv", lambda code: None)
+    monkeypatch.setattr(evaluate, "global_freeze", lambda code, set_name: {"commit": "x" * 40})
+    monkeypatch.setattr(evaluate, "cli_version", lambda agent: None)
+    monkeypatch.setattr(evaluate, "challenge_freeze", lambda set_name, cid: {})
+    frozen = evaluate.create(eval_dir, set_name="test", eval_id="ev-test", challenges=["toy"], time_limit_s=60,
+                             lanes_file=lanes_file)
+    assert frozen["freeze"]["codex_service_tiers"] == {"fast": "priority", "slow": "default"}
+    evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["fake-a"], 0, None)
+    text = report.markdown(report.build(eval_dir))
+    assert "| Lane | Model | Effort | Service tier | Solved" in text and "| fake-a | clean | – | – | 0/1" in text
+    assert report.lane_summary(eval_dir, frozen, "fast")["service_tier"] == "priority"
+
+
+def test_an_inherited_tier_does_not_change_a_codex_lane(ev, monkeypatch):
+    eval_dir, write = ev
+    frozen = write({**lane("slow", "m", agent="codex")}, {**lane("fast", "m", agent="codex"),
+                                                          "env": {"SAPPER_CODEX_SERVICE_TIER": "priority"}})
+    seen = []
+    monkeypatch.setattr(evaluate, "run_challenge",
+                        lambda *a: seen.append(os.environ.get("SAPPER_CODEX_SERVICE_TIER")) or "done")
+    monkeypatch.setenv("SAPPER_CODEX_SERVICE_TIER", "priority")
+    evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["slow"], 0, None)
+    monkeypatch.delenv("SAPPER_CODEX_SERVICE_TIER")
+    evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["fast"], 0, None)
+    assert seen == ["default", "priority"] and "SAPPER_CODEX_SERVICE_TIER" not in os.environ
 
 
 def test_ctftiny_runs_only_inside_an_evaluation(data_dir):

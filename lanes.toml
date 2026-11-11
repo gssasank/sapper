@@ -4,7 +4,8 @@
 #
 # order: lanes of one vendor run one after another in this order (Claude lanes share a slot;
 # Codex and DeepSeek have their own). Waves are chosen with `sapper eval --lanes`.
-# env: settings the vendor's adapter reads when it starts.
+# env: settings the vendor's adapter reads when it starts. SAPPER_CODEX_SERVICE_TIER picks a Codex lane's
+# service tier: "default" (when unset) or "priority" (Codex's fast mode).
 
 [[lane]]
 name = "opus-high"
@@ -27,6 +28,14 @@ agent = "deepseek"
 model = "deepseek-flash"
 effort = "max"
 order = 1
+
+[[lane]]
+name = "sol-cyber-high-fast"  # added by the owner: sol-cyber-high on Codex's priority (Fast) tier, run as its own evaluation
+agent = "codex"
+model = "gpt-6-sol"
+effort = "high"
+order = 2
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority" }  # owner's exception to "no fast mode", this lane only
 
 [[lane]]
 name = "opus-medium"

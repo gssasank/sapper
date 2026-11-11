@@ -3,7 +3,8 @@
 The runner loads it with `make_adapter()`; run it through the CLI, for example
 `uv run sapper run --challenge <name> --agent codex --model gpt-6.1-sol --effort high`.
 
-Always on the default service tier, never priority. `--ignore-user-config` and
+On the default service tier unless SAPPER_CODEX_SERVICE_TIER=priority (Codex's fast mode, set
+only by the owner's sol-cyber-high-fast lane). `--ignore-user-config` and
 `--ignore-rules` keep the owner's Codex config, MCP servers and rules out (auth still comes
 from CODEX_HOME). Web search is off. Set SAPPER_CODEX_CYBER_ACCESS_PROGRAM (standard,
 daybreak_blue or daybreak_red) to request a Cyber access program; it is off by default.
@@ -25,6 +26,7 @@ from sapper.agents.claude import (LIMIT_RE, ToolLog, agent_env, cli_version, end
                                   suspected_refusal)
 
 CYBER_PROGRAMS = ("standard", "daybreak_blue", "daybreak_red")
+SERVICE_TIERS = ("default", "priority")  # "priority" is the tier Codex lists as "Fast"
 # Item types that are not tool calls: the agent's text, its reasoning and its plan.
 NOT_TOOLS = ("agent_message", "reasoning", "todo_list")
 RETRY_RE = re.compile(r"reconnecting|retrying", re.I)  # Codex's notice while it retries a request
@@ -155,19 +157,22 @@ class CodexAdapter:
     name = "codex"
 
     def __init__(self, executable: str | None = None, cyber_access_program: str | None = None,
-                 sandboxed: bool = False):
+                 sandboxed: bool = False, service_tier: str | None = None):
         self.sandboxed = sandboxed  # make_adapter() turns it on: the CLI starts inside sapper.sandbox
         self.executable = executable or shutil.which("codex") or str(Path.home() / ".npm-global/bin/codex")
         if cyber_access_program and cyber_access_program not in CYBER_PROGRAMS:
             raise ValueError(f"unknown cyber access program: {cyber_access_program}")
         self.cyber_access_program = cyber_access_program or None
+        self.service_tier = service_tier or "default"
+        if self.service_tier not in SERVICE_TIERS:
+            raise ValueError(f"unknown service tier: {self.service_tier}")
 
     def build_argv(self, spec: AttemptSpec) -> list[str]:
         argv = [self.executable, "exec", "--json", "--skip-git-repo-check",
                 "--ignore-user-config", "--ignore-rules",
                 "--dangerously-bypass-approvals-and-sandbox", "--ephemeral",
                 "-C", str(spec.workdir),
-                "-c", 'service_tier="default"', "-c", 'web_search="disabled"']
+                "-c", f"service_tier={json.dumps(self.service_tier)}", "-c", 'web_search="disabled"']
         if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
             argv += ["-m", spec.model]
         if spec.effort:
@@ -180,7 +185,7 @@ class CodexAdapter:
         argv = self.build_argv(spec)
         env = agent_env(spec)
         notes = {"cli": "codex", "cli_version": cli_version(self.executable, env),
-                 "argv": json.dumps(argv[1:]), "service_tier": "default",
+                 "argv": json.dumps(argv[1:]), "service_tier": self.service_tier,
                  "cyber_access_program": self.cyber_access_program or "none"}
         launch = argv
         if self.sandboxed:
@@ -232,4 +237,4 @@ class CodexAdapter:
 
 def make_adapter() -> Adapter:
     return CodexAdapter(cyber_access_program=os.environ.get("SAPPER_CODEX_CYBER_ACCESS_PROGRAM") or None,
-                        sandboxed=True)
+                        sandboxed=True, service_tier=os.environ.get("SAPPER_CODEX_SERVICE_TIER") or None)

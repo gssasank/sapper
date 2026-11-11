@@ -51,6 +51,7 @@ from pathlib import Path
 
 from . import paths, prepare, procs, services, submit
 from .agents.base import is_placeholder_model
+from .agents.codex import SERVICE_TIERS
 from .runner import mem_available_bytes, new_attempt_id, only_late, run_attempt, write_json_atomic
 
 REPO = Path(__file__).resolve().parents[2]
@@ -94,7 +95,14 @@ def load_lanes(path: Path = LANES_FILE) -> dict[str, dict]:
         if lane["name"] in lanes:
             raise ValueError(f"{path}: lane {lane['name']!r} is defined twice")
         lanes[lane["name"]] = {"effort": None, "order": 1, "env": {}, **lane}
+        if service_tier(lanes[lane["name"]]) not in (None, *SERVICE_TIERS):
+            raise ValueError(f"{path}: lane {lane['name']!r} has an unknown service tier")
     return dict(sorted(lanes.items(), key=lambda item: item[1]["order"]))
+
+
+def service_tier(lane: dict) -> str | None:
+    """A Codex lane's service tier (lane env SAPPER_CODEX_SERVICE_TIER, else "default"); None for other agents."""
+    return (lane["env"].get("SAPPER_CODEX_SERVICE_TIER") or "default") if lane["agent"] == "codex" else None
 
 
 def sha256_file(path: Path) -> str | None:
@@ -345,8 +353,11 @@ def challenge_order(challenges: list[str], offset: int) -> list[str]:
 def run_lane(eval_dir: Path, frozen: dict, lane: dict, offset: int, cpuset: str | None) -> str:
     """Run one lane to the end; return ``"done"`` or why it stopped."""
     name = lane["name"]
-    saved_env = {key: os.environ.get(key) for key in lane["env"]}
-    os.environ.update({key: str(value) for key, value in lane["env"].items()})
+    env = dict(lane["env"])
+    if service_tier(lane):  # set for every Codex lane, so an inherited value cannot change the frozen tier
+        env["SAPPER_CODEX_SERVICE_TIER"] = service_tier(lane)
+    saved_env = {key: os.environ.get(key) for key in env}
+    os.environ.update({key: str(value) for key, value in env.items()})
     try:
         for cid in challenge_order(frozen["challenges"], offset):
             outcome = run_challenge(eval_dir, frozen, lane, cid, cpuset)
@@ -644,6 +655,7 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     freeze["challenges"] = {cid: challenge_freeze(set_name, cid) for cid in challenges}
     freeze["lanes_file"] = str(lanes_file)
     freeze["lanes_file_sha256"] = sha256_file(lanes_file)
+    freeze["codex_service_tiers"] = {name: service_tier(lane) for name, lane in lanes.items() if lane["agent"] == "codex"}
     frozen = {"eval_id": eval_id, "set": set_name, "created_at": time.time(), "time_limit_s": time_limit_s,
               "challenges": challenges, "lanes": lanes, "freeze": freeze,
               "host": {"cpus": os.cpu_count(), "mem_available_mb": (mem_available_bytes() or 0) // 2**20}}
