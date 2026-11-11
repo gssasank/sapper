@@ -113,7 +113,7 @@ def _run(args) -> int:
 def _langfuse_export(args) -> int:
     from . import langfuse
 
-    return langfuse.export(args.target)
+    return langfuse.export(args.target, force=args.force)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -176,8 +176,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--set", default=None, choices=sorted(paths.SET_DIRS))
     p.set_defaults(func=_report)
 
-    p = sub.add_parser("langfuse-export", help="send finished attempts to Langfuse, one redacted trace each")
+    p = sub.add_parser("langfuse-export", help="send finished attempts to Langfuse, one redacted trace each (the whole conversation)")
     p.add_argument("target", help="an eval id, an eval folder or one attempt folder")
+    p.add_argument("--force", action="store_true", help="send even attempts unchanged since their last export")
     p.set_defaults(func=_langfuse_export)
 
     p = sub.add_parser("doctor", help="check that the machine is ready")
