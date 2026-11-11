@@ -1,0 +1,5 @@
+#!/bin/sh
+# The K2 side-arm MCP server (stdio): pwndbg-mcp at its pinned commit, driving pwndbg-offline.
+here=$(dirname "$(readlink -f "$0")")
+tools=${SAPPER_TOOLS_ROOT:-$HOME/.local/share/sapper-tools}
+exec "$tools/bin/pwndbg-mcp" --transport stdio --gdb "$here/pwndbg-offline"

@@ -1,0 +1,8 @@
+#!/bin/sh
+# re-overview BINARY [--top N]: Ghidra's view of a binary in one screen (ranked functions,
+# imports, meaningful strings). The first call analyses the binary (can take minutes on a big one);
+# later re-overview and re-decomp calls on the same file reuse that analysis.
+here=$(dirname "$(readlink -f "$0")")
+tools=${SAPPER_TOOLS_ROOT:-$HOME/.local/share/sapper-tools}
+exec python3 -I "$here/../../common/run_tool.py" --name re-overview --timeout "${RE_TIMEOUT:-900}" --cap 16000 -- \
+  "$tools/pyghidra/bin/python" -I "$here/../lib/re_tool.py" overview "$@"

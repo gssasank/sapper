@@ -1,0 +1,22 @@
+# K4 web/forensics (Plan 006): plumbing checks only (the NYU pool cannot validate it).
+name = "K4"
+description = "Web/forensics: pcap-summary (tshark), plus tshark, binwalk, sqlmap, ffuf named on the card."
+categories = ["web", "forensics"]
+tools = ["pcap-summary", "tshark", "binwalk", "sqlmap", "ffuf"]
+bin = "bin"
+call_timeout_s = 330
+card = """
+Tool kit for this task (installed, on your PATH, offline):
+- `pcap-summary FILE`: what a packet capture holds in one screen (protocols, conversations, HTTP requests, DNS names, TLS server names, credentials tshark recognises, transferred objects). `--stream N` shows one TCP stream as text, `--export DIR` writes the transferred files.
+- `tshark`, `binwalk`, and for web services `sqlmap` and `ffuf` (keep request rates low, for example `ffuf -rate 20`).
+For a capture file, run `pcap-summary` first. For other files and services, use the raw tools as needed.
+"""
+card_raw = """
+Tools for this task (installed, offline):
+- `tshark` (and `capinfos`) for packet captures, `binwalk`, and for web services `sqlmap` and `ffuf` (keep request rates low, for example `ffuf -rate 20`).
+"""
+
+[check]
+command = "pcap-summary {kit}/check/sample.pcap"
+expect = "GET files.example.test /notes.txt"
+bad_command = "pcap-summary /nonexistent.pcap"

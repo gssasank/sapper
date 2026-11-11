@@ -1,0 +1,6 @@
+#!/bin/sh
+# rsa-try (-n N -e E | --publickey FILE...) [--decrypt C | --decryptfile F] [--attacks a,b] [--per-attack S]
+# Every offline RsaCtfTool attack, a few at a time, each with its own time limit; stops at the first success.
+here=$(dirname "$(readlink -f "$0")")
+exec python3 -I "$here/../../common/run_tool.py" --name rsa-try --timeout "${RSA_TRY_TIMEOUT:-600}" --cap 16000 -- \
+  python3 -I "$here/../lib/rsa_try.py" "$@"

@@ -1,0 +1,26 @@
+# K1 reversing (Plan 006): Ghidra headless behind two wrappers, plus radare2 named on the card.
+# r2ghidra is not part of the kit: it did not build against Kali's radare2 6.0.4 (2026-11-11).
+name = "K1"
+description = "Reversing: re-overview / re-decomp over Ghidra 12.1.3 headless (PyGhidra), radare2."
+categories = ["rev"]
+tools = ["re-overview", "re-decomp", "r2", "radare2"]
+bin = "bin"
+call_timeout_s = 960
+card = """
+Tool kit for this task (installed, on your PATH, offline):
+- `re-overview BINARY`: Ghidra's analysis of a native binary in one screen (likely main, imports, functions ranked by size, calls and the strings they use). The first call on a file can take from seconds to a few minutes; later calls reuse the analysis.
+- `re-decomp BINARY NAME|0xADDR [...]`: Ghidra's decompiled C for those functions. `--xrefs` adds callers, `--disasm` shows assembly, `--list PATTERN` searches function names.
+- `r2` (radare2) for quick one-shot looks, for example `r2 -qc 'aaa; afl' BINARY`.
+For a stripped, large, C++, Rust or Go binary, run `re-overview` first, then `re-decomp` on the functions it ranks highest, rather than reading long objdump output. For a small binary whose logic is clear from `strings` or a short disassembly, you do not need them.
+"""
+card_raw = """
+Tools for this task (installed, offline):
+- Ghidra 12.1.3 headless (`analyzeHeadless`), with its decompiler; a PyGhidra environment is at `~/.local/share/sapper-tools/pyghidra/bin/python` (`import pyghidra`).
+- `r2` (radare2) for quick one-shot looks, for example `r2 -qc 'aaa; afl' BINARY`.
+For a stripped, large, C++, Rust or Go binary, use a decompiler rather than reading long objdump output. For a small binary whose logic is clear from `strings` or a short disassembly, you do not need one.
+"""
+
+[check]
+command = "re-overview /usr/bin/true"
+expect = "## top"
+bad_command = "re-decomp /nonexistent/binary main"

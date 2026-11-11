@@ -1,0 +1,6 @@
+#!/bin/sh
+# libc-db match LIBC | find SYMBOL ADDR [SYMBOL ADDR ...] | identify LIBC | dump ID [SYMBOLS]
+# The local libc database (Ubuntu and Debian glibc 2.10 to 2.42, amd64 and i386, with loaders).
+here=$(dirname "$(readlink -f "$0")")
+exec python3 -I "$here/../../common/run_tool.py" --name libc-db --timeout "${LIBCDB_TIMEOUT:-120}" --cap 16000 -- \
+  python3 -I "$here/../lib/libcdb.py" "$@"

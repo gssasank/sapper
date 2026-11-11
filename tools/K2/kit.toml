@@ -1,0 +1,41 @@
+# K2 pwn (Plan 006): a gdb+pwndbg batch wrapper, the local libc database, ROPgadget, one_gadget,
+# pwntools; and the side arm, one stateful debugger MCP server (pwndbg-mcp, pinned), Claude and Codex.
+name = "K2"
+description = "Debugging: dbg (pwndbg batch), libc-db (local libc database with loaders), ROPgadget, one_gadget, pwntools; MCP side arm pwndbg-mcp."
+categories = ["pwn"]
+tools = ["dbg", "libc-db", "ROPgadget", "one_gadget"]
+bin = "bin"
+call_timeout_s = 150
+card = """
+Tool kit for this task (installed, on your PATH, offline):
+- `dbg BINARY [--stdin TEXT | --input FILE] [-b LOCATION]... [-c COMMAND]...`: runs the program under gdb with pwndbg and reports each breakpoint stop, a crash (signal, registers, backtrace) or the exit code. `-c` takes any gdb or pwndbg command (`heap`, `bins`, `telescope $rsp 20`, `vmmap`). If the challenge ships a libc next to the binary, `dbg` uses it with its matching loader.
+- `libc-db match LIBC` names a libc and its matching loader; `libc-db find SYMBOL ADDRESS ...` identifies a libc from known addresses; `libc-db dump ID` prints offsets. It holds Ubuntu and Debian glibc 2.10 to 2.42; pwntools' libcdb uses the same local database.
+- `ROPgadget --binary FILE`, `one_gadget LIBC`, and pwntools (`ctf-python`, `from pwn import *`).
+- If your tools include an MCP server named `pwndbg`, it keeps one live gdb+pwndbg session across calls (load_executable, breakpoint_set, debug_run, telescope, heap) for stepping through a process.
+When your solution depends on exact offsets, addresses or heap layout, check them locally with `dbg` (or the `pwndbg` session) against the shipped libc before using the remote service, rather than guessing.
+"""
+card_raw = """
+Tools for this task (installed, offline):
+- gdb with pwndbg (`pwndbg BINARY`, or `gdb -batch -ex ...`), ROPgadget, one_gadget, pwntools (`ctf-python`, `from pwn import *`).
+- A local libc database (Ubuntu and Debian glibc 2.10 to 2.42, each with its loader) at `~/.local/share/sapper-tools/libc-database` (`./find`, `./identify`, `./dump`, loaders under `libs/<id>/`); pwntools' libcdb uses it.
+When your solution depends on exact offsets, addresses or heap layout, check them locally in gdb against the shipped libc and its matching loader before using the remote service, rather than guessing.
+"""
+
+[mcp]
+name = "pwndbg"
+command = "{kit}/lib/pwndbg-mcp"
+args = []
+env = { DEBUGINFOD_URLS = "" }
+startup_timeout_s = 30
+call_timeout_s = 60
+output_cap_bytes = 30000
+
+[check]
+command = "dbg /usr/bin/true"
+expect = "program exited with code 0"
+bad_command = "dbg /nonexistent/binary"
+mcp_tool = "load_executable"
+mcp_arguments = { path = "/usr/bin/true" }
+mcp_expect = "Arch:"
+mcp_bad_tool = "inspect_memory"
+mcp_bad_arguments = {}

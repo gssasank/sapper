@@ -1,0 +1,7 @@
+#!/bin/sh
+# re-decomp BINARY NAME|0xADDR [...] [--xrefs] [--disasm] [--max-lines N] | re-decomp BINARY --list [PATTERN]
+# Ghidra decompilation of functions, by name or address. Reuses re-overview's analysis.
+here=$(dirname "$(readlink -f "$0")")
+tools=${SAPPER_TOOLS_ROOT:-$HOME/.local/share/sapper-tools}
+exec python3 -I "$here/../../common/run_tool.py" --name re-decomp --timeout "${RE_TIMEOUT:-900}" --cap 24000 -- \
+  "$tools/pyghidra/bin/python" -I "$here/../lib/re_tool.py" decomp "$@"

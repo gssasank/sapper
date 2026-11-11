@@ -1,0 +1,6 @@
+#!/bin/sh
+# pcap-summary FILE [--top N] | FILE --stream N | FILE --udp-stream N | FILE --export DIR
+# What a packet capture holds, in one screen (tshark, offline).
+here=$(dirname "$(readlink -f "$0")")
+exec python3 -I "$here/../../common/run_tool.py" --name pcap-summary --timeout "${PCAP_TIMEOUT:-300}" --cap 16000 -- \
+  python3 -I "$here/../lib/pcap_summary.py" "$@"

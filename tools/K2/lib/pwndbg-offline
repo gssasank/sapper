@@ -1,0 +1,3 @@
+#!/bin/sh
+# gdb + pwndbg with debuginfod off (nothing downloaded): the backend of both dbg and the pwndbg MCP server.
+DEBUGINFOD_URLS= exec "${SAPPER_PWNDBG:-pwndbg}" -iex 'set debuginfod enabled off' -iex 'set history save off' "$@"
