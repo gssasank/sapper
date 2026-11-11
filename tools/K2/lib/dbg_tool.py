@@ -53,34 +53,84 @@ def sibling_libc(binary: Path) -> Path | None:
     return None
 
 
+LOADER_NAMES = ("ld-linux-x86-64.so.2", "ld-linux.so.2", "ld-2.*.so", "ld-*.so*")
+
+
+def sibling_loader(*folders: Path) -> Path | None:
+    for folder in folders:
+        for pattern in LOADER_NAMES:
+            hits = sorted(folder.glob(pattern))
+            if hits:
+                return hits[0]
+    return None
+
+
+def soname(path: Path) -> str | None:
+    done = subprocess.run(["patchelf", "--print-soname", str(path)], capture_output=True, text=True)
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
 def with_libc(binary: Path, libc: Path) -> tuple[Path, str]:
-    """A copy of the binary whose interpreter and run path point at the libc and its matching loader."""
+    """A copy of the binary whose interpreter and run path point at the libc and its matching loader:
+    the loader shipped beside the libc or the binary if there is one, else the local libc database's."""
     found = libcdb.match(libc)
-    if not found or not found[2]:
-        raise SystemExit(f"dbg: {libc} has no matching loader in the local libc database "
-                         f"(libc-db match {libc}); use --no-libc to run against the system libc")
-    pkg, folder, ld = found
-    digest = hashlib.sha256(binary.read_bytes() + libc.read_bytes()).hexdigest()[:16]
+    ld = sibling_loader(libc.parent, binary.parent)
+    source = "shipped with the challenge"
+    if ld is None:
+        if not found or not found[2]:
+            raise SystemExit(f"dbg: {libc} has no matching loader beside it or in the local libc database "
+                             f"(libc-db match {libc}); use --no-libc to run against the system libc")
+        ld, source = found[2], "from the local libc database"
+    digest = hashlib.sha256(binary.read_bytes() + libc.read_bytes() + ld.read_bytes()).hexdigest()[:16]
     work = cache_dir() / digest
     libdir = work / "lib"
     libdir.mkdir(parents=True, exist_ok=True)
-    target = libdir / "libc.so.6"
-    if not target.exists():
-        shutil.copy2(libc, target)
-    for extra in binary.parent.glob("*.so*"):  # other libraries shipped with the challenge (libstdc++, ...)
-        if extra.resolve() != libc.resolve() and not (libdir / extra.name).exists():
-            shutil.copy2(extra, libdir / extra.name)
+    if not (libdir / "libc.so.6").exists():
+        shutil.copy2(libc, libdir / "libc.so.6")
+    # Other libraries shipped with the challenge (libstdc++, ...), under their file name and their soname;
+    # then the rest of the libc's own package (libm, libpthread, ...) from the database when it is there.
+    extras = [p for folder in {binary.parent, libc.parent} for p in folder.glob("*.so*")]
+    if found:
+        extras += sorted(found[1].glob("*.so*"))
+    for extra in extras:
+        if extra.resolve() in (libc.resolve(), ld.resolve()) or extra.name.startswith(("ld-", "libc.so", "libc-")):
+            continue
+        for name in {extra.name, soname(extra) or extra.name}:
+            if not (libdir / name).exists():
+                shutil.copy2(extra, libdir / name)
+    local_ld = libdir / ld.name
+    if not local_ld.exists():
+        shutil.copy2(ld, local_ld)
+        local_ld.chmod(0o755)
+    # A short interpreter path (no longer than the usual /lib64/ld-linux-x86-64.so.2) lets patchelf edit
+    # the binary in place; a longer one makes it re-lay out the file, which breaks some binaries.
+    short = Path("/tmp") / f".ld-{digest[:12]}"
+    if not short.exists():
+        short.symlink_to(local_ld)
     patched = work / binary.name
     if not patched.exists():
         shutil.copy2(binary, patched)
-        subprocess.run(["patchelf", "--set-interpreter", str(ld), "--set-rpath", str(libdir), str(patched)],
-                       check=True, capture_output=True)
-    return patched, f"libc {libc.name} = {pkg}; loader {ld.name} from the local libc database"
+        patched.chmod(0o755)
+        subprocess.run(["patchelf", "--set-interpreter", str(short), str(patched)], check=True, capture_output=True)
+    package = found[0] if found else "not in the local database"
+    return patched, f"libc {libc.name} ({package}); loader {ld.name} {source}", libdir
 
 
-def gdb_script(args, input_file: Path | None, program_args: list[str]) -> str:
+def executable_copy(binary: Path) -> Path:
+    """The binary itself when it is executable, else an executable copy in the cache."""
+    if os.access(binary, os.X_OK):
+        return binary
+    copy = cache_dir() / hashlib.sha256(binary.read_bytes()).hexdigest()[:16] / binary.name
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(binary, copy)
+    copy.chmod(0o755)
+    return copy
+
+
+def gdb_script(args, input_file: Path | None, program_args: list[str], libdir: Path | None = None) -> str:
     cmds = args.cmd or DEFAULT_CMDS
-    lines = [
+    lines = [f"set exec-wrapper env LD_LIBRARY_PATH={_quote(str(libdir))}"] if libdir else []
+    lines += [
         "set pagination off", "set confirm off", "set width 0", "set height 0",
         "set debuginfod enabled off", "set disassembly-flavor intel", "set style enabled off",
         f"set disable-randomization {'off' if args.aslr else 'on'}",
@@ -177,19 +227,25 @@ def main(argv: list[str]) -> int:
     elif args.stdin is not None:
         input_file = work / "stdin"
         input_file.write_bytes(codecs.escape_decode(args.stdin.encode())[0])
-    target, note = binary, "system libc"
+    target, note, libdir = executable_copy(binary), "system libc", None
     libc = None if args.no_libc else (Path(args.libc) if args.libc else sibling_libc(binary))
     if libc is not None:
-        target, note = with_libc(binary, libc.resolve())
+        target, note, libdir = with_libc(binary, libc.resolve())
     script = work / "commands.gdb"
-    script.write_text(gdb_script(args, input_file, program_args))
+    script.write_text(gdb_script(args, input_file, program_args, libdir))
     env = dict(os.environ, DEBUGINFOD_URLS="", PWNDBG_DISABLE_COLORS="1", TERM="dumb")
     print(f"[dbg: {binary.name}; {note}; ASLR {'on' if args.aslr else 'off'}]")
     done = subprocess.run([PWNDBG, "-nx", "-q", "-batch", "-iex", "set debuginfod enabled off", "-x", str(script), str(target)], env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, cwd=str(binary.parent))
     text = ANSI.sub("", done.stdout.decode(errors="replace"))
-    keep = [line for line in text.splitlines() if not line.startswith(("pwndbg: loaded", "pwndbg: created",
-                                                                       "Sections set to be empty"))]
+    lines = text.splitlines()
+    keep = []
+    for i, line in enumerate(lines):  # drop pwndbg banners and patchelf's harmless section-layout warnings
+        if line.startswith(("pwndbg: loaded", "pwndbg: created", "Sections set to be empty", "warning: Loadable section")):
+            continue
+        if line.startswith("  in /") and i and lines[i - 1].startswith("warning: Loadable section"):
+            continue
+        keep.append(line)
     print("\n".join(keep))
     shutil.rmtree(work, ignore_errors=True)
     return 0 if done.returncode == 0 else done.returncode

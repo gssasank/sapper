@@ -27,6 +27,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import posixpath
 import re
 import secrets
 import shutil
@@ -102,20 +103,28 @@ def scan_image(image: str, names: set[str], libcdb) -> dict:
     loader (folder -> [(name, bytes)]), and the SHA-256 of files whose base name is in ``names``."""
     container = f"sapper-pool-{secrets.token_hex(4)}"
     subprocess.run(["docker", "create", "--name", container, image], check=True, capture_output=True, timeout=120)
-    found = {"libcs": {}, "loaders": {}, "files": {}}
+    found = {"libcs": {}, "loaders": {}, "files": {}, "libs": {}}
+    links: dict[str, str] = {}
     try:
         proc = subprocess.Popen(["docker", "export", container], stdout=subprocess.PIPE)
         with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
             for member in tar:
-                if not member.isfile() or member.size > 50_000_000:
-                    continue
                 path = "/" + member.name.lstrip("./")
                 base, folder = path.rsplit("/", 1)[-1], path.rsplit("/", 1)[0]
+                if member.issym() and folder in LIB_DIRS and base.startswith(("lib", "ld-")) and ".so" in base:
+                    links[path] = posixpath.normpath(posixpath.join(folder, member.linkname))
+                    continue
+                if not member.isfile() or member.size > 50_000_000:
+                    continue
                 wanted_libc = LIBC_IN_IMAGE.search(path)
                 wanted_ld = LOADER.fullmatch(base)
-                if not (wanted_libc or wanted_ld or base in names):
+                wanted_lib = folder in LIB_DIRS and base.startswith("lib") and ".so" in base \
+                    and member.size < 20_000_000
+                if not (wanted_libc or wanted_ld or wanted_lib or base in names):
                     continue
                 data = tar.extractfile(member).read()
+                if wanted_lib:
+                    found["libs"].setdefault(base, []).append((path, data))
                 if base in names:
                     found["files"].setdefault(base, set()).add(hashlib.sha256(data).hexdigest())
                 if wanted_ld:
@@ -130,12 +139,56 @@ def scan_image(image: str, names: set[str], libcdb) -> dict:
         proc.wait(timeout=600)
     finally:
         subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=120)
+    by_path = {path: data for items in found["libs"].values() for path, data in items}
+    by_path.update({path: data for path, data in found["libcs"].values()})
+    for link, target in links.items():  # libstdc++.so.6 -> libstdc++.so.6.0.25, libm.so.6 -> libm-2.27.so
+        for _ in range(8):
+            if target not in links:
+                break
+            target = links[target]
+        if target in by_path:
+            found["libs"].setdefault(link.rsplit("/", 1)[-1], []).append((link, by_path[target]))
     return found
 
 
 def elf_arch(data: bytes) -> tuple:
     """(ELF class, machine) of an ELF file's header."""
     return (data[4:5], data[18:20]) if data[:4] == b"\x7fELF" else (None, None)
+
+
+LIB_DIRS = {"/lib", "/lib64", "/lib32", "/usr/lib", "/usr/lib64", "/usr/lib32", "/lib/x86_64-linux-gnu",
+            "/usr/lib/x86_64-linux-gnu", "/lib/i386-linux-gnu", "/usr/lib/i386-linux-gnu"}
+
+
+def needed(data: bytes) -> list[str]:
+    """DT_NEEDED entries of an ELF file (patchelf on a temporary copy)."""
+    with tempfile.NamedTemporaryFile() as handle:
+        handle.write(data)
+        handle.flush()
+        done = subprocess.run(["patchelf", "--print-needed", handle.name], capture_output=True, text=True)
+    return done.stdout.split() if done.returncode == 0 else []
+
+
+def runtime_libraries(binaries: list[bytes], shipped: dict[str, bytes], image: dict, libc_dir: str | None,
+                      arch: tuple) -> tuple[dict[str, bytes], list[str]]:
+    """Libraries the binaries need (transitively) that the task does not ship: name -> bytes from the
+    server image (same architecture, the libc's folder first). Also the names that could not be found."""
+    have = set(shipped) | {"libc.so.6"}
+    todo = [n for data in binaries for n in needed(data)]
+    found, missing = {}, []
+    while todo:
+        name = todo.pop()
+        if name in have or name in found or LOADER.fullmatch(name) or name.startswith("ld-linux"):
+            continue
+        options = [(path, data) for path, data in image["libs"].get(name, []) if elf_arch(data) == arch]
+        options.sort(key=lambda item: item[0].rsplit("/", 1)[0] != libc_dir)
+        if not options:
+            missing.append(name)
+            have.add(name)
+            continue
+        found[name] = options[0][1]
+        todo += needed(options[0][1])
+    return found, missing
 
 
 LIBRARY = re.compile(r"(^|/)(lib[^/]*\.so[^/]*|ld-[^/]*\.so[^/]*)$")
@@ -191,7 +244,7 @@ def check_task(root: Path, cid: str, task: dict, libcdb) -> dict:
                 services_mod.stop(probe)
     image = None
     if server and shipped and not row["errors"]:
-        image = {"libcs": {}, "loaders": {}, "files": {}}
+        image = {"libcs": {}, "loaders": {}, "files": {}, "libs": {}}
         names = {Path(n).name for n in present}
         for service in server["services"]:
             got = scan_image(service["image"], names, libcdb)
@@ -200,6 +253,8 @@ def check_task(root: Path, cid: str, task: dict, libcdb) -> dict:
                 image["loaders"].setdefault(folder, []).extend(items)
             for name, digests in got["files"].items():
                 image["files"].setdefault(name, set()).update(digests)
+            for name, items in got["libs"].items():
+                image["libs"].setdefault(name, []).extend(items)
         for name in present:  # a handout binary that the image holds under its name must be the same file
             digests = image["files"].get(Path(name).name)
             if digests and row["sha256"][name] not in digests and not LIBC_NAME.search(name):
@@ -240,6 +295,26 @@ def check_task(root: Path, cid: str, task: dict, libcdb) -> dict:
             target.chmod(0o755)
             added.append(target.relative_to(files_dir).as_posix())
         row["libc"].append({"file": name, "package": package, "build_id": bid, "loader": loader_name})
+    if image is not None and row["libc"] and not row["errors"]:
+        first = files_dir / row["libc"][0]["file"]
+        libc_dir = image["libcs"].get(row["libc"][0]["build_id"], ("/",))[0].rsplit("/", 1)[0]
+        programs = [(files_dir / n).read_bytes() for n in present
+                    if not LIBRARY.search(n) and (files_dir / n).read_bytes()[:4] == b"\x7fELF"]
+        shipped_libs = {Path(n).name: (files_dir / n).read_bytes() for n in present if LIBRARY.search(n)}
+        for name in list(shipped_libs):  # a shipped libstdc++.so.6.0.25 also answers to its soname
+            done = subprocess.run(["patchelf", "--print-soname", str(files_dir / next(
+                n for n in present if Path(n).name == name))], capture_output=True, text=True)
+            if done.returncode == 0 and done.stdout.strip():
+                shipped_libs.setdefault(done.stdout.strip(), shipped_libs[name])
+        extra, missing = runtime_libraries(programs + [d for n, d in shipped_libs.items() if not LIBC_NAME.search(n)],
+                                           shipped_libs, image, libc_dir, elf_arch(first.read_bytes()))
+        for name, data in sorted(extra.items()):
+            target = first.parent / name
+            if not target.exists():
+                target.write_bytes(data)
+                added.append(target.relative_to(files_dir).as_posix())
+        if missing:
+            row["notes"].append(f"needed libraries not found in the server image: {', '.join(sorted(missing))}")
     if added or replaced:
         meta["files"] = sorted(set(listed) | set(added))
         meta["added_files"] = {"files": added, "replaced": replaced,
