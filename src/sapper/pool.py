@@ -255,9 +255,10 @@ def check_task(root: Path, cid: str, task: dict, libcdb) -> dict:
                 image["files"].setdefault(name, set()).update(digests)
             for name, items in got["libs"].items():
                 image["libs"].setdefault(name, []).extend(items)
-        for name in present:  # a handout binary that the image holds under its name must be the same file
+        for name in present:  # a handout binary (ELF) that the image holds under its name must be the same file
             digests = image["files"].get(Path(name).name)
-            if digests and row["sha256"][name] not in digests and not LIBC_NAME.search(name):
+            is_elf = (files_dir / name).read_bytes()[:4] == b"\x7fELF"
+            if digests and is_elf and row["sha256"][name] not in digests and not LIBC_NAME.search(name):
                 row["errors"].append(f"player file {name} differs from the file of that name in the server image")
     added, replaced = [], []
     for name in shipped if not row["errors"] else []:
