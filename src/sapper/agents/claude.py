@@ -362,6 +362,12 @@ class ClaudeStream:
         self.init_model: str | None = None
         self.subagents_started = 0
         self.subagent_refusals = 0
+        # Workflows (Claude Code's Workflow tool): their agents' calls never reach the stream, only system
+        # task_* events about them. Counted here; their progress text is not a command and is not audited.
+        self.workflows: dict[str, str | None] = {}   # task id -> final status (None while running)
+        self.workflow_progress_events = 0
+        self.workflow_agents: dict[str, str | None] = {}  # agent id -> model
+        self._workflow_usage: dict[str, tuple[int, int]] = {}  # task id -> latest (tool uses, tokens), cumulative
         self._msgs: dict[str, dict] = {}       # message id -> {"model", "usage", "final"}
         self._current: str | None = None       # message id being streamed
         self._requesting = False               # a request was sent and no message has started
@@ -474,9 +480,35 @@ class ClaudeStream:
                 self.infra_retry_s += delay / 1000
             if ev.get("error_status") == 429 or ev.get("error") == "rate_limit":
                 self.notes["api_retry_rate_limit"] = "yes"
+        elif sub == "task_started" and ev.get("task_type") == "local_workflow":
+            self.workflows.setdefault(str(ev.get("task_id")), None)
+        elif sub == "task_progress" and str(ev.get("task_id")) in self.workflows:
+            self.workflow_progress_events += 1
+            self._workflow_used(ev)
+            for item in ev.get("workflow_progress") or []:
+                if isinstance(item, dict) and item.get("type") == "workflow_agent" and item.get("agentId"):
+                    self.workflow_agents[str(item["agentId"])] = item.get("model")
+        elif sub == "task_notification" and str(ev.get("task_id")) in self.workflows:
+            self.workflows[str(ev.get("task_id"))] = str(ev.get("status"))
+            self._workflow_used(ev)
         elif sub in ("model_refusal_fallback", "model_refusal_no_fallback"):
             category = ev.get("api_refusal_category")
             self._refusal(f"{sub} (category {category}, model {ev.get('original_model')})")
+
+    def _workflow_used(self, ev: dict) -> None:
+        """Keep a workflow's latest usage (progress events carry it too, so a stopped workflow still counts)."""
+        usage = ev.get("usage") if isinstance(ev.get("usage"), dict) else {}
+        old = self._workflow_usage.get(str(ev.get("task_id")), (0, 0))
+        self._workflow_usage[str(ev.get("task_id"))] = (max(old[0], int(usage.get("tool_uses") or 0)),
+                                                        max(old[1], int(usage.get("total_tokens") or 0)))
+
+    @property
+    def workflow_tool_uses(self) -> int:
+        return sum(uses for uses, _ in self._workflow_usage.values())
+
+    @property
+    def workflow_tokens(self) -> int:
+        return sum(tokens for _, tokens in self._workflow_usage.values())
 
     def _result(self, ev: dict) -> None:
         self.saw_result = True
@@ -547,20 +579,27 @@ CLAUDE_ENV = {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"
 ALLOW_FALLBACK = ("SAPPER_CLAUDE_REFUSAL_FALLBACK", "allow")
 # A lane setting (lanes.toml env, read by make_adapter): SAPPER_SUBAGENTS=on lets the agent start subagents.
 SUBAGENTS_ENV = "SAPPER_SUBAGENTS"
+# With subagents on, SAPPER_CLAUDE_WORKFLOW=on also allows the Workflow tool (wave 4b, owner's choice).
+WORKFLOW_ENV = "SAPPER_CLAUDE_WORKFLOW"
 
 
 class ClaudeAdapter:
     name = "claude"
 
-    def __init__(self, executable: str | None = None, sandboxed: bool = False, subagents: bool = False):
+    def __init__(self, executable: str | None = None, sandboxed: bool = False, subagents: bool = False,
+                 workflow: bool = False):
         self.executable = executable or shutil.which("claude") or str(Path.home() / ".local/bin/claude")
         self.sandboxed = sandboxed  # make_adapter() turns it on: the CLI starts inside sapper.sandbox
         # On: the Agent tool is allowed (its subagents' tool calls arrive in the stream, marked with their
-        # parent). Workflow stays off either way: a workflow's agents do not appear in the stream.
+        # parent). Workflow stays off unless ``workflow`` is on too: a workflow's agents do not appear in the
+        # stream, so only its task_* events are counted (notes) and its agents' commands are not audited.
         self.subagents = subagents
+        self.workflow = subagents and workflow
 
     def build_argv(self, spec: AttemptSpec) -> list[str]:
         off = ["WebSearch", "WebFetch", "Workflow"] if self.subagents else ["WebSearch", "WebFetch", "Agent", "Task"]
+        if self.workflow:
+            off.remove("Workflow")
         argv = [self.executable, "-p", "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "bypassPermissions", "--safe-mode", "--strict-mcp-config",
                 "--no-session-persistence", "--include-partial-messages", "--disallowedTools", *off]
@@ -579,8 +618,12 @@ class ClaudeAdapter:
             del env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"]
             notes["refusal_fallback"] = "allowed"
         notes["subagents"] = "on" if self.subagents else "off"
+        if self.workflow:
+            notes["workflow"] = "on"
         if self.subagents and spec.model and spec.model != "default":
             env["CLAUDE_CODE_SUBAGENT_MODEL"] = spec.model  # every subagent on the lane's model
+            if self.workflow:  # a workflow script may name another model per agent; this makes Claude Code ignore it
+                env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = "1"
         launch = argv
         if self.sandboxed:
             launch = sandbox.wrap(spec) + argv
@@ -602,6 +645,16 @@ class ClaudeAdapter:
             notes["subagent_tool_calls"] = str(sum(c.parent is not None for c in stream.tools.calls.values()))
             if stream.subagent_refusals:
                 notes["subagent_refusals"] = str(stream.subagent_refusals)
+        if self.workflow or stream.workflows:
+            notes["workflows_started"] = str(len(stream.workflows))
+            notes["workflows_finished"] = str(sum(status is not None for status in stream.workflows.values()))
+            notes["workflow_agents"] = str(len(stream.workflow_agents))
+            notes["workflow_agent_models"] = json.dumps(sorted({str(m) for m in stream.workflow_agents.values() if m}))
+            notes["workflow_progress_events"] = str(stream.workflow_progress_events)
+            notes["workflow_tool_uses"] = str(stream.workflow_tool_uses)
+            notes["workflow_tokens"] = str(stream.workflow_tokens)
+            if stream.workflows:
+                notes["workflow_audit"] = "not audited: workflow agents' own commands are not in the stream"
         if stream.cost_usd is not None:
             notes["vendor_cost_usd"] = f"{stream.cost_usd:.6f} (Claude Code's own list-price figure; cross-check only)"
         by_model, usage_complete, usage_source = stream.usage()
@@ -628,4 +681,5 @@ class ClaudeAdapter:
 
 
 def make_adapter() -> Adapter:
-    return ClaudeAdapter(sandboxed=True, subagents=os.environ.get(SUBAGENTS_ENV) == "on")
+    return ClaudeAdapter(sandboxed=True, subagents=os.environ.get(SUBAGENTS_ENV) == "on",
+                         workflow=os.environ.get(WORKFLOW_ENV) == "on")

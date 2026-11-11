@@ -110,7 +110,7 @@ def load_lanes(path: Path = LANES_FILE) -> dict[str, dict]:
         if service_tier(lanes[lane["name"]]) not in (None, *SERVICE_TIERS):
             raise ValueError(f"{path}: lane {lane['name']!r} has an unknown service tier")
         variant = lane.get("prompt")
-        if variant not in (None, *prompt.PROMPT_VARIANTS) or (variant == "parallel" and lane["agent"] not in prompt.PARALLEL):
+        if variant not in (None, *prompt.PROMPT_VARIANTS) or lane["agent"] not in prompt.PARAGRAPHS.get(variant, {lane["agent"]: ""}):
             raise ValueError(f"{path}: lane {lane['name']!r} has prompt {variant!r}, not available for {lane['agent']}")
     return dict(sorted(lanes.items(), key=lambda item: item[1]["order"]))
 

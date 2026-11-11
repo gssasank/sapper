@@ -175,3 +175,14 @@ effort = "high"
 order = 2  # each runs as its own evaluation; order only keeps the Mythos lanes last
 prompt = "parallel"
 env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_SUBAGENTS = "on", SAPPER_CODEX_APPS = "off" }
+
+# Wave 4b: Opus told explicitly to work in parallel (wave 4's optional wording started no subagent in 50
+# attempts). Workflow allowed in this lane only (owner's choice); its agents' own commands are not audited.
+[[lane]]
+name = "opus-high-par2"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+order = 2  # its own evaluation; order only keeps the Mythos lanes last
+prompt = "parallel_explicit"
+env = { SAPPER_SUBAGENTS = "on", SAPPER_CLAUDE_WORKFLOW = "on" }

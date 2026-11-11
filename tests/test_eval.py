@@ -169,7 +169,7 @@ def test_lanes_file_is_valid():
 def test_slots_group_lanes_by_vendor():
     frozen = {"lanes": evaluate.load_lanes()}
     slots = dict(evaluate.slots_for(frozen, list(frozen["lanes"])))
-    assert slots["claude"] == ["opus-high", "opus-medium", "opus-high-par", "mythos-high", "mythos-medium"]
+    assert slots["claude"] == ["opus-high", "opus-medium", "opus-high-par", "opus-high-par2", "mythos-high", "mythos-medium"]
     assert slots["codex"] == ["sol-cyber-high", "sol-cyber-high-fast", "sol-cyber-xhigh-fast", "sol-cyber-max-fast",
                               "sol-cyber-medium-fast", "sol-cyber-high-par", "sol-cyber-high-fast-par",
                               "sol-cyber-medium-par", "sol-cyber-medium-fast-par", "sol-cyber-xhigh-fast-par",
