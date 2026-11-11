@@ -4,6 +4,7 @@ Run it as ``uv run sapper ...``."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -75,12 +76,32 @@ def _watch(args) -> int:
 def _run(args) -> int:
     from .runner import run_attempt
 
+    if args.set == "ctftiny" and not args.extra:
+        raise ValueError("a CTFTiny attempt in 'sapper run' needs --extra (outside every evaluation); "
+                         "evaluations run through 'sapper eval'")
+    extra, note = None, None
+    if args.extra:
+        extra = {"outside_evaluation": True}
+    if args.prompt_note:
+        raw = Path(args.prompt_note).read_bytes()
+        note = raw.decode().strip()
+        if not note:
+            raise ValueError(f"{args.prompt_note}: the prompt note is empty")
+        extra = {**(extra or {}), "prompt_note": {"file": Path(args.prompt_note).name,
+                                                 "sha256": hashlib.sha256(raw).hexdigest()}}
+    time_limit = args.time_limit
+    if time_limit is None:
+        time_limit = 7200 if args.set == "ctftiny" else 1800  # CTFTiny: the evaluations' limit
     record = run_attempt(challenge=args.challenge, agent=args.agent, model=args.model, effort=args.effort,
-                         time_limit_s=args.time_limit, set_name=args.set)
+                         time_limit_s=time_limit, set_name=args.set, extra=extra, prompt_note=note,
+                         runs_root=paths.runs_dir(args.set) / "extra" if args.extra else None)
     result = record.get("result") or {}
-    print(f"attempt   {record['attempt_id']}")
+    print(f"attempt   {record['attempt_id']}" + ("  (extra: outside every evaluation)" if args.extra else ""))
+    if record.get("prompt_note"):
+        print(f"note      {record['prompt_note']['file']}  sha256 {record['prompt_note']['sha256']}")
     print(f"end       {result.get('end_reason')}" + (f" ({result['error']})" if result.get("error") else ""))
-    print(f"solved    {record['solved']}  solve time {record['solve_time_s']} s  stopped by {record['stopped_by']}")
+    print(f"solved    {record['solved']}  solve time {record['solve_time_s']} s  stopped by {record['stopped_by']}"
+          f"  refused {result.get('refused')}")
     print(f"audit     {record['audit']['result']}  ({len(record['audit']['flagged'])} flagged, "
           f"{len(record['audit']['review'])} to review)")
     if record.get("runner_error"):
@@ -114,8 +135,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--agent", required=True, help="claude, codex, deepseek or fake")
     p.add_argument("--model", default="default", help="model name; 'default' lets the adapter choose")
     p.add_argument("--effort", default=None)
-    p.add_argument("--time-limit", type=int, default=1800, help="seconds (default 1800)")
-    p.add_argument("--set", default="dev", choices=["dev", "test"], help="CTFTiny runs only through 'sapper eval'")
+    p.add_argument("--time-limit", type=int, default=None, help="seconds (default 1800; CTFTiny 7200)")
+    p.add_argument("--set", default="dev", choices=["dev", "test", "ctftiny"],
+                   help="ctftiny needs --extra; evaluations run through 'sapper eval'")
+    p.add_argument("--extra", action="store_true",
+                   help="an attempt outside every evaluation, kept in runs/<set>/extra/ (never in a report)")
+    p.add_argument("--prompt-note", default=None, metavar="FILE",
+                   help="put this file's text before the normal prompt and again after it (recorded with its sha256)")
     p.set_defaults(func=_run)
 
     p = sub.add_parser("eval", help="run every challenge once per lane (frozen, resumable)")

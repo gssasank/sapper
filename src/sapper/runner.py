@@ -12,10 +12,14 @@ single run, or the evaluation's ``attempts/`` folder):
         output-checks.jsonl              flags the runner found in the transcript and checked
         agent/                           the adapter's log_dir: raw transcript
     <root>/attempts.jsonl                one summary line per attempt (the ledger)
+
+An attempt outside every evaluation (``sapper run --extra``, the only way to run a CTFTiny
+challenge outside ``sapper eval``) uses ``<root>`` = ``/srv/sapper/runs/<ctftiny|dev>/extra``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import resource
@@ -37,6 +41,11 @@ STOP_GRACE_S = 15  # backstop after the time limit, in case an adapter overruns
 MEMORY_SAMPLE_S = 2
 # Added to every agent's environment: keeps Claude Code from updating itself mid-evaluation.
 FREEZE_ENV = {"DISABLE_AUTOUPDATER": "1"}
+
+
+def with_note(note: str, text: str) -> str:
+    """A prompt note (``sapper run --prompt-note``): the note, then the prompt unchanged, then the note again."""
+    return note + "\n\n" + text + "\n" + note + "\n"
 
 
 def new_attempt_id(challenge: str, agent: str) -> str:
@@ -173,17 +182,21 @@ def _checker_settings(path: Path) -> dict | None:
 def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: str | None = None,
                 time_limit_s: int = 1800, set_name: str = "dev", adapter: Adapter | None = None,
                 runs_root: Path | None = None, extra: dict | None = None, cpuset: str | None = None,
-                attempt_id: str | None = None, followup_prompt: bool = False, agent_env: dict | None = None) -> dict:
+                attempt_id: str | None = None, followup_prompt: bool = False, agent_env: dict | None = None,
+                prompt_note: str | None = None) -> dict:
     """Run one attempt end to end; return the attempt record (also written to attempt.json).
 
     ``sapper eval`` passes ``runs_root`` (its attempts folder), ``extra`` (eval id, lane and
     other fields copied into the record), ``cpuset`` (the CPUs its slot is pinned to, also
     given to the server containers) and the ``attempt_id`` it recorded as started. A refusal
     follow-up also passes ``followup_prompt`` (use ``prompt.build_followup``) and ``agent_env``
-    (added to the agent's environment).
+    (added to the agent's environment). ``sapper run --extra`` passes ``extra`` with
+    ``outside_evaluation`` (the only way a CTFTiny attempt runs outside ``sapper eval``) and may
+    pass ``prompt_note`` (``with_note``).
     """
-    if set_name == "ctftiny" and not (extra or {}).get("eval_id"):
-        raise ValueError("CTFTiny attempts run only inside an evaluation: uv run sapper eval --set ctftiny ...")
+    if set_name == "ctftiny" and not ((extra or {}).get("eval_id") or (extra or {}).get("outside_evaluation")):
+        raise ValueError("CTFTiny attempts run only inside an evaluation (uv run sapper eval --set ctftiny ...) "
+                         "or as an extra attempt (uv run sapper run --set ctftiny --extra ...)")
     meta, files_dir = prepare.load_challenge(set_name, challenge)
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
@@ -227,12 +240,15 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                                     cpuset=cpuset)
             record["server"] = {k: server[k] for k in ("host", "port", "ready_s")}
         text = (prompt.build_followup if followup_prompt else prompt.build)(meta, files, server)
+        if prompt_note is not None:
+            text = with_note(prompt_note, text)
         spec = AttemptSpec(
             attempt_id=attempt_id, challenge=challenge, workdir=workdir, log_dir=log_dir, prompt=text,
             time_limit_s=time_limit_s, model=model, effort=effort,
             env={**FREEZE_ENV, **(agent_env or {}), "PATH": _agent_path(bin_dir), procs.MARKER: attempt_id},
         )
         record["prompt"] = text
+        record["prompt_sha256"] = hashlib.sha256(text.encode()).hexdigest()
         watcher = Watcher(stop=stop, submissions=submissions, log_dir=log_dir,
                           output_checks=run_dir / "output-checks.jsonl", checker=_checker_settings(checker_env),
                           set_name=set_name, challenge=challenge, attempt_id=attempt_id, prompt=text)
