@@ -464,6 +464,10 @@ def test_egress_named_hosts_and_verdict():
                                 "git clone git@github.com:a/b.git", "git clone https://github.com/a/b"], ())
     assert [n["host"] for n in local] == ["(git clone)", "github.com"]
     assert egress.verdict(None, ["ls"], ())["void"] is False
+    answers = egress.named_hosts(["sapper-submit 'http://files.example.test/notes.txt'",
+                                  "/bin/bash -lc \"sapper-submit 'http://files.example.test/notes.txt'\"",
+                                  "sapper-submit x && curl http://files.example.test/x"], ())
+    assert [(n["index"], n["host"]) for n in answers] == [(2, "files.example.test")]  # answers are not contacts
 
 
 @pytest.mark.skipif(_outside_address() is None, reason="no non-loopback address")

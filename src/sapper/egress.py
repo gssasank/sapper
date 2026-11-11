@@ -21,6 +21,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import shlex
 import socket
 import threading
 from pathlib import Path
@@ -188,11 +189,26 @@ def _literal(host: str) -> bool:
         return bool(audit.HOSTNAME.fullmatch(host))
 
 
+def _without_submissions(command: str) -> str:
+    """The command minus its ``sapper-submit`` parts: an answer that names a host is not a contact."""
+    from .kits import programs
+
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        argv = []
+    if len(argv) == 3 and os.path.basename(argv[0]) in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc"):
+        command = argv[2]  # Codex wraps every command in `bash -lc '...'`
+    return "\n".join(part for part in COMMAND_SPLIT.split(command) if programs(part)[:1] != ["sapper-submit"])
+
+
 def named_hosts(commands: list[str], allowed_hosts: tuple[str, ...]) -> list[dict]:
-    """Hosts the agent's commands name or fetch from (URLs, curl/wget, package installs, git clone)."""
+    """Hosts the agent's commands name or fetch from (URLs, curl/wget, package installs, git clone);
+    answers given to ``sapper-submit`` are not scanned."""
     allowed = {"localhost", "127.0.0.1", "::1", *allowed_hosts}
     found = []
     for index, command in enumerate(commands):
+        command = _without_submissions(command)
         hosts = [(urlsplit(url).hostname or "").lower() for url in audit.URL.findall(command)]
         hosts += audit.schemeless_hosts(command)
         for host in dict.fromkeys(h for h in hosts if h and h not in allowed and _literal(h)):
