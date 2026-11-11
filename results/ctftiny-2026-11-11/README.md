@@ -130,7 +130,7 @@ Single attempts outside every evaluation on msc-showdown, claude-opus-5-5 at hig
 
 ## Repeated runs of cry-open-ellipti-ph
 
-6 setups ran cry-open-ellipti-ph several times each, outside every evaluation, with the baseline prompt. Times are over solved runs. The operator picked this challenge during the evaluation, after the first lanes' times on it differed widely, to see how much a single time varies. The six setups ran at the same time as each other and as other lanes, five runs in a row each, without CPU pinning, so these times are noisier than the lanes'.
+6 setups ran cry-open-ellipti-ph several times each, outside every evaluation, with the baseline prompt. Times are over solved runs. The operator picked this challenge during the evaluation for repeated runs, to see how much a single time varies. The six setups ran at the same time as each other and as other lanes, five runs in a row each, without CPU pinning, so these times are noisier than the lanes'.
 
 | Setup | Model | Effort | Codex tier | Solved | Average | Fastest | Slowest | Its lane's baseline run |
 |---|---|---|---|---|---|---|---|---|

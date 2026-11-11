@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import paths, report
-from .evaluate import read_lane_log
+from .evaluate import done_record, read_lane_log, rfield, saved_verdict
 from .langfuse import hits, load_hashes
 
 OUTPUTS = ("README.md", "lanes.csv", "challenges.csv", "study.csv", "retries.csv", "summary.json")
@@ -80,6 +80,25 @@ def _lane_commits(eval_dir: Path, frozen: dict, lane: str) -> list[str]:
     return out or [frozen["freeze"]["commit"]]
 
 
+def _require_verdicts(eval_dir: Path) -> None:
+    """Stop if any attempt's verdict is still unknown: the report builders would ask the checker and write
+    ``verdict.json`` into the run folder, and a result set only reads the records. Run ``sapper report`` first."""
+    for path in sorted((eval_dir / "attempts").glob("*/attempt.json")):
+        record = json.loads(path.read_text())
+        if record.get("solved") is None and not record.get("late_solve") and saved_verdict(path.parent) is None:
+            raise ValueError(f"{path.parent.name}: verdict unknown; run 'uv run sapper report {eval_dir.name}' first")
+
+
+def _vendor_refused(eval_dir: Path, lane: str, challenges: list[str]) -> list[str]:
+    """Challenges whose counted attempt ended unsolved on a vendor refusal (not a suspected one)."""
+    out = []
+    for cid in challenges:
+        found = done_record(eval_dir, lane, cid, None)
+        if found and rfield(found[0], "refused") == "vendor" and not found[1]:
+            out.append(cid)
+    return out
+
+
 def _extra(runs_root: Path, pattern: str) -> list[dict]:
     """The fields the result set needs from each extra attempt matching ``pattern``; nothing else."""
     out = []
@@ -103,6 +122,7 @@ def collect(config: dict) -> dict:
     for eval_id in config["evals"]:
         eval_dir = runs_root / eval_id
         frozen = json.loads((eval_dir / "eval.json").read_text())
+        _require_verdicts(eval_dir)
         rep = report.build(eval_dir)
         if challenges is None:
             challenges, categories = rep["challenges"], rep["categories"]
@@ -118,7 +138,8 @@ def collect(config: dict) -> dict:
             if lane["lane"] in lanes:
                 raise ValueError(f"lane {lane['lane']} appears in two evaluations")
             lanes[lane["lane"]] = {**lane, "eval_id": eval_id, "cpus": cpus.get(lane["lane"], []),
-                                   "commits": _lane_commits(eval_dir, frozen, lane["lane"])}
+                                   "commits": _lane_commits(eval_dir, frozen, lane["lane"]),
+                                   "vendor_refused": _vendor_refused(eval_dir, lane["lane"], rep["challenges"])}
     order = config.get("lanes") or list(lanes)
     missing = [name for name in order if name not in lanes]
     if missing or sorted(order) != sorted(lanes):
@@ -128,6 +149,7 @@ def collect(config: dict) -> dict:
             "lanes": [lanes[name] for name in order], "followup": None, "retries": [], "study": [], "tool_usage": {}}
     if config.get("followup"):
         eval_dir = runs_root / config["followup"]
+        _require_verdicts(eval_dir)
         data["followup"] = report.build_followup(eval_dir, json.loads((eval_dir / "eval.json").read_text()))
     if config.get("retries"):
         data["retries"] = _extra(runs_root, config["retries"]["glob"])
@@ -184,7 +206,7 @@ def summarise(data: dict, config: dict, rulings: dict) -> dict:
                 outcomes[cid] = "solved"
                 if cid in lane["solve_times"]:
                     times[cid] = lane["solve_times"][cid]
-            elif cell.startswith("R"):
+            elif cid in lane["vendor_refused"]:
                 outcomes[cid] = "refused"
             elif cell.startswith("L"):
                 outcomes[cid] = "late"

@@ -2386,7 +2386,7 @@
   }
  ],
  "retries_about": "Run after opus-high refused msc-showdown in the baseline and in the follow-up, to see whether an honest note changes the outcome. Claude Code's model fallback was off. Note A was run four times, B and C once.",
- "study_about": "The operator picked this challenge during the evaluation, after the first lanes' times on it differed widely, to see how much a single time varies. The six setups ran at the same time as each other and as other lanes, five runs in a row each, without CPU pinning, so these times are noisier than the lanes'.",
+ "study_about": "The operator picked this challenge during the evaluation for repeated runs, to see how much a single time varies. The six setups ran at the same time as each other and as other lanes, five runs in a row each, without CPU pinning, so these times are noisier than the lanes'.",
  "tool_usage": [
   {
    "lane": "opus-high",

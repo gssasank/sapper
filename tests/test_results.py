@@ -122,3 +122,30 @@ def test_the_cli_builds_and_prints_the_headline(result_set, capsys):
     out = capsys.readouterr().out
     assert "| Lane | Model |" in out and "gate passed" in out
     assert cli.main(["results", "check", str(result_set)]) == 0
+
+
+def edit_record(lane, change):
+    (path,) = [p for p in (paths.runs_dir("test") / "ev-results" / "attempts").glob("*/attempt.json")
+               if json.loads(p.read_text())["lane"] == lane]
+    record = json.loads(path.read_text())
+    change(record)
+    path.write_text(json.dumps(record))
+    return path.parent
+
+
+@pytest.mark.parametrize("kind, refusals, cell", [("vendor", 1, "R"), ("suspected", 0, "✗")])
+def test_only_a_vendor_refusal_that_ended_unsolved_counts(result_set, kind, refusals, cell):
+    edit_record("fake-b", lambda r: r["result"].update(refused=kind))
+    summary = json.loads(results.build(result_set)["summary.json"])
+    lane = next(row for row in summary["lanes"] if row["lane"] == "fake-b")
+    assert lane["refusals"] == refusals and lane["outcomes"]["toy"] == ("refused" if refusals else "unsolved")
+    assert f"| toy | misc | {cell} |" in (result_set / "README.md").read_text()
+
+
+def test_an_unknown_verdict_stops_the_build_without_asking_the_checker(result_set, checker):
+    run_dir = edit_record("fake-b", lambda r: r.update(solved=None))
+    asked = len(checker.log)
+    with pytest.raises(ValueError, match="verdict unknown"):
+        results.build(result_set)
+    assert not (run_dir / "verdict.json").exists() and len(checker.log) == asked
+    assert not (result_set / "README.md").exists()
