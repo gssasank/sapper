@@ -8,7 +8,9 @@ is not printed), ``checker-ctftiny.env``, checked for its two keys only, and
 
 Compute: at least 8 GB of memory available and at least 30 GB free on the Windows C:
 drive that holds the WSL disk. ``--set ctftiny`` also requires the CTFTiny token, the
-uploaded hashes and the 50/50 readiness. ``--kits`` adds one forced kit call per harness × kit
+uploaded hashes and the 50/50 readiness. ``--set tools`` checks that the checker has a hash for every
+pool task and toy, and that the tools check token may use set ``tools`` (an unknown-challenge
+probe: the Worker answers 404 without logging it, or 403 for a token not allowed the set). ``--kits`` adds one forced kit call per harness × kit
 (``sapper.kitcheck``), for the tool study and the HTB morning.
 """
 
@@ -21,7 +23,9 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 from . import paths, submit
@@ -88,6 +92,39 @@ def ctftiny_checks(add) -> None:
     ids = checker_ids("ctftiny")
     add("pass" if ids == index["ids"] else "fail", "CTFTiny checker ids match the prepared ids",
         "no hashes file" if ids is None else f"{len(ids)} uploaded")
+
+
+def tools_checks(add) -> None:
+    from .prepare import checker_ids
+
+    root = paths.benchmarks_dir("tools")
+    try:
+        wanted = {item["id"] for item in json.loads((root / "index.json").read_text())["challenges"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        add("fail", "tools pool prepared", f"{root / 'index.json'} missing")
+        return
+    for meta in root.glob("toy-*/challenge.json"):
+        wanted.add(meta.parent.name)
+    ids = checker_ids("tools")
+    missing = wanted - set(ids or [])
+    add("pass" if ids is not None and not missing else "fail", "tools checker has every pool task and toy",
+        "no hashes-tools.json" if ids is None else f"{len(wanted) - len(missing)}/{len(wanted)}")
+    try:
+        settings = submit.load_env(paths.checker_env("tools"))
+        body = json.dumps({"set": "tools", "challenge": "doctor-probe", "flag": "x",
+                           "attempt_id": f"doctor-{uuid.uuid4().hex}"}).encode()
+        probe = urllib.request.Request(settings["SAPPER_CHECK_URL"].rstrip("/") + "/check", data=body, method="POST",
+                                       headers={"Authorization": f"Bearer {settings['SAPPER_CHECK_TOKEN']}",
+                                                "Content-Type": "application/json", "User-Agent": "sapper"})
+        urllib.request.urlopen(probe, timeout=10).close()
+        status = 200
+    except urllib.error.HTTPError as error:
+        status = error.code
+    except (OSError, KeyError) as error:
+        add("fail", "tools check token allowed set tools", type(error).__name__)
+        return
+    add("pass" if status == 404 else "fail", "tools check token allowed set tools",
+        f"HTTP {status}" + (" (token not allowed the set)" if status == 403 else ""))
 
 
 def checks(selected: str | None = None, set_name: str | None = None) -> list[tuple[str, str, str]]:
@@ -166,6 +203,8 @@ def checks(selected: str | None = None, set_name: str | None = None) -> list[tup
     compute_checks(add)
     if set_name == "ctftiny":
         ctftiny_checks(add)
+    if set_name == "tools":
+        tools_checks(add)
     add(*_langfuse())
     return out
 

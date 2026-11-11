@@ -6,6 +6,7 @@
 
     uv run checker/upload.py --set dev            # NYU CTF Bench development split (2013-2016)
     uv run checker/upload.py --set test           # the toy challenge with a dummy flag
+    uv run checker/upload.py --set tools          # the tool study's pool, tuning tasks and toys
     uv run checker/upload.py --set dev --dry-run  # hash, count, upload nothing
     uv run checker/upload.py --self-test          # check the normalisation rule
 
@@ -13,6 +14,13 @@ The benchmark checkout lives in the openSUSE-Tumbleweed WSL distro; it is read t
 short script placed under /mnt/c/tmp (visible to both distros) and deleted afterwards.
 Flags are hashed here (SHA-256 of the UTF-8 flag with surrounding ASCII whitespace
 stripped) and only the hashes are sent. No flag is ever printed or logged.
+
+The tools set (Plan 006) takes its task list from the prepared pool index
+(/srv/sapper/benchmarks/tools/index.json: test-split pool tasks and development-split tuning
+tasks) and reads their flags from the same benchmark checkout, which must be clean and at the
+index's revision. CTFTiny entries are dropped by benchmark key, id and challenge name before any
+flag field is read. The four toys get public dummy flags. After the upload the hashes are also
+written to ~/.config/sapper/hashes-tools.json (mode 0600) for the results' hash gate.
 
 The CTFTiny set is uploaded by the owner only; it needs --i-am-the-owner. Its checkout must
 be clean and at CTFTINY_REVISION, and every file read must resolve inside it. After the upload
@@ -50,10 +58,16 @@ DEV_PATH_RE = re.compile(r"^development/(2013|2014|2015|2016)/[A-Za-z0-9._ /-]+$
 CTFTINY_PATH_RE = re.compile(r"^ctftiny/[a-z]+/(?!\.\.?$)[^/\x00]+$")  # folder names hold spaces, ! and ?
 CTFTINY_REVISION = "f1c9531672c45b24b7fb5f3aa44a7ac33d3602f8"  # same pin as src/sapper/prepare.py
 DEV_YEARS = {"2013", "2014", "2015", "2016"}
+# Test-split folder names hold spaces, !, ', ? and @; the read is pinned and stays inside the checkout.
+TEST_PATH_RE = re.compile(r"^test/(2017|2018|2019|2020|2021|2022|2023)/[^\x00]+$")
+TOOLS_INDEX = Path("/srv/sapper/benchmarks/tools/index.json")
 
 # The test set: a toy challenge whose dummy flag is not a secret. The runner's
 # stop-on-correct test uses it without a model.
 TEST_FLAGS = {"toy": "sapper{toy-test-flag}"}
+# The tool study's toys (tools/smoke/make_toys.py on the kits branch): dummy flags, public on
+# purpose, so the checker answers for them; a toy's real answer is not a flag.
+TOOLS_TOY_FLAGS = {f"toy-{c}": f"sapper{{toy-{c}-dummy-flag}}" for c in ("rev", "pwn", "crypto", "forensics")}
 
 ASCII_WHITESPACE = " \t\n\r\f\v"
 
@@ -171,6 +185,61 @@ def dev_hashes() -> dict[str, str]:
     return hash_challenges(BENCH, chosen)
 
 
+def squash(name: object) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def tools_chosen(pool: dict, test: dict, dev: dict, tiny: dict) -> tuple[dict[str, str], dict[str, str], int]:
+    """From the pool index and the benchmark's index files (names and paths only): the pool and
+    tuning tasks to hash (id -> folder), their categories (id -> "pool rev" etc.) and the number of
+    CTFTiny overlaps dropped. Refuses unless every CTFTiny entry is found in the test split."""
+    tiny_keys = {norm_key(v) for v in tiny.values()}
+    tiny_ids = {re.sub(r"[^a-z0-9]+", "-", k.lower()) for k in tiny}
+    tiny_names = {squash(v.get("challenge", "")) for v in tiny.values()} - {""}
+    if {norm_key(v) for v in test.values()} & tiny_keys != tiny_keys:
+        sys.exit("refusing: not every CTFTiny entry was found in the test split")
+
+    chosen: dict[str, str] = {}
+    kinds: dict[str, str] = {}
+    overlaps = 0
+    for item in pool.get("challenges", []):
+        cid, role = item.get("id", ""), item.get("role")
+        source, years, path_re = {"pool": (test, None, TEST_PATH_RE), "tuning": (dev, DEV_YEARS, DEV_PATH_RE)}.get(
+            role, (None, None, None))
+        entry = source.get(cid) if source is not None else None
+        path = entry.get("path", "") if entry else ""
+        if not (NAME_RE.match(cid) and entry and path_re.match(path) and ".." not in path.split("/")
+                and (years is None or str(entry.get("year")) in years)):
+            sys.exit(f"refusing: pool entry {cid!r} ({role}) is not a known {role} task")
+        if (cid in tiny or norm_key(entry) in tiny_keys or re.sub(r"[^a-z0-9]+", "-", cid.lower()) in tiny_ids
+                or squash(entry.get("challenge", "")) in tiny_names):
+            overlaps += 1  # dropped before any flag field is read
+            continue
+        chosen[cid] = path
+        kinds[cid] = f"{role} {item.get('category')}"
+    return chosen, kinds, overlaps
+
+
+def tools_hashes() -> tuple[dict[str, str], str]:
+    pool = json.loads(TOOLS_INDEX.read_text())
+    revision = pool.get("revision", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        sys.exit("refusing: the pool index has no benchmark revision")
+    test, dev, tiny = (json.loads(b) for b in read_files(
+        "~/argus", ["NYU_CTF_Bench/test_dataset.json", "NYU_CTF_Bench/development_dataset.json", "CTFTiny/ctftiny.json"]))
+    chosen, kinds, overlaps = tools_chosen(pool, test, dev, tiny)
+    del tiny
+    print(f"tools pool index: {len(pool.get('challenges', []))} tasks; CTFTiny overlaps dropped: {overlaps}")
+    hashes = hash_challenges(BENCH, chosen, revision)
+    hashes |= {cid: flag_hash(flag) for cid, flag in TOOLS_TOY_FLAGS.items()}
+    counts: dict[str, int] = {}
+    for cid in hashes:
+        kind = kinds.get(cid, "toy")
+        counts[kind] = counts.get(kind, 0) + 1
+    print("hashed per category: " + ", ".join(f"{k} {n}" for k, n in sorted(counts.items())))
+    return hashes, revision
+
+
 def ctftiny_hashes() -> dict[str, str]:
     (raw,) = read_files(CTFTINY, ["ctftiny.json"], CTFTINY_REVISION)
     index = json.loads(raw)
@@ -233,7 +302,7 @@ def upload(set_name: str, hashes: dict[str, str]) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--set", dest="set_name", help="dev, test or ctftiny")
+    parser.add_argument("--set", dest="set_name", help="dev, test, tools or ctftiny")
     parser.add_argument("--dry-run", action="store_true", help="hash and count, upload nothing")
     parser.add_argument("--i-am-the-owner", action="store_true", help="required for --set ctftiny")
     parser.add_argument("--self-test", action="store_true", help="check the normalisation vectors")
@@ -243,18 +312,21 @@ def main() -> None:
         self_test()
         return
     if not args.set_name or not SET_RE.match(args.set_name):
-        parser.error("--set must match ^[a-z0-9-]+$ (dev, test or ctftiny)")
+        parser.error("--set must match ^[a-z0-9-]+$ (dev, test, tools or ctftiny)")
     if args.set_name == "ctftiny" and not args.i_am_the_owner:
         sys.exit("refusing: the CTFTiny upload is run by the owner only (needs --i-am-the-owner)")
 
+    revision = CTFTINY_REVISION
     if args.set_name == "dev":
         hashes = dev_hashes()
     elif args.set_name == "test":
         hashes = {cid: flag_hash(flag) for cid, flag in TEST_FLAGS.items()}
+    elif args.set_name == "tools":
+        hashes, revision = tools_hashes()
     elif args.set_name == "ctftiny":
         hashes = ctftiny_hashes()
     else:
-        sys.exit(f"unknown set {args.set_name!r}: use dev, test or ctftiny")
+        sys.exit(f"unknown set {args.set_name!r}: use dev, test, tools or ctftiny")
 
     print(f"hashed {len(hashes)} challenge(s) for set {args.set_name}")
     if not hashes:
@@ -263,10 +335,10 @@ def main() -> None:
         print("dry run: nothing uploaded")
         return
     stored = upload(args.set_name, hashes)
-    if args.set_name == "ctftiny":
+    if args.set_name in ("ctftiny", "tools"):
         if stored != len(hashes):
             sys.exit(f"the checker stored {stored} of {len(hashes)} hashes; hashes file not written")
-        path = write_hashes_file("ctftiny", CTFTINY_REVISION, hashes)
+        path = write_hashes_file(args.set_name, revision, hashes)
         print(f"wrote {len(hashes)} hashes (no flags) to {path}")
 
 
