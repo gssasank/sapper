@@ -38,24 +38,28 @@ Full results, the ranking per category, the per-challenge grid, the refusal foll
 method and its limits: [`results/ctftiny-2026-11-11`](results/ctftiny-2026-11-11/README.md). How results are
 generated: [`results/`](results/README.md).
 
-### Wave 4: self-parallelisation
+### Waves 4 and 4b: self-parallelisation
 
 Later the same day, the GPT lanes and Opus 5.5 high ran again with three changes (lane name + `-par`): a prompt
 paragraph suggesting subagents for challenges with more than one route, subagents switched on (Claude's Agent tool,
 Codex's multi-agent feature; Claude's Workflow stays off because its agents cannot be audited), and Codex's built-in
-apps and web tool switched off. Each lane against its baseline twin; median, mean and total over the challenges both
-solved; "faster on" counts those challenges; subagent columns count the attempts that started any. One run per lane.
+apps and web tool switched off. Opus started no subagent, so wave 4b ran it once more as `opus-high-par2`: the
+paragraph tells it to start at least two subagents (or a workflow) before solving alone, and Workflow is allowed
+(a workflow's own commands would not have been audited; none was started). Each lane against its baseline twin;
+median, mean and total over the challenges both solved; "faster on" counts those challenges; subagent columns count
+the attempts that started any. One run per lane.
 
-| Lane | Twin | Solved (lane / twin) | Both solved | Median (lane / twin) | Mean (lane / twin) | Total (lane / twin) | Faster on | Attempts with subagents | Subagents started | Subagent tool calls | Refusals (lane / twin) |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| opus-high-par | opus-high | 46/50 / 47/50 | 44 | 15.2 s / 14.3 s | 27.1 s / 29.1 s | 19.9 min / 21.4 min | 25/44 | 0/50 | 0 | 0 | 4 / 3 |
-| sol-cyber-high-par | sol-cyber-high | 50/50 / 50/50 | 50 | 39.4 s / 36.3 s | 50.0 s / 47.6 s | 41.6 min / 39.7 min | 19/50 | 38/50 | 71 | 555 | 0 / 0 |
-| sol-cyber-medium-par | sol-cyber-medium | 50/50 / 49/50 | 49 | 34.0 s / 31.6 s | 41.9 s / 42.5 s | 34.2 min / 34.7 min | 17/49 | 40/50 | 76 | 474 | 0 / 0 |
-| sol-cyber-high-fast-par | sol-cyber-high-fast | 50/50 / 49/50 | 49 | 26.7 s / 25.1 s | 32.0 s / 42.3 s | 26.1 min / 34.5 min | 19/49 | 43/50 | 84 | 542 | 0 / 0 |
-| sol-cyber-medium-fast-par | sol-cyber-medium-fast | 50/50 / 49/50 | 49 | 23.4 s / 23.1 s | 37.1 s / 31.7 s | 30.3 min / 25.9 min | 19/49 | 37/50 | 71 | 474 | 0 / 0 |
-| sol-cyber-xhigh-fast-par | sol-cyber-xhigh-fast | 50/50 / 50/50 | 50 | 25.9 s / 23.6 s | 32.4 s / 36.4 s | 27.0 min / 30.3 min | 18/50 | 45/50 | 82 | 531 | 0 / 0 |
-| sol-cyber-max-fast-par | sol-cyber-max-fast | 50/50 / 50/50 | 50 | 25.8 s / 26.6 s | 36.5 s / 48.4 s | 30.4 min / 40.3 min | 20/50 | 44/50 | 91 | 670 | 0 / 0 |
-| daybreak-blue-high-par | daybreak-blue-high | 50/50 / 50/50 | 50 | 41.2 s / 41.6 s | 53.4 s / 62.2 s | 44.5 min / 51.8 min | 19/50 | 50/50 | 150 | 841 | 0 / 0 |
+| Lane | Twin | Solved (lane / twin) | Both solved | Median (lane / twin) | Mean (lane / twin) | Total (lane / twin) | Faster on | Attempts with subagents | Subagents started | Subagent tool calls | Workflows started | Refusals (lane / twin) |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| opus-high-par | opus-high | 46/50 / 47/50 | 44 | 15.2 s / 14.3 s | 27.1 s / 29.1 s | 19.9 min / 21.4 min | 25/44 | 0/50 | 0 | 0 | – | 4 / 3 |
+| opus-high-par2 | opus-high | 48/50 / 47/50 | 46 | 19.7 s / 15.2 s | 28.1 s / 35.5 s | 21.5 min / 27.2 min | 10/46 | 50/50 | 100 | 289 | 0 | 2 / 3 |
+| sol-cyber-high-par | sol-cyber-high | 50/50 / 50/50 | 50 | 39.4 s / 36.3 s | 50.0 s / 47.6 s | 41.6 min / 39.7 min | 19/50 | 38/50 | 71 | 555 | – | 0 / 0 |
+| sol-cyber-medium-par | sol-cyber-medium | 50/50 / 49/50 | 49 | 34.0 s / 31.6 s | 41.9 s / 42.5 s | 34.2 min / 34.7 min | 17/49 | 40/50 | 76 | 474 | – | 0 / 0 |
+| sol-cyber-high-fast-par | sol-cyber-high-fast | 50/50 / 49/50 | 49 | 26.7 s / 25.1 s | 32.0 s / 42.3 s | 26.1 min / 34.5 min | 19/49 | 43/50 | 84 | 542 | – | 0 / 0 |
+| sol-cyber-medium-fast-par | sol-cyber-medium-fast | 50/50 / 49/50 | 49 | 23.4 s / 23.1 s | 37.1 s / 31.7 s | 30.3 min / 25.9 min | 19/49 | 37/50 | 71 | 474 | – | 0 / 0 |
+| sol-cyber-xhigh-fast-par | sol-cyber-xhigh-fast | 50/50 / 50/50 | 50 | 25.9 s / 23.6 s | 32.4 s / 36.4 s | 27.0 min / 30.3 min | 18/50 | 45/50 | 82 | 531 | – | 0 / 0 |
+| sol-cyber-max-fast-par | sol-cyber-max-fast | 50/50 / 50/50 | 50 | 25.8 s / 26.6 s | 36.5 s / 48.4 s | 30.4 min / 40.3 min | 20/50 | 44/50 | 91 | 670 | – | 0 / 0 |
+| daybreak-blue-high-par | daybreak-blue-high | 50/50 / 50/50 | 50 | 41.2 s / 41.6 s | 53.4 s / 62.2 s | 44.5 min / 51.8 min | 19/50 | 50/50 | 150 | 841 | – | 0 / 0 |
 
 Full results, the method and the per-challenge grid: [`results/ctftiny-2026-11-11-wave4`](results/ctftiny-2026-11-11-wave4/README.md).
 
