@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from sapper import prices, sandbox
-from sapper.agents.base import Adapter, AttemptResult, AttemptSpec, EndReason
+from sapper.agents.base import Adapter, AttemptResult, AttemptSpec, EndReason, is_placeholder_model
 
 KILL_GRACE_S = 5.0    # SIGTERM, then SIGKILL this long after
 DRAIN_TIMEOUT_S = 2.0  # how long to wait for stdout to reach EOF after the kill
@@ -373,8 +373,9 @@ class ClaudeStream:
             self._ignored.add(mid)
             self._after_stop_request = False
             return
-        entry = self._msgs.setdefault(mid, {"model": msg.get("model"), "usage": {}, "final": False})
-        entry["model"] = msg.get("model") or entry["model"]
+        model = None if is_placeholder_model(msg.get("model")) else msg.get("model")
+        entry = self._msgs.setdefault(mid, {"model": model, "usage": {}, "final": False})
+        entry["model"] = model or entry["model"]
         if isinstance(msg.get("usage"), dict) and not entry["final"]:
             entry["usage"] = {**entry["usage"], **msg["usage"]}
         entry["final"] = entry["final"] or final

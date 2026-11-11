@@ -256,7 +256,7 @@ def build(eval_dir: Path) -> dict:
         categories.setdefault(category, []).append(cid)
     return {"eval_id": frozen["eval_id"], "set": frozen["set"], "commit": frozen["freeze"]["commit"],
             "time_limit_s": frozen["time_limit_s"], "challenges": frozen["challenges"], "lanes": lanes,
-            "common_solved": sorted(common), "categories": categories}
+            "common_solved": sorted(common), "categories": categories, "amendments": frozen.get("amendments") or []}
 
 
 def attempts_of_any(eval_dir: Path, name: str) -> bool:
@@ -268,7 +268,8 @@ def markdown(report: dict) -> str:
     lanes = report["lanes"]
     n = len(report["challenges"])
     out = [f"## {report['set']} evaluation {report['eval_id']}", "",
-           f"Code {report['commit'][:12]}; one run per lane; {report['time_limit_s'] // 60}-minute limit per attempt; "
+           f"Code {(report.get('amendments') or [{'old_commit': report['commit']}])[0]['old_commit'][:12]}"
+           f"{' (amended²)' if report.get('amendments') else ''}; one run per lane; {report['time_limit_s'] // 60}-minute limit per attempt; "
            f"{n} challenges.", ""]
     out += ["| Lane | Model | Effort | Solved (95% CI) | Median solve | Mean solve | Median, solved by all "
             f"({len(report['common_solved'])}) | Attempt time | Tokens in / cached / out | List-price cost | "
@@ -317,6 +318,11 @@ def markdown(report: dict) -> str:
             "- Grid: time = solved (\"solved\" when the verdict was recovered later without a time); ✗ = not solved; "
             "R = refused; L = correct flag confirmed after the time limit (not counted); "
             "? = no completed attempt; – = not run; † = rerun after a usage limit cut the first attempt short."]
+    for change in report.get("amendments") or []:
+        out.append(f"- ² Code changed during the evaluation, {_date(change['at'])}: {change['old_commit'][:12]} → "
+                   f"{change['new_commit'][:12]}, accepted as a bookkeeping fix (nothing the agents see or run with). "
+                   f"Reason: {change['reason']}. Files: {', '.join(change['changed_files'])}. Lanes resumed after it ran on the new "
+                   "code; lanes already running kept the code they started with.")
     for lane in lanes:
         c = lane["counts"]
         extra = []

@@ -190,6 +190,19 @@ def test_refusal_and_retry_signals():
     assert s.refused == "vendor" and "cyber" in s.refused_evidence
 
 
+def test_vendor_refusal_ends_on_one_model_without_the_synthetic_message(tmp_path):
+    """Claude Code's answer to a refusal it may not fall back from: model_refusal_no_fallback, then a
+    message it writes itself (model "<synthetic>", error invalid_request), then an error result. The
+    fixture has the event shapes of a real CTFTiny attempt; every text, id and number is made up."""
+    lines = fixture("claude-vendor-refusal.jsonl")
+    s = feed_all(lines)
+    assert s.model_resolved() == ["claude-opus-5-5"] * 2  # "<synthetic>" is not a model the lane used
+    assert s.refused == "vendor" and s.failed
+    assert list(s.usage()[0]) == ["claude-opus-5-5"]
+    r = ClaudeAdapter(make_fake(tmp_path)).run(make_spec(tmp_path, lines), threading.Event())
+    assert (r.end_reason, r.refused, r.model_resolved) == ("error", "vendor", ["claude-opus-5-5"] * 2)
+
+
 def test_duplicate_tool_use_events_are_counted_once():
     s = feed_all(RECORDED[:2] + RECORDED[1:2])
     assert s.tools.commands == ["cat numbers.txt"]

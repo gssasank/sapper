@@ -50,7 +50,8 @@ def _eval(args) -> int:
 
     challenges = [c.strip() for c in args.challenges.split(",") if c.strip()] if args.challenges else None
     return evaluate.main(set_name=args.set, lanes=args.lanes, eval_id=args.eval_id, challenges=challenges,
-                         time_limit_s=args.time_limit, lanes_file=Path(args.lanes_file) if args.lanes_file else None)
+                         time_limit_s=args.time_limit, lanes_file=Path(args.lanes_file) if args.lanes_file else None,
+                         accept_code_change_reason=args.accept_code_change)
 
 
 def _eval_slot(args) -> int:
@@ -124,6 +125,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--challenges", default=None, help="comma-separated ids (required outside CTFTiny)")
     p.add_argument("--time-limit", type=int, default=7200, help="seconds per attempt, frozen (default 7200)")
     p.add_argument("--lanes-file", default=None, help="another lanes file (default: lanes.toml)")
+    p.add_argument("--accept-code-change", default=None, metavar="REASON",
+                   help="resume --eval-id on this checkout's commit (a bookkeeping fix only; recorded, shown in the report)")
     p.set_defaults(func=_eval)
 
     p = sub.add_parser("eval-slot")  # started by 'sapper eval', one per vendor slot

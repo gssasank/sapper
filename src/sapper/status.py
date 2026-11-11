@@ -32,9 +32,13 @@ def _attempt_record(run_dir: Path) -> dict | None:
 
 
 def _running(eval_dir: Path) -> bool:
-    """True while a ``sapper eval`` (or one of its slots) holds the evaluation's lock."""
+    """True while a ``sapper eval`` (or one of its slots) holds the evaluation's lock or a lane's lock."""
+    return any(_held(path) for path in [eval_dir / "eval.lock", *(eval_dir / "lanes").glob("*.lock")])
+
+
+def _held(path: Path) -> bool:
     try:
-        with open(eval_dir / "eval.lock", "a") as lock:
+        with open(path, "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             fcntl.flock(lock, fcntl.LOCK_UN)
             return False

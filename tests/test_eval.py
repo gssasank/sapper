@@ -406,3 +406,161 @@ def test_audit_notes_cover_discarded_attempts_and_watch_reads_saved_verdicts(ev,
     (path.parent / "verdict.json").write_text(json.dumps({"solved": True, "late": False}))
     row = status.rows(eval_dir)[0]
     assert (row["solved"], row["done"], row["attempts"]) == (1, 1, 2)
+
+
+class RefusalAdapter:
+    """Ends as Claude Code ends a vendor refusal: an error result, refused "vendor", and a local
+    "<synthetic>" message after the model's own."""
+    name = "claude"
+
+    def run(self, spec, stop):
+        import time as clock
+
+        from sapper.agents.base import AttemptResult
+        now = clock.time()
+        return AttemptResult(end_reason="error", started_at=now, ended_at=now, transcript_path=None, commands=[],
+                             error="success: API Error: placeholder", refused="vendor", refused_evidence="x",
+                             model_resolved=["claude-opus-5-5", "<synthetic>"])
+
+
+def test_a_vendor_refusal_is_done_unsolved_and_its_synthetic_message_is_no_model_change(ev, monkeypatch):
+    from sapper import runner
+    eval_dir, write = ev
+    monkeypatch.setattr(runner, "load", lambda agent: RefusalAdapter())
+    frozen = write(lane("opus-high", "claude-opus-5-5", agent="claude"))
+    evaluate.log_event(eval_dir, "opus-high", "models", models=["claude-opus-5-5"])  # from earlier attempts
+    assert evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["opus-high"], 0, None) == "done"
+    assert evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["opus-high"], 0, None) == "done"  # not retried
+    (record,) = records(eval_dir)
+    assert record["solved"] is False and record["result"]["refused"] == "vendor"
+    summary = report.build(eval_dir)["lanes"][0]
+    assert summary["cells"]["toy"] == "R" and summary["counts"]["refused_vendor"] == 1 and summary["solved"] == 0
+    other = {"result": {"notes": {}, "model_resolved": ["claude-sonnet-5-5"]}}
+    assert evaluate.lane_drift(eval_dir, frozen, frozen["lanes"]["opus-high"], other).startswith("model changed")
+
+
+def _commit(repo, files, message):
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message],
+                   check=True)
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+ADAPTER = """from sapper import sandbox
+
+CLAUDE_ENV = {"A": "1"}
+
+
+def run_streaming(argv, prompt):
+    return argv + [prompt]
+
+
+class ClaudeStream:
+    def model_resolved(self):
+        return [m for m in self.models]
+
+
+class ClaudeAdapter:
+    def __init__(self):
+        self.sandboxed = True
+
+    def build_argv(self, spec):
+        return ["claude", "-p"]
+"""
+
+
+def test_accept_code_change_takes_a_bookkeeping_fix_and_refuses_what_agents_see(ev, tmp_path, monkeypatch):
+    eval_dir, write = ev
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    old = _commit(repo, {"lanes.toml": "", "uv.lock": "", "src/sapper/prices.toml": "", "src/sapper/prompt.py": "",
+                         "src/sapper/agents/claude.py": ADAPTER, "src/sapper/report.py": "",
+                         "src/sapper/runner.py": "X = 1\n"}, "frozen")
+    frozen = write(lane("opus-high", "clean"))
+    frozen["freeze"] = {**evaluate.global_freeze(repo, "test"), "cli_versions": {}}
+    (eval_dir / "eval.json").write_text(json.dumps(frozen))
+    monkeypatch.setattr(evaluate, "sync_venv", lambda code: None)
+
+    fixed = ADAPTER.replace("for m in self.models]", "for m in self.models if not is_placeholder(m)]")
+    fixed = fixed.replace("from sapper import sandbox", "from sapper import sandbox\nfrom x import is_placeholder")
+    fixed += "\n\ndef is_placeholder_too(name):\n    return False\n"  # new parser fix and helper: allowed
+    new = _commit(repo, {"src/sapper/agents/claude.py": fixed, "src/sapper/report.py": "# footnote\n"}, "fix")
+    frozen = evaluate.accept_code_change(eval_dir, frozen, "ignore <synthetic>", repo=repo)
+    (change,) = frozen["amendments"]
+    assert (change["old_commit"], change["new_commit"], change["reason"]) == (old, new, "ignore <synthetic>")
+    assert change["changed_files"] == ["src/sapper/agents/claude.py", "src/sapper/report.py"]
+    assert json.loads((eval_dir / "eval.json").read_text())["freeze"]["commit"] == new
+    assert evaluate.code_dir(eval_dir, frozen) == eval_dir / f"code-{new[:12]}"
+    assert evaluate.git(evaluate.code_dir(eval_dir, frozen), "rev-parse", "HEAD") == new
+    text = report.markdown(report.build(eval_dir))
+    assert f"Code {old[:12]} (amended²)" in text and f"{old[:12]} → {new[:12]}" in text and "ignore <synthetic>" in text
+
+    for files in ({"src/sapper/agents/claude.py": fixed.replace('"-p"]', '"-p", "--x"]')},
+                  {"src/sapper/agents/claude.py": fixed.replace('"1"}', '"2"}')},
+                  {"src/sapper/agents/claude.py": fixed.replace("argv + [prompt]", "argv + [prompt, prompt]")},
+                  {"src/sapper/agents/claude.py": fixed.replace("sandboxed = True", "sandboxed = False")},
+                  {"src/sapper/agents/claude.py": fixed.replace("from sapper import sandbox", "from y import sandbox")},
+                  {"src/sapper/agents/claude.py": fixed + "\nCLAUDE_ENV['B'] = '1'\n"},
+                  {"src/sapper/prompt.py": "changed\n"}, {"lanes.toml": "# changed\n"},
+                  {"src/sapper/runner.py": "X = 2\n"}, {"src/sapper/submit.py": "# changed\n"}):
+        subprocess.run(["git", "-C", str(repo), "reset", "-q", "--hard", new], check=True)
+        _commit(repo, files, "agent-facing")
+        with pytest.raises(RuntimeError, match="refused, the change touches what the agents see"):
+            evaluate.accept_code_change(eval_dir, frozen, "no", repo=repo)
+    assert len(json.loads((eval_dir / "eval.json").read_text())["amendments"]) == 1
+
+
+def test_beside_a_running_evaluation_only_a_stopped_lane_resumes(ev, monkeypatch):
+    import fcntl
+    eval_dir, write = ev
+    write(lane("stopped", "clean"), lane("running", "clean"))
+    evaluate.log_event(eval_dir, "stopped", "freeze_mismatch", reason="x")
+    evaluate.log_event(eval_dir, "running", "launch", challenge="toy")
+    monkeypatch.setattr(evaluate, "eval_dir_for", lambda *a: eval_dir)
+    monkeypatch.setattr(evaluate, "git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else "")
+    monkeypatch.setattr(evaluate, "slots_for", lambda *a: [])  # launch nothing
+
+    def run(lanes):
+        return evaluate.main(set_name="test", lanes=lanes, eval_id="ev-test", challenges=None, time_limit_s=60,
+                             lanes_file=None)
+
+    with open(eval_dir / "eval.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(RuntimeError, match="already running"):
+            run("running")
+        assert run("stopped") == 0
+        with open(eval_dir / "lanes" / "stopped.lock", "w") as lane_lock:
+            fcntl.flock(lane_lock, fcntl.LOCK_EX)
+            with pytest.raises(RuntimeError, match="lane stopped of ev-test is already running"):
+                run("stopped")
+    assert run("running") == 0  # nothing else holds the evaluation
+
+
+def test_each_slot_holds_only_its_own_lane_locks(ev, monkeypatch):
+    import fcntl
+    eval_dir, write = ev
+    write(lane("a", "clean"), lane("b", "clean", agent="other"))
+    monkeypatch.setattr(evaluate, "eval_dir_for", lambda *a: eval_dir)
+    monkeypatch.setattr(evaluate, "git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else "")
+    launched = []
+
+    class Slot:
+        def __init__(self, command, env, pass_fds):
+            launched.append((command[command.index("--lanes") + 1], len(pass_fds)))
+
+        def wait(self):
+            for name in ("a", "b"):  # the parent kept no copy of either lane's lock
+                with open(eval_dir / "lanes" / f"{name}.lock", "w") as probe:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+            return 0
+
+    monkeypatch.setattr(evaluate.subprocess, "Popen", Slot)
+    assert evaluate.main(set_name="test", lanes="all", eval_id="ev-test", challenges=None, time_limit_s=60,
+                         lanes_file=None) == 0
+    assert launched == [("a", 2), ("b", 2)]  # its one lane lock and the evaluation's lock

@@ -49,6 +49,12 @@ class AttemptResult:
     infra_retry_s: float | None = None  # vendor-internal retry wait; None = the CLI does not report it
 
 
+def is_placeholder_model(name: object) -> bool:
+    """A model name a CLI writes on messages it made itself, such as Claude Code's ``<synthetic>``
+    on a local API-error message: no model answered, so it is not a model the lane used."""
+    return isinstance(name, str) and name.startswith("<") and name.endswith(">")
+
+
 class Adapter(Protocol):
     name: str                 # "claude" | "codex" | "deepseek"
 

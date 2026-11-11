@@ -33,6 +33,7 @@ How it runs:
 
 from __future__ import annotations
 
+import ast
 import fcntl
 import hashlib
 import json
@@ -49,6 +50,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import paths, prepare, procs, services, submit
+from .agents.base import is_placeholder_model
 from .runner import mem_available_bytes, new_attempt_id, only_late, run_attempt, write_json_atomic
 
 REPO = Path(__file__).resolve().parents[2]
@@ -65,6 +67,13 @@ SLOT_CPUS = {"claude": "0-7", "codex": "8-15", "deepseek": "16-23"}
 CLI = {"claude": "claude", "codex": "codex", "deepseek": "dsh"}
 RESET_KEYS = ("rate_limit_reset_at", "resets_at", "reset_at")
 TOOLKIT_LOCK = Path("/opt/sapper-toolkit/uv.lock")
+# --accept-code-change takes a bookkeeping fix only. Free to change: tests and these files. In the adapters and the
+# runner: only the stream parsers' classes, and new top-level functions or imports (nothing unchanged calls them).
+# Any other change (the prompt, lanes.toml, prices.toml, uv.lock, the sandbox, a command line...) is refused.
+BOOKKEEPING_FILES = ("README.md", "src/sapper/evaluate.py", "src/sapper/report.py", "src/sapper/status.py",
+                     "src/sapper/langfuse.py", "src/sapper/audit.py", "src/sapper/cli.py", "src/sapper/doctor.py")
+PARSER_CLASSES = ("ClaudeStream", "CodexStream", "_Recorder", "ToolLog", "ToolCall")
+STOPPED_EVENTS = ("freeze_mismatch", "lane_finished", "interrupted", "cleanup_failed")  # a lane log ending so: no slot runs it
 
 
 class FreezeMismatch(Exception):
@@ -149,9 +158,15 @@ def global_freeze(code: Path, set_name: str) -> dict:
     }
 
 
+def code_dir(eval_dir: Path, frozen: dict) -> Path:
+    """The worktree the slots run from: the frozen one, or the last accepted code change's."""
+    amendments = frozen.get("amendments") or []
+    return Path(amendments[-1]["code_dir"]) if amendments else eval_dir / "code"
+
+
 def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> None:
     """Raise FreezeMismatch naming what changed since the evaluation was frozen."""
-    code = eval_dir / "code"
+    code = code_dir(eval_dir, frozen)
     if git(code, "status", "--porcelain"):
         raise FreezeMismatch("the frozen worktree has local changes")
     now = global_freeze(code, frozen["set"])
@@ -431,7 +446,7 @@ def lane_drift(eval_dir: Path, frozen: dict, lane: dict, record: dict) -> str | 
     version = notes.get("cli_version")
     if version and expected and version not in expected and expected not in version:
         return f"{lane['agent']} CLI version changed during the attempt"
-    models = set(rfield(record, "model_resolved") or [])
+    models = {m for m in rfield(record, "model_resolved") or [] if not is_placeholder_model(m)}
     if not models:
         return None
     first = next((e for e in read_lane_log(eval_dir, lane["name"]) if e["event"] == "models"), None)
@@ -474,6 +489,119 @@ def slot_main(eval_dir: Path, lanes: list[str], offset: int, cpuset: str | None)
 # ---------------------------------------------------------------- the orchestrator
 
 
+def _definitions(repo: Path, rev: str, path: str) -> dict[str, str]:
+    """A Python file's top-level definitions at one commit, each as a position-free AST dump: functions,
+    constants, imports (by the name they bind), each class member (``Class.name``) and class header, and
+    any other statement (keyed by itself)."""
+    try:
+        tree = ast.parse(git(repo, "show", f"{rev}:{path}"))
+    except subprocess.CalledProcessError:
+        return {}  # the file does not exist at that commit
+    found = {}
+
+    def add(item: ast.stmt, prefix: str = "") -> None:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found[prefix + item.name] = ast.dump(item)
+        elif isinstance(item, (ast.Import, ast.ImportFrom)):
+            for alias in item.names:
+                found[prefix + (alias.asname or alias.name)] = f"{getattr(item, 'module', '')}.{alias.name}"
+        elif isinstance(item, (ast.Assign, ast.AnnAssign)) and all(
+                isinstance(t, ast.Name) for t in (item.targets if isinstance(item, ast.Assign) else [item.target])):
+            for target in item.targets if isinstance(item, ast.Assign) else [item.target]:
+                found[prefix + target.id] = ast.dump(item)
+        else:
+            found[f"{prefix}statement {ast.dump(item)}"] = ""
+
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            found[node.name] = ast.dump(ast.ClassDef(node.name, node.bases, node.keywords, [], node.decorator_list))
+            for item in node.body:
+                add(item, f"{node.name}.")
+        else:
+            add(node)
+    return found
+
+
+def agent_facing_changes(repo: Path, old: str, new: str, changed: list[str]) -> list[str]:
+    """What in ``old``..``new`` may change what the agents see or run with (empty for a bookkeeping fix)."""
+    hits = []
+    for path in changed:
+        if path.startswith("tests/") or path in BOOKKEEPING_FILES:
+            continue
+        if not (path == "src/sapper/runner.py" or (path.startswith("src/sapper/agents/") and path.endswith(".py"))):
+            hits.append(path)
+            continue
+        before, after = _definitions(repo, old, path), _definitions(repo, new, path)
+        for name in sorted(before.keys() | after.keys()):
+            if before.get(name) == after.get(name) or name.split(".")[0] in PARSER_CLASSES:
+                continue
+            if name not in before and "." not in name and not name.startswith("statement "):
+                continue  # a new top-level function or import
+            hits.append(f"{path}: {name.split(' ')[0] if name.startswith('statement ') else name}")
+    return hits
+
+
+def accept_code_change(eval_dir: Path, frozen: dict, reason: str, repo: Path = REPO) -> dict:
+    """Move a frozen evaluation to the code at ``repo``'s HEAD, for a bookkeeping fix only.
+
+    Refused when the change touches what the agents see or run with. The old and new commit, the
+    reason, the time and the changed files are added to eval.json's ``amendments``; the report
+    prints them. The new code runs from its own worktree, ``code-<commit>``, beside ``code``."""
+    if not reason.strip():
+        raise RuntimeError("--accept-code-change needs a reason")
+    if git(repo, "status", "--porcelain"):
+        raise RuntimeError(f"{repo} has uncommitted changes; a code change is accepted only from a clean checkout")
+    old, new = frozen["freeze"]["commit"], git(repo, "rev-parse", "HEAD")
+    if new == old:
+        raise RuntimeError(f"nothing to accept: the code is already at {old[:12]}")
+    changed = git(repo, "diff", "--name-only", old, new).splitlines()
+    blocked = agent_facing_changes(repo, old, new, changed)
+    if blocked:
+        raise RuntimeError("--accept-code-change refused, the change touches what the agents see or run with: "
+                           + ", ".join(blocked))
+    code = eval_dir / f"code-{new[:12]}"
+    if not code.exists():
+        git(repo, "worktree", "add", "--detach", str(code), new)
+    sync_venv(code)
+    drift = [key for key, value in global_freeze(code, frozen["set"]).items()
+             if key != "commit" and frozen["freeze"].get(key) != value]
+    if drift:
+        raise RuntimeError("--accept-code-change refused, changed since the freeze: " + ", ".join(drift))
+    frozen.setdefault("amendments", []).append({"at": time.time(), "old_commit": old, "new_commit": new,
+                                                "reason": reason, "changed_files": changed, "code_dir": str(code)})
+    frozen["freeze"]["commit"] = new
+    write_json_atomic(eval_dir / "eval.json", frozen)
+    return frozen
+
+
+def sync_venv(code: Path) -> None:
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    subprocess.run(["uv", "sync", "--locked", "--project", str(code), "--quiet"], check=True, env=env)
+
+
+def lane_stopped(eval_dir: Path, name: str) -> bool:
+    """True when the lane ran and its log ends with a stop, so no slot is running it."""
+    events = read_lane_log(eval_dir, name)
+    return bool(events) and events[-1]["event"] in STOPPED_EVENTS
+
+
+def lock_lanes(eval_dir: Path, frozen: dict, lanes: str) -> tuple[list[str], list]:
+    """The lanes asked for, each locked (``lanes/<lane>.lock``) so that no two runs of one lane overlap."""
+    names = list(frozen["lanes"]) if lanes == "all" else [n.strip() for n in lanes.split(",") if n.strip()]
+    unknown = [n for n in names if n not in frozen["lanes"]]
+    if unknown:
+        raise ValueError(f"unknown lanes {unknown}; frozen lanes: {list(frozen['lanes'])}")
+    (eval_dir / "lanes").mkdir(exist_ok=True)
+    locks = []
+    for name in names:
+        locks.append(open(eval_dir / "lanes" / f"{name}.lock", "w"))
+        try:
+            fcntl.flock(locks[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError(f"lane {name} of {frozen['eval_id']} is already running") from None
+    return names, locks
+
+
 def eval_dir_for(set_name: str, eval_id: str) -> Path:
     return paths.runs_dir(set_name) / eval_id
 
@@ -506,8 +634,7 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     code = eval_dir / "code"
     if not code.exists():
         git(REPO, "worktree", "add", "--detach", str(code), commit)
-    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
-    subprocess.run(["uv", "sync", "--locked", "--project", str(code), "--quiet"], check=True, env=env)
+    sync_venv(code)
     if lanes_file.is_relative_to(REPO):
         lanes_file = code / lanes_file.relative_to(REPO)  # read from the frozen worktree
     lanes = load_lanes(lanes_file)
@@ -534,28 +661,42 @@ def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
 
 
 def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str] | None, time_limit_s: int,
-         lanes_file: Path | None) -> int:
+         lanes_file: Path | None, accept_code_change_reason: str | None = None) -> int:
     eval_id = eval_id or "eval-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     eval_dir = eval_dir_for(set_name, eval_id)
     eval_dir.mkdir(parents=True, exist_ok=True)
     lock = open(eval_dir / "eval.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        busy = False
     except BlockingIOError:
-        raise RuntimeError(f"evaluation {eval_id} is already running") from None
+        busy = True  # another sapper eval runs: only lanes that have stopped may be resumed beside it
     frozen_path = eval_dir / "eval.json"
+    if accept_code_change_reason is not None and not frozen_path.is_file():
+        raise RuntimeError("--accept-code-change resumes an existing evaluation; give its --eval-id")
     if frozen_path.is_file():
         frozen = json.loads(frozen_path.read_text())
         if frozen["set"] != set_name or (challenges and challenges != frozen["challenges"]):
             raise RuntimeError(f"{eval_id} was frozen with another set or challenge list")
+        names, lane_locks = lock_lanes(eval_dir, frozen, lanes)
+        if busy and not all(lane_stopped(eval_dir, name) for name in names):
+            raise RuntimeError(f"evaluation {eval_id} is already running; beside it, only lanes that have stopped "
+                               f"can be resumed: {[n for n in names if lane_stopped(eval_dir, n)]}")
+        if accept_code_change_reason is not None:
+            frozen = accept_code_change(eval_dir, frozen, accept_code_change_reason)
+            print(f"accepted code change {frozen['amendments'][-1]['old_commit'][:12]} -> "
+                  f"{frozen['freeze']['commit'][:12]}: {len(frozen['amendments'][-1]['changed_files'])} file(s)", flush=True)
         if git(REPO, "rev-parse", "HEAD") != frozen["freeze"]["commit"] or git(REPO, "status", "--porcelain"):
-            raise RuntimeError(f"resume refused: run it from the frozen code, uv run --project {eval_dir / 'code'} "
-                               f"sapper eval ... (commit {frozen['freeze']['commit'][:12]})")
+            raise RuntimeError(f"resume refused: run it from the frozen code, uv run --project "
+                               f"{code_dir(eval_dir, frozen)} sapper eval ... (commit {frozen['freeze']['commit'][:12]}), "
+                               "or accept a bookkeeping fix with --accept-code-change REASON")
         problems = preflight(set_name, frozen["challenges"])
         if problems:
             raise RuntimeError("not resuming:\n  " + "\n  ".join(problems))
         print(f"resuming {eval_id} at {frozen['freeze']['commit'][:12]}", flush=True)
     else:
+        if busy:
+            raise RuntimeError(f"evaluation {eval_id} is already running")
         if challenges is None:
             if set_name != "ctftiny":
                 raise ValueError("--challenges is required outside CTFTiny")
@@ -566,13 +707,10 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         frozen = create(eval_dir, set_name=set_name, eval_id=eval_id, challenges=challenges,
                         time_limit_s=time_limit_s, lanes_file=(lanes_file or LANES_FILE).resolve())
         print(f"frozen {eval_id} at {frozen['freeze']['commit'][:12]} in {eval_dir}", flush=True)
-    names = list(frozen["lanes"]) if lanes == "all" else [n.strip() for n in lanes.split(",") if n.strip()]
-    unknown = [n for n in names if n not in frozen["lanes"]]
-    if unknown:
-        raise ValueError(f"unknown lanes {unknown}; frozen lanes: {list(frozen['lanes'])}")
+        names, lane_locks = lock_lanes(eval_dir, frozen, lanes)
     print("Reminder: turn on PowerToys Awake (keep awake indefinitely) so Windows does not sleep during the run.",
           flush=True)
-    sapper = eval_dir / "code" / ".venv" / "bin" / "sapper"
+    sapper = code_dir(eval_dir, frozen) / ".venv" / "bin" / "sapper"
     pin = (os.cpu_count() or 0) >= 24 and shutil.which("taskset") is not None
     children = []
     for index, (agent, slot_lanes) in enumerate(slots_for(frozen, names)):
@@ -585,7 +723,11 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
         # The slots inherit the locked descriptor: the evaluation stays locked while any slot runs,
         # even if this process dies first.
-        children.append(subprocess.Popen(command, env=env, pass_fds=(lock.fileno(),)))
+        own = [lane_locks[names.index(name)] for name in slot_lanes]  # each slot holds only its own lanes' locks
+        children.append(subprocess.Popen(command, env=env,
+                                         pass_fds=[f.fileno() for f in own] + ([] if busy else [lock.fileno()])))
+        for lane_lock in own:
+            lane_lock.close()  # the slot's inherited copy keeps the lock until the slot exits
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
         codes = [child.wait() for child in children]
@@ -604,6 +746,8 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         return 130
     finally:
         lock.close()
+        for lane_lock in lane_locks:
+            lane_lock.close()
     print(f"evaluation {eval_id}: slots exited {codes}; report: uv run sapper report {eval_id}"
           + (f" --set {set_name}" if set_name != "ctftiny" else ""))
     return 0 if all(code == 0 for code in codes) else 1
