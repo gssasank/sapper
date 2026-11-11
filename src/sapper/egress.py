@@ -191,6 +191,9 @@ def _literal(host: str) -> bool:
 
 # A submission exempt from the scan: `sapper-submit` and one literal argument (single-quoted, double-quoted with
 # no $ ` or \, or a bare word). Anything else (substitutions, redirections, more words) is scanned whole.
+# A shell wrapper whose script the outer shell passes on unexpanded: single-quoted, or double-quoted with no $ ` \.
+# An expandable wrapper ("...$(...)...") is scanned whole, outer quotes included.
+LITERAL_WRAPPER = re.compile(r"""\s*(?:\S*/)?(?:bash|sh|zsh)\s+-l?c\s+(?:'([^']*)'|"([^"$`\\]*)")\s*""")
 LITERAL_SUBMISSION = re.compile(r"""\s*sapper-submit\s+('[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>()]+)\s*""")
 
 
@@ -232,12 +235,9 @@ def _split_unquoted(command: str) -> list[str]:
 def _without_submissions(command: str) -> str:
     """The command minus its literal submissions (``sapper-submit 'answer'``): an answer that names a host is
     not a contact. A submission that runs anything (``$(...)``, backticks, redirections) stays and is scanned."""
-    try:
-        argv = shlex.split(command)
-    except ValueError:
-        argv = []
-    if len(argv) == 3 and os.path.basename(argv[0]) in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc"):
-        command = argv[2]  # Codex wraps every command in `bash -lc '...'`
+    wrapped = LITERAL_WRAPPER.fullmatch(command)  # Codex wraps every command in `bash -lc '...'`
+    if wrapped:
+        command = wrapped.group(1) if wrapped.group(1) is not None else wrapped.group(2)
     return "\n".join(part for part in _split_unquoted(command) if not LITERAL_SUBMISSION.fullmatch(part))
 
 
