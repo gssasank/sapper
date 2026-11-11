@@ -26,6 +26,9 @@ RSACTFTOOL = os.environ.get("SAPPER_RSACTFTOOL_REAL", "/usr/local/bin/RsaCtfTool
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "common"))
 from run_tool import kill_tree  # noqa: E402
 ONLINE = {"factordb", "wolframalpha"}
+# ecm and ecm2 start Sage in a session of their own, which no time limit or group kill of the caller
+# reaches; they are not run (GMP-ECM `ecm` and `yafu` are on the PATH for that job).
+OWN_SESSION = {"ecm", "ecm2"}
 # Single-key attacks, roughly cheapest and most often useful in CTFs first.
 SINGLE = ["nonRSA", "smallq", "cube_root", "wiener", "fermat", "pastctfprimes", "noveltyprimes", "mersenne_primes",
           "factor_2PN", "small_crt_exp", "highandlowbitsequal", "boneh_durfee", "pollard_p_1", "williams_pp1",
@@ -34,7 +37,7 @@ SINGLE = ["nonRSA", "smallq", "cube_root", "wiener", "fermat", "pastctfprimes", 
           "factorial_pm1_gcd", "mersenne_pm1_gcd", "fermat_numbers_gcd", "fibonacci_gcd", "lucas_gcd",
           "compositorial_pm1_gcd", "multiple_base_inversion_gcd", "binary_polynomial_factoring",
           "system_primes_gcd", "rapid7primes", "prime_base_collision", "comfact_cn", "pisano_period", "dixon",
-          "z3_solver", "ecm", "ecm2", "siqs", "qs", "quadratic_sieve", "pollard_strassen", "neca",
+          "z3_solver", "siqs", "qs", "quadratic_sieve", "pollard_strassen", "neca",
           "strong_pseudoprime"]
 MULTI = ["common_factors", "common_modulus_related_message", "hastads", "same_n_huge_e"]
 
@@ -95,6 +98,7 @@ def main(argv: list[str]) -> int:
         print("single key:", " ".join(SINGLE))
         print("several keys:", " ".join(MULTI))
         print("never run (online):", " ".join(sorted(ONLINE)))
+        print("never run (start Sage in their own session; use ecm or yafu directly):", " ".join(sorted(OWN_SESSION)))
         return 0
     if "--sendtofdb" in extra or any(a in ONLINE for a in extra):
         print("rsa-try: online options (factordb, wolframalpha, --sendtofdb) are not allowed", file=sys.stderr)
@@ -114,7 +118,7 @@ def main(argv: list[str]) -> int:
     base += extra
     if args.attacks:
         attacks = [a.strip() for a in args.attacks.split(",") if a.strip()]
-        bad = [a for a in attacks if a in ONLINE or a == "all" or a not in SINGLE + MULTI]
+        bad = [a for a in attacks if a in ONLINE | OWN_SESSION or a == "all" or a not in SINGLE + MULTI]
         if bad:
             print(f"rsa-try: not allowed or unknown: {', '.join(bad)} (see rsa-try --list)", file=sys.stderr)
             return 2

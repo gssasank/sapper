@@ -12,18 +12,25 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from rsa_try import MULTI, ONLINE, SINGLE  # noqa: E402
+from rsa_try import MULTI, ONLINE, OWN_SESSION, SINGLE  # noqa: E402
 
 OFFLINE = SINGLE + MULTI
 REAL = os.environ.get("SAPPER_RSACTFTOOL_REAL", "/usr/local/bin/RsaCtfTool")
-NO_ATTACK_MODES = {"--createpub", "--dumpkey", "--isroca", "--convert_idrsa_pub", "--check_publickey", "--tests", "-h",
-                   "--help"}
+NO_ATTACK_MODES = {"--createpub", "--dumpkey", "--isroca", "--convert_idrsa_pub", "-h", "--help"}
+# Options whose abbreviations (argparse accepts any unique prefix) would slip past the checks below.
+GUARDED = ("--attack", "--sendtofdb", "--tests")
 
 
 def filtered(argv: list[str]) -> list[str]:
     for arg in argv:
-        if arg == "--sendtofdb" or any(name in arg for name in ONLINE):
-            raise SystemExit("RsaCtfTool: online attacks (factordb, wolframalpha, --sendtofdb) are off here")
+        name, value = arg.split("=", 1)[0], arg.split("=", 1)[-1]
+        if name.startswith("--") and len(name) > 2 and name not in GUARDED and any(g.startswith(name) for g in GUARDED):
+            raise SystemExit(f"RsaCtfTool: write {name!r} out in full here")
+        if name in ("--sendtofdb", "--tests") or any(n in arg for n in ONLINE):
+            raise SystemExit("RsaCtfTool: online attacks (factordb, wolframalpha, --sendtofdb) and --tests are off here")
+        if set(value.split(",")) & OWN_SESSION:
+            raise SystemExit("RsaCtfTool: ecm and ecm2 are off here (they start Sage in their own session); "
+                             "use GMP-ECM (`ecm`) or `yafu` directly")
     out, seen_attack, in_attack = [], False, False
     for arg in argv:
         if arg.startswith("--attack="):
