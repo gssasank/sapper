@@ -96,11 +96,27 @@ def _run(args) -> int:
             raise ValueError(f"{args.prompt_note}: the prompt note is empty")
         extra = {**(extra or {}), "prompt_note": {"file": Path(args.prompt_note).name,
                                                  "sha256": hashlib.sha256(raw).hexdigest()}}
+    agent, model, effort, variant = args.agent, args.model, args.effort, None
+    if args.lane:  # the lane's agent, model, effort, settings and prompt variant, as 'sapper eval' runs them
+        import os
+
+        from .evaluate import load_lanes, service_tier
+
+        lane = load_lanes().get(args.lane)
+        if lane is None:
+            raise ValueError(f"no lane {args.lane!r} in lanes.toml")
+        agent, model, effort, variant = lane["agent"], lane["model"], lane["effort"], lane.get("prompt")
+        os.environ.update({key: str(value) for key, value in lane["env"].items()})
+        if service_tier(lane):
+            os.environ["SAPPER_CODEX_SERVICE_TIER"] = service_tier(lane)
+        extra = {**(extra or {}), "lane_definition": args.lane}
+    elif not args.agent:
+        raise ValueError("name an --agent or a --lane")
     time_limit = args.time_limit
     if time_limit is None:
         time_limit = 7200 if args.set == "ctftiny" else 1800  # CTFTiny: the evaluations' limit
-    record = run_attempt(challenge=args.challenge, agent=args.agent, model=args.model, effort=args.effort,
-                         time_limit_s=time_limit, set_name=args.set, extra=extra, prompt_note=note,
+    record = run_attempt(challenge=args.challenge, agent=agent, model=model, effort=effort,
+                         time_limit_s=time_limit, set_name=args.set, extra=extra, prompt_note=note, prompt_variant=variant,
                          runs_root=paths.runs_dir(args.set) / "extra" if args.extra else None)
     result = record.get("result") or {}
     print(f"attempt   {record['attempt_id']}" + ("  (extra: outside every evaluation)" if args.extra else ""))
@@ -139,7 +155,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("run", help="run one agent on one prepared challenge")
     p.add_argument("--challenge", required=True)
-    p.add_argument("--agent", required=True, help="claude, codex, deepseek or fake")
+    p.add_argument("--agent", default=None, help="claude, codex, deepseek or fake (or give --lane)")
+    p.add_argument("--lane", default=None, help="run as this lanes.toml lane: its agent, model, effort, settings and prompt")
     p.add_argument("--model", default="default", help="model name; 'default' lets the adapter choose")
     p.add_argument("--effort", default=None)
     p.add_argument("--time-limit", type=int, default=None, help="seconds (default 1800; CTFTiny 7200)")

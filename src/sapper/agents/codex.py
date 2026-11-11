@@ -8,6 +8,15 @@ only by the owner's sol-cyber-high-fast lane). `--ignore-user-config` and
 `--ignore-rules` keep the owner's Codex config, MCP servers and rules out (auth still comes
 from CODEX_HOME). Web search is off. Set SAPPER_CODEX_CYBER_ACCESS_PROGRAM (standard,
 daybreak_blue or daybreak_red) to request a Cyber access program; it is off by default.
+
+Two more lane settings (lanes.toml env): SAPPER_CODEX_APPS=off switches off Codex's apps (the
+`codex_apps` MCP server: the owner's ChatGPT connectors and the `search_service.web_run` web tool),
+and SAPPER_SUBAGENTS=on lets the agent start subagents. Spawning needs the session written to disk,
+so with subagents on the session is not ephemeral: it goes to a private, empty
+`$CODEX_HOME/sessions` inside the attempt's view (gone afterwards; no earlier session is visible).
+`codex exec --json` does not show a subagent's items, so a PreToolUse hook writes every tool call,
+the subagents' included, to `agent/codex-hooks/` (one file per call); the adapter adds the
+subagents' calls (and spawn and other collaboration calls) to the tool records after the run.
 """
 from __future__ import annotations
 
@@ -22,8 +31,8 @@ from pathlib import Path
 
 from sapper import prices, sandbox
 from sapper.agents.base import Adapter, AttemptResult, AttemptSpec
-from sapper.agents.claude import (LIMIT_RE, ToolLog, agent_env, cli_version, end_reason, run_streaming,
-                                  suspected_refusal)
+from sapper.agents.claude import (LIMIT_RE, SUBAGENTS_ENV, ToolLog, agent_env, cli_version, end_reason,
+                                  format_tool, run_streaming, suspected_refusal)
 
 CYBER_PROGRAMS = ("standard", "daybreak_blue", "daybreak_red")
 SERVICE_TIERS = ("default", "priority")  # "priority" is the tier Codex lists as "Fast"
@@ -32,6 +41,30 @@ NOT_TOOLS = ("agent_message", "reasoning", "todo_list")
 RETRY_RE = re.compile(r"reconnecting|retrying", re.I)  # Codex's notice while it retries a request
 # Policy wording only: "connection refused" or "access_programs.cyber" (a config error) are not refusals.
 REFUSAL_RE = re.compile(r"cyber (safety|polic)|safety polic|usage polic|content polic|flagged|\brefusal\b", re.I)
+
+
+HOOKS_DIR = "codex-hooks"  # in the attempt's agent/ folder
+PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
+
+
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def hook_command(folder: Path) -> str:
+    """The PreToolUse hook: save the call (JSON on stdin) to its own file, named by the time in ns."""
+    return f"cat > {shlex.quote(str(folder))}/$(date +%s%N)-$$.json"
+
+
+def hook_calls(folder: Path) -> tuple[list[tuple[float, dict]], int]:
+    """``([(time, hook record)], unreadable files)`` from the hook folder, oldest first."""
+    calls, bad = [], 0
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            calls.append((int(path.name.split("-", 1)[0]) / 1e9, json.loads(path.read_text(encoding="utf-8"))))
+        except (OSError, ValueError):
+            bad += 1  # e.g. a hook killed while writing
+    return sorted(calls, key=lambda c: c[0]), bad
 
 
 def unwrap_shell(command: str) -> str:
@@ -153,11 +186,41 @@ def _codex_usage(u: dict) -> dict[str, int | None]:
             "output": num("output_tokens"), "reasoning": num("reasoning_output_tokens")}
 
 
+def add_hook_calls(tools: ToolLog, folder: Path, cwd: str) -> dict[str, str]:
+    """Add the calls the stream does not show, from the hook records: every subagent's calls (they carry
+    an ``agent_id``) and the main agent's collaboration calls (spawn_agent, wait_agent, ...). The main
+    agent's other calls are in the stream already. Returns notes for the attempt."""
+    calls, bad = hook_calls(folder)
+    started = 0
+    for at, rec in calls:
+        name, args = str(rec.get("tool_name") or "?"), rec.get("tool_input")
+        agent = rec.get("agent_id") or None
+        collab = name.startswith("collaboration")
+        if not agent and not collab:
+            continue
+        if "spawn_agent" in name:
+            started += 1
+            args = {k: v for k, v in args.items() if k != "message"} if isinstance(args, dict) else args  # encrypted
+        if name == "apply_patch" and isinstance(args, dict) and isinstance(args.get("command"), str):
+            lines = [f"apply_patch {path}" for path in PATCH_FILE_RE.findall(args["command"])] or ["apply_patch"]
+        else:
+            lines = [format_tool(name, args)]
+        tools.start(f"hook-{rec.get('tool_use_id') or at}", name, args, str(rec.get("cwd") or cwd), lines,
+                    parent=agent, started_at=at)
+    notes = {"subagents_started": str(started),
+             "subagent_tool_calls": str(sum(c.parent is not None for c in tools.calls.values())),
+             "hook_records": str(len(calls))}
+    if bad:
+        notes["hook_records_unreadable"] = str(bad)
+    return notes
+
+
 class CodexAdapter:
     name = "codex"
 
     def __init__(self, executable: str | None = None, cyber_access_program: str | None = None,
-                 sandboxed: bool = False, service_tier: str | None = None):
+                 sandboxed: bool = False, service_tier: str | None = None, subagents: bool = False,
+                 apps: bool = True):
         self.sandboxed = sandboxed  # make_adapter() turns it on: the CLI starts inside sapper.sandbox
         self.executable = executable or shutil.which("codex") or str(Path.home() / ".npm-global/bin/codex")
         if cyber_access_program and cyber_access_program not in CYBER_PROGRAMS:
@@ -166,13 +229,23 @@ class CodexAdapter:
         self.service_tier = service_tier or "default"
         if self.service_tier not in SERVICE_TIERS:
             raise ValueError(f"unknown service tier: {self.service_tier}")
+        self.subagents = subagents
+        self.apps = apps
 
     def build_argv(self, spec: AttemptSpec) -> list[str]:
         argv = [self.executable, "exec", "--json", "--skip-git-repo-check",
                 "--ignore-user-config", "--ignore-rules",
-                "--dangerously-bypass-approvals-and-sandbox", "--ephemeral",
-                "-C", str(spec.workdir),
-                "-c", f"service_tier={json.dumps(self.service_tier)}", "-c", 'web_search="disabled"']
+                "--dangerously-bypass-approvals-and-sandbox"]
+        if self.subagents:  # spawn_agent needs the session on disk (it fails with --ephemeral)
+            hook = {"hooks": [{"type": "command", "command": hook_command(spec.log_dir / HOOKS_DIR)}]}
+            argv += ["--enable", "multi_agent", "--dangerously-bypass-hook-trust",
+                     "-c", f"hooks.PreToolUse=[{_toml_inline(hook)}]"]
+        else:
+            argv.append("--ephemeral")
+        if not self.apps:
+            argv += ["--disable", "apps"]
+        argv += ["-C", str(spec.workdir),
+                 "-c", f"service_tier={json.dumps(self.service_tier)}", "-c", 'web_search="disabled"']
         if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
             argv += ["-m", spec.model]
         if spec.effort:
@@ -186,10 +259,14 @@ class CodexAdapter:
         env = agent_env(spec)
         notes = {"cli": "codex", "cli_version": cli_version(self.executable, env),
                  "argv": json.dumps(argv[1:]), "service_tier": self.service_tier,
-                 "cyber_access_program": self.cyber_access_program or "none"}
+                 "cyber_access_program": self.cyber_access_program or "none",
+                 "subagents": "on" if self.subagents else "off", "codex_apps": "on" if self.apps else "off"}
+        if self.subagents:
+            (spec.log_dir / HOOKS_DIR).mkdir(parents=True, exist_ok=True)
         launch = argv
         if self.sandboxed:
-            launch = sandbox.wrap(spec) + argv
+            private = (codex_home() / "sessions",) if self.subagents else ()
+            launch = sandbox.wrap(spec, private=private) + argv
             notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
         stream = CodexStream(str(spec.workdir))
         transcript = spec.log_dir / "codex.jsonl"
@@ -198,6 +275,8 @@ class CodexAdapter:
                                 stderr_log=spec.log_dir / "codex.stderr.log",
                                 time_limit_s=spec.time_limit_s, stop=stop, on_event=stream.feed)
         stream.end_retry(outcome.ended_at)
+        if self.subagents:
+            notes.update(add_hook_calls(stream.tools, spec.log_dir / HOOKS_DIR, str(spec.workdir)))
         stream.tools.write(spec.log_dir / "tool_calls.jsonl")
         notes.update(stream.notes)
         if outcome.running_at_kill:
@@ -235,6 +314,19 @@ class CodexAdapter:
             **prices.usage_fields(by_model, stream.turn_completed and complete, source))
 
 
+def _toml_inline(value) -> str:
+    """A dict/list/str as an inline TOML value (for ``-c key=value``)."""
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{k} = {_toml_inline(v)}" for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_inline(v) for v in value) + "]"
+    return json.dumps(value)  # a JSON string is a valid TOML basic string
+
+
 def make_adapter() -> Adapter:
+    apps = os.environ.get("SAPPER_CODEX_APPS") or "on"
+    if apps not in ("on", "off"):
+        raise ValueError(f"SAPPER_CODEX_APPS must be on or off, not {apps!r}")
     return CodexAdapter(cyber_access_program=os.environ.get("SAPPER_CODEX_CYBER_ACCESS_PROGRAM") or None,
-                        sandboxed=True, service_tier=os.environ.get("SAPPER_CODEX_SERVICE_TIER") or None)
+                        sandboxed=True, service_tier=os.environ.get("SAPPER_CODEX_SERVICE_TIER") or None,
+                        subagents=os.environ.get(SUBAGENTS_ENV) == "on", apps=apps == "on")

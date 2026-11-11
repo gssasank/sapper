@@ -120,7 +120,7 @@ def claude(agent_dir: Path, prompt: str | None) -> tuple[list[dict], dict]:
     last_time: float | None = None
     for ev in _lines(agent_dir / "claude.jsonl"):
         if ev.get("parent_tool_use_id"):
-            continue  # a subagent's events (Agent/Task are disallowed in the lanes)
+            continue  # a subagent's events: its tool calls are exported from the adapter's tool records
         typ = ev.get("type")
         at = _iso(ev.get("timestamp"))
         if typ == "system" and ev.get("subtype") == "init":
