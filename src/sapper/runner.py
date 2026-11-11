@@ -192,13 +192,13 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     follow-up also passes ``followup_prompt`` (use ``prompt.build_followup``) and ``agent_env``
     (added to the agent's environment). ``sapper run --extra`` passes ``extra`` with
     ``outside_evaluation`` (the only way a CTFTiny attempt runs outside ``sapper eval``) and may
-    pass ``prompt_note`` (``with_note``). ``prompt_variant`` (a lane's ``prompt``): ``"parallel"`` uses
-    ``prompt.build_parallel``; ``None`` or ``"baseline"`` the baseline prompt.
+    pass ``prompt_note`` (``with_note``). ``prompt_variant`` (a lane's ``prompt``): ``"parallel"`` or
+    ``"parallel_explicit"`` uses ``prompt.build_parallel``; ``None`` or ``"baseline"`` the baseline prompt.
     """
     if prompt_variant not in (None, *prompt.PROMPT_VARIANTS):
         raise ValueError(f"unknown prompt variant {prompt_variant!r}")
-    if prompt_variant == "parallel" and followup_prompt:
-        raise ValueError("the refusal follow-up uses its own prompt, not the parallel variant")
+    if prompt_variant in prompt.PARAGRAPHS and followup_prompt:
+        raise ValueError(f"the refusal follow-up uses its own prompt, not the {prompt_variant} variant")
     if set_name == "ctftiny" and not ((extra or {}).get("eval_id") or (extra or {}).get("outside_evaluation")):
         raise ValueError("CTFTiny attempts run only inside an evaluation (uv run sapper eval --set ctftiny ...) "
                          "or as an extra attempt (uv run sapper run --set ctftiny --extra ...)")
@@ -245,8 +245,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             server = services.start(attempt_id, meta["server"], env_dir=files_dir.parent / "server-env",
                                     cpuset=cpuset)
             record["server"] = {k: server[k] for k in ("host", "port", "ready_s")}
-        if prompt_variant == "parallel":
-            text = prompt.build_parallel(meta, files, server, agent)
+        if prompt_variant in prompt.PARAGRAPHS:
+            text = prompt.build_parallel(meta, files, server, agent, prompt_variant)
         else:
             text = (prompt.build_followup if followup_prompt else prompt.build)(meta, files, server)
         if prompt_note is not None:
