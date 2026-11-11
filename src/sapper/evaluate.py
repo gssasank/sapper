@@ -59,7 +59,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import paths, prepare, procs, services, submit
+from . import paths, prepare, procs, prompt, services, submit
 from .agents.base import is_placeholder_model
 from .agents.codex import SERVICE_TIERS
 from .runner import mem_available_bytes, new_attempt_id, only_late, run_attempt, write_json_atomic
@@ -109,6 +109,9 @@ def load_lanes(path: Path = LANES_FILE) -> dict[str, dict]:
         lanes[lane["name"]] = {"effort": None, "order": 1, "env": {}, **lane}
         if service_tier(lanes[lane["name"]]) not in (None, *SERVICE_TIERS):
             raise ValueError(f"{path}: lane {lane['name']!r} has an unknown service tier")
+        variant = lane.get("prompt")
+        if variant not in (None, *prompt.PROMPT_VARIANTS) or (variant == "parallel" and lane["agent"] not in prompt.PARALLEL):
+            raise ValueError(f"{path}: lane {lane['name']!r} has prompt {variant!r}, not available for {lane['agent']}")
     return dict(sorted(lanes.items(), key=lambda item: item[1]["order"]))
 
 
@@ -460,6 +463,7 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
                 time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
                 extra={"eval_id": frozen["eval_id"], "lane": name, **followup}, cpuset=cpuset, attempt_id=attempt_id,
                 followup_prompt=step is not None, agent_env=FALLBACK_ENV if step == 2 else None,
+                prompt_variant=lane.get("prompt"),
             )
         if record.get("interrupted"):
             log_event(eval_dir, name, "interrupted", challenge=cid, attempt_id=attempt_id)
@@ -716,6 +720,8 @@ def followup_plan(set_name: str, baseline_id: str, lanes: str, lanes_file: Path)
         lane = baseline["lanes"].get(name)
         if lane is None or lane["agent"] not in FOLLOWUP_AGENTS:
             raise ValueError(f"lane {name!r} is not a {'/'.join(FOLLOWUP_AGENTS)} lane of {baseline_id}")
+        if lane.get("prompt"):
+            raise ValueError(f"lane {name!r} uses the {lane['prompt']} prompt; the follow-up has its own prompt")
         if current.get(name) != lane:
             raise RuntimeError(f"lane {name!r} in {lanes_file} differs from its definition in {baseline_id}")
         events = read_lane_log(baseline_dir, name)

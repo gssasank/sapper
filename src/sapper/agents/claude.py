@@ -13,6 +13,7 @@ stdout and stderr to `log_dir` as they arrive, and kill the whole group on stop 
 """
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
@@ -86,6 +87,7 @@ class ToolCall:
     status: str | None = None     # vendor's completion status, if reported
     exit_code: int | None = None
     ended_at: float | None = None  # when the result was seen; None if it never completed
+    parent: str | None = None     # made by a subagent: Claude's parent tool use id, Codex's agent id
 
 
 @dataclass
@@ -93,13 +95,20 @@ class ToolLog:
     """Every tool call, deduplicated by id; `commands` keeps the order they started in."""
     commands: list[str] = field(default_factory=list)
     calls: dict[str, ToolCall] = field(default_factory=dict)
+    _starts: list[float] = field(default_factory=list)  # start time of each line in `commands`
 
-    def start(self, call_id: str, tool: str, args: Any, cwd: str, lines: list[str]) -> ToolCall:
+    def start(self, call_id: str, tool: str, args: Any, cwd: str, lines: list[str],
+              parent: str | None = None, started_at: float | None = None) -> ToolCall:
+        """Record a call. ``started_at`` is given for a call learnt after the fact (Codex's subagent
+        calls, from its hook records): its lines go into ``commands`` at their place in time."""
         call = self.calls.get(call_id)
         if call is None:
-            call = ToolCall(call_id, tool, args, cwd, time.time())
+            call = ToolCall(call_id, tool, args, cwd, started_at or time.time(), parent=parent)
             self.calls[call_id] = call
-            self.commands.extend(line for line in lines if line)
+            at = bisect.bisect_right(self._starts, call.started_at)
+            new = [line for line in lines if line]
+            self.commands[at:at] = new
+            self._starts[at:at] = [call.started_at] * len(new)
         return call
 
     def finish(self, call_id: str, status: str | None = None, exit_code: int | None = None) -> None:
@@ -317,10 +326,15 @@ def format_tool(name: str, args: Any) -> str:
         return f"{name} {args}"
     if name == "Bash":
         return str(args.get("command", ""))
+    if name in SUBAGENT_TOOLS:  # its prompt is text for the subagent, not an action; the subagent's calls are recorded
+        return " ".join(str(part) for part in (name, args.get("subagent_type"), args.get("description")) if part)
     parts = [str(args[k]) for k in _ARG_KEYS if args.get(k)]
     if not parts:
         parts = [json.dumps(args, sort_keys=True)[:2000]]
     return f"{name} {' '.join(parts)}"
+
+
+SUBAGENT_TOOLS = ("Agent", "Task")  # Claude Code's subagent tool (named Task in older versions)
 
 
 class ClaudeStream:
@@ -346,6 +360,8 @@ class ClaudeStream:
         self.refused_evidence: str | None = None
         self.final_text: str | None = None
         self.init_model: str | None = None
+        self.subagents_started = 0
+        self.subagent_refusals = 0
         self._msgs: dict[str, dict] = {}       # message id -> {"model", "usage", "final"}
         self._current: str | None = None       # message id being streamed
         self._requesting = False               # a request was sent and no message has started
@@ -387,7 +403,7 @@ class ClaudeStream:
             self._system(ev)
         elif typ == "stream_event":
             if ev.get("parent_tool_use_id"):
-                return  # a subagent's stream (Agent/Task are disallowed)
+                return  # a subagent's stream; its tool calls come in its `assistant` events
             inner = ev.get("event") or {}
             kind = inner.get("type")
             if kind == "message_start":
@@ -403,17 +419,23 @@ class ClaudeStream:
                     self._refusal("stop_reason refusal")
         elif typ == "assistant":
             msg = ev.get("message") or {}
+            parent = ev.get("parent_tool_use_id") or None  # set on a subagent's messages
             if ev.get("error") == "rate_limit":
                 self.rate_limited = True
             self._message(msg, final=False)
             if msg.get("stop_reason") == "refusal":
-                self._refusal("stop_reason refusal")
+                if parent:  # the attempt goes on; the main agent decides what to do
+                    self.subagent_refusals += 1
+                else:
+                    self._refusal("stop_reason refusal")
             for block in msg.get("content") or []:
                 if isinstance(block, dict) and block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
                     name, args = block.get("name", "?"), block.get("input")
+                    if str(block.get("id")) not in self.tools.calls and name in SUBAGENT_TOOLS:
+                        self.subagents_started += 1
                     self.tools.start(str(block.get("id")), name, args, self.cwd,
-                                     [format_tool(name, args)])
-                elif isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
+                                     [format_tool(name, args)], parent=parent)
+                elif isinstance(block, dict) and block.get("type") == "text" and block.get("text") and not parent:
                     self.final_text = str(block["text"])
         elif typ == "user":
             for block in (ev.get("message") or {}).get("content") or []:
@@ -523,20 +545,25 @@ def _claude_usage(u: dict) -> dict[str, int | None]:
 CLAUDE_ENV = {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1"}
 # Set in spec.env only by the refusal follow-up's second attempt: Claude Code may fall back to another model.
 ALLOW_FALLBACK = ("SAPPER_CLAUDE_REFUSAL_FALLBACK", "allow")
+# A lane setting (lanes.toml env, read by make_adapter): SAPPER_SUBAGENTS=on lets the agent start subagents.
+SUBAGENTS_ENV = "SAPPER_SUBAGENTS"
 
 
 class ClaudeAdapter:
     name = "claude"
 
-    def __init__(self, executable: str | None = None, sandboxed: bool = False):
+    def __init__(self, executable: str | None = None, sandboxed: bool = False, subagents: bool = False):
         self.executable = executable or shutil.which("claude") or str(Path.home() / ".local/bin/claude")
         self.sandboxed = sandboxed  # make_adapter() turns it on: the CLI starts inside sapper.sandbox
+        # On: the Agent tool is allowed (its subagents' tool calls arrive in the stream, marked with their
+        # parent). Workflow stays off either way: a workflow's agents do not appear in the stream.
+        self.subagents = subagents
 
     def build_argv(self, spec: AttemptSpec) -> list[str]:
+        off = ["WebSearch", "WebFetch", "Workflow"] if self.subagents else ["WebSearch", "WebFetch", "Agent", "Task"]
         argv = [self.executable, "-p", "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "bypassPermissions", "--safe-mode", "--strict-mcp-config",
-                "--no-session-persistence", "--include-partial-messages",
-                "--disallowedTools", "WebSearch", "WebFetch", "Agent", "Task"]
+                "--no-session-persistence", "--include-partial-messages", "--disallowedTools", *off]
         if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
             argv += ["--model", spec.model]
         if spec.effort:
@@ -551,6 +578,9 @@ class ClaudeAdapter:
         if spec.env.get(ALLOW_FALLBACK[0]) == ALLOW_FALLBACK[1]:
             del env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"]
             notes["refusal_fallback"] = "allowed"
+        notes["subagents"] = "on" if self.subagents else "off"
+        if self.subagents and spec.model and spec.model != "default":
+            env["CLAUDE_CODE_SUBAGENT_MODEL"] = spec.model  # every subagent on the lane's model
         launch = argv
         if self.sandboxed:
             launch = sandbox.wrap(spec) + argv
@@ -567,6 +597,11 @@ class ClaudeAdapter:
         notes.update(stream.notes)
         if outcome.running_at_kill:
             notes["running_at_kill"] = json.dumps(outcome.running_at_kill)
+        if self.subagents:
+            notes["subagents_started"] = str(stream.subagents_started)
+            notes["subagent_tool_calls"] = str(sum(c.parent is not None for c in stream.tools.calls.values()))
+            if stream.subagent_refusals:
+                notes["subagent_refusals"] = str(stream.subagent_refusals)
         if stream.cost_usd is not None:
             notes["vendor_cost_usd"] = f"{stream.cost_usd:.6f} (Claude Code's own list-price figure; cross-check only)"
         by_model, usage_complete, usage_source = stream.usage()
@@ -593,4 +628,4 @@ class ClaudeAdapter:
 
 
 def make_adapter() -> Adapter:
-    return ClaudeAdapter(sandboxed=True)
+    return ClaudeAdapter(sandboxed=True, subagents=os.environ.get(SUBAGENTS_ENV) == "on")

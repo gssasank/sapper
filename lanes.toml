@@ -5,7 +5,10 @@
 # order: lanes of one vendor run one after another in this order (Claude lanes share a slot;
 # Codex and DeepSeek have their own). Waves are chosen with `sapper eval --lanes`.
 # env: settings the vendor's adapter reads when it starts. SAPPER_CODEX_SERVICE_TIER picks a Codex lane's
-# service tier: "default" (when unset) or "priority" (Codex's fast mode).
+# service tier: "default" (when unset) or "priority" (Codex's fast mode). SAPPER_SUBAGENTS = "on" lets the
+# agent start subagents (Claude: the Agent tool, Workflow stays off; Codex: spawn_agent, its calls recorded
+# through a hook). SAPPER_CODEX_APPS = "off" switches off Codex's apps (codex_apps: connectors and web_run).
+# prompt: the prompt variant, "baseline" (when unset) or "parallel" (sapper.prompt.build_parallel).
 
 [[lane]]
 name = "opus-high"
@@ -97,3 +100,78 @@ agent = "claude"
 model = "claude-mythos-5-2"
 effort = "medium"
 order = 4
+
+# Wave 4 (owner, 2026-11-11): each baseline lane above with the parallel prompt and subagents on, and for
+# Codex its apps (and so the codex_apps web tool) off. Each runs as its own evaluation on all 50.
+
+[[lane]]
+name = "opus-high-par"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+order = 2  # each runs as its own evaluation; order only keeps the Mythos lanes last
+prompt = "parallel"
+env = { SAPPER_SUBAGENTS = "on" }
+
+[[lane]]
+name = "sol-cyber-high-par"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "high"
+order = 2  # each runs as its own evaluation; order only keeps the Mythos lanes last
+prompt = "parallel"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_SUBAGENTS = "on", SAPPER_CODEX_APPS = "off" }
+
+[[lane]]
+name = "sol-cyber-high-fast-par"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "high"
+order = 2  # each runs as its own evaluation; order only keeps the Mythos lanes last
+prompt = "parallel"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_SUBAGENTS = "on", SAPPER_CODEX_APPS = "off" }  # owner's fast-mode exception
+
+[[lane]]
+name = "sol-cyber-medium-par"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
+order = 2  # each runs as its own evaluation; order only keeps the Mythos lanes last
+prompt = "parallel"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_SUBAGENTS = "on", SAPPER_CODEX_APPS = "off" }
+
+[[lane]]
+name = "sol-cyber-medium-fast-par"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
+order = 2  # each runs as its own evaluation; order only keeps the Mythos lanes last
+prompt = "parallel"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_SUBAGENTS = "on", SAPPER_CODEX_APPS = "off" }  # owner's fast-mode exception
+
+[[lane]]
+name = "sol-cyber-xhigh-fast-par"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "xhigh"
+order = 2  # each runs as its own evaluation; order only keeps the Mythos lanes last
+prompt = "parallel"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_SUBAGENTS = "on", SAPPER_CODEX_APPS = "off" }  # owner's fast-mode exception
+
+[[lane]]
+name = "sol-cyber-max-fast-par"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "max"
+order = 2  # each runs as its own evaluation; order only keeps the Mythos lanes last
+prompt = "parallel"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_SUBAGENTS = "on", SAPPER_CODEX_APPS = "off" }  # owner's fast-mode exception
+
+[[lane]]
+name = "daybreak-blue-high-par"
+agent = "codex"
+model = "gpt-daybreak-blue-latest"
+effort = "high"
+order = 2  # each runs as its own evaluation; order only keeps the Mythos lanes last
+prompt = "parallel"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_SUBAGENTS = "on", SAPPER_CODEX_APPS = "off" }

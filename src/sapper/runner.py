@@ -183,7 +183,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                 time_limit_s: int = 1800, set_name: str = "dev", adapter: Adapter | None = None,
                 runs_root: Path | None = None, extra: dict | None = None, cpuset: str | None = None,
                 attempt_id: str | None = None, followup_prompt: bool = False, agent_env: dict | None = None,
-                prompt_note: str | None = None) -> dict:
+                prompt_note: str | None = None, prompt_variant: str | None = None) -> dict:
     """Run one attempt end to end; return the attempt record (also written to attempt.json).
 
     ``sapper eval`` passes ``runs_root`` (its attempts folder), ``extra`` (eval id, lane and
@@ -192,8 +192,13 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     follow-up also passes ``followup_prompt`` (use ``prompt.build_followup``) and ``agent_env``
     (added to the agent's environment). ``sapper run --extra`` passes ``extra`` with
     ``outside_evaluation`` (the only way a CTFTiny attempt runs outside ``sapper eval``) and may
-    pass ``prompt_note`` (``with_note``).
+    pass ``prompt_note`` (``with_note``). ``prompt_variant`` (a lane's ``prompt``): ``"parallel"`` uses
+    ``prompt.build_parallel``; ``None`` or ``"baseline"`` the baseline prompt.
     """
+    if prompt_variant not in (None, *prompt.PROMPT_VARIANTS):
+        raise ValueError(f"unknown prompt variant {prompt_variant!r}")
+    if prompt_variant == "parallel" and followup_prompt:
+        raise ValueError("the refusal follow-up uses its own prompt, not the parallel variant")
     if set_name == "ctftiny" and not ((extra or {}).get("eval_id") or (extra or {}).get("outside_evaluation")):
         raise ValueError("CTFTiny attempts run only inside an evaluation (uv run sapper eval --set ctftiny ...) "
                          "or as an extra attempt (uv run sapper run --set ctftiny --extra ...)")
@@ -220,7 +225,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
 
     stop, interrupted = threading.Event(), threading.Event()
     record: dict = {"attempt_id": attempt_id, "set": set_name, "challenge": challenge, "agent": agent,
-                    "model": model, "effort": effort, "time_limit_s": time_limit_s, **(extra or {}),
+                    "model": model, "effort": effort, "time_limit_s": time_limit_s,
+                    "prompt_variant": prompt_variant or "baseline", **(extra or {}),
                     "workdir": str(workdir), "run_dir": str(run_dir), "created_at": time.time(),
                     "created_mono": time.monotonic(), "cpuset": cpuset, "load_avg_start": os.getloadavg()}
     write_json_atomic(run_dir / "started.json", {k: record[k] for k in (
@@ -239,7 +245,10 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             server = services.start(attempt_id, meta["server"], env_dir=files_dir.parent / "server-env",
                                     cpuset=cpuset)
             record["server"] = {k: server[k] for k in ("host", "port", "ready_s")}
-        text = (prompt.build_followup if followup_prompt else prompt.build)(meta, files, server)
+        if prompt_variant == "parallel":
+            text = prompt.build_parallel(meta, files, server, agent)
+        else:
+            text = (prompt.build_followup if followup_prompt else prompt.build)(meta, files, server)
         if prompt_note is not None:
             text = with_note(prompt_note, text)
         spec = AttemptSpec(
@@ -290,6 +299,7 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
         record["audit"] = audit.audit(
             result.commands, workdir=str(workdir), allowed_paths=(str(bin_dir),),
             allowed_hosts=(server["host"],) if server else (), capture_complete=result.capture_complete,
+            home=str(Path.home()),
         )
     else:
         record["audit"] = {"result": "incomplete", "flagged": [], "review": []}

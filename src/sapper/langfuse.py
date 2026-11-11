@@ -364,7 +364,8 @@ def _tool_step(attempt_id: str, n: int | None, call_id: str, call: dict, name: s
         is_error = call["is_error"]
     meta = {"status": _word(call.get("status")), "exit_code": _num(call.get("exit_code") if exit_code is None else exit_code),
             "is_error": is_error if isinstance(is_error, bool) else None, "end_known": ended is not None,
-            "output_logged": output is not None}
+            "output_logged": output is not None,
+            "subagent": _word(call.get("parent"))}  # made by a subagent (its parent tool use or agent id)
     return {"type": "tool", "id": _id(f"{attempt_id}/tool/{n if n is not None else 'id-' + call_id}", 16),
             "name": _word(name) or "tool", "input": tool_input, "output": output,
             "start": began, "end": ended if ended is not None and began is not None and ended >= began else began,

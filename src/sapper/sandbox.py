@@ -37,11 +37,13 @@ def tmp_dir(spec: AttemptSpec) -> Path:
     return spec.workdir.with_name(spec.workdir.name + ".tmp")
 
 
-def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = ()) -> list[str]:
+def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Path, ...] = ()) -> list[str]:
     """The ``bwrap`` argv to put in front of a vendor CLI's argv.
 
     ``read_only``: extra paths the CLI needs from inside the data folder (DeepSeek's
     runtime, which lives in the frozen code's environment), shown read-only.
+    ``private``: folders shown empty and writable, discarded afterwards (Codex's sessions
+    folder when its subagents are on: this attempt's session, and no earlier one).
     """
     bwrap = bwrap_path()
     if bwrap is None:
@@ -56,6 +58,8 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = ()) -> list[str]:
             "--bind", str(workdir), str(workdir), "--bind", str(run_dir), str(run_dir)]
     for path in read_only:
         argv += ["--ro-bind", str(path), str(path)]
+    for path in private:
+        argv += ["--tmpfs", str(path)]
     for socket in sorted({str(Path(s).resolve()) for s in DOCKER_SOCKETS if Path(s).exists()}):
         argv += ["--ro-bind", "/dev/null", socket]
     return argv + ["--chdir", str(workdir), "--"]
