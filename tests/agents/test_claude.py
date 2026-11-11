@@ -334,3 +334,15 @@ def test_time_limit(tmp_path):
     r = ClaudeAdapter(make_fake(tmp_path)).run(spec, threading.Event())
     assert r.end_reason == "timeout"
     assert r.ended_at - r.started_at <= 1 + 10
+
+
+def test_refusal_fallback_is_allowed_only_when_the_spec_asks(tmp_path, monkeypatch):
+    monkeypatch.setenv("SAPPER_CLAUDE_REFUSAL_FALLBACK", "allow")  # inherited: ignored, only spec.env counts
+    r = ClaudeAdapter(make_fake(tmp_path)).run(make_spec(tmp_path, RECORDED), threading.Event())
+    assert json.loads((tmp_path / "env.json").read_text())["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] == "1"
+    assert "refusal_fallback" not in r.notes
+    spec = make_spec(tmp_path, RECORDED)
+    spec.env["SAPPER_CLAUDE_REFUSAL_FALLBACK"] = "allow"
+    r = ClaudeAdapter(make_fake(tmp_path)).run(spec, threading.Event())
+    assert "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK" not in json.loads((tmp_path / "env.json").read_text())
+    assert r.notes["refusal_fallback"] == "allowed" and r.end_reason == "finished"

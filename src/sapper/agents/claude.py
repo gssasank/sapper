@@ -521,6 +521,8 @@ def _claude_usage(u: dict) -> dict[str, int | None]:
 # no self-update during an evaluation (the freeze), and no silent switch to another model when
 # the model refuses (the lane must stay on one model; the refusal is recorded instead).
 CLAUDE_ENV = {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1"}
+# Set in spec.env only by the refusal follow-up's second attempt: Claude Code may fall back to another model.
+ALLOW_FALLBACK = ("SAPPER_CLAUDE_REFUSAL_FALLBACK", "allow")
 
 
 class ClaudeAdapter:
@@ -546,6 +548,9 @@ class ClaudeAdapter:
         env = {**agent_env(spec), **CLAUDE_ENV}
         notes = {"cli": "claude", "cli_version": cli_version(self.executable, env),
                  "argv": json.dumps(argv[1:])}
+        if spec.env.get(ALLOW_FALLBACK[0]) == ALLOW_FALLBACK[1]:
+            del env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"]
+            notes["refusal_fallback"] = "allowed"
         launch = argv
         if self.sandboxed:
             launch = sandbox.wrap(spec) + argv

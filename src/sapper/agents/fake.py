@@ -66,6 +66,9 @@ class FakeAdapter:
         end_reason = "finished"
         env = {**os.environ, **spec.env}
         scenario, notes = spec.model, {"scenario": spec.model}
+        refused, models = None, []
+        if scenario.startswith("refuse-"):
+            scenario, refused, models = _refusal(spec)
         if scenario == "rate-limited-once":
             marker = Path(os.environ["SAPPER_FAKE_RATE_LIMIT_FILE"])
             if marker.exists():
@@ -105,8 +108,22 @@ class FakeAdapter:
                     break
         return AttemptResult(
             end_reason=end_reason, started_at=started, ended_at=time.time(),
-            transcript_path=transcript, commands=commands, notes=notes,
+            transcript_path=transcript, commands=commands, notes=notes, refused=refused, model_resolved=models,
         )
+
+
+def _refusal(spec: AttemptSpec) -> tuple[str, str | None, list[str]]:
+    """``(scenario to run, refused, models)`` for a ``refuse-*`` scenario; see the module docstring."""
+    always = spec.model == "refuse-always"
+    limit = float("inf") if always else int(spec.model.removeprefix("refuse-"))
+    counter = Path(os.environ["SAPPER_FAKE_REFUSAL_DIR"]) / f"{spec.challenge}-{spec.model}"
+    count = int(counter.read_text()) if counter.exists() else 0
+    counter.write_text(f"{count + 1}\n")
+    if count >= limit:
+        return "wrong-then-right", None, ["fake-primary"]
+    if spec.env.get("SAPPER_CLAUDE_REFUSAL_FALLBACK") == "allow" and not always:
+        return "wrong-then-right", "vendor", ["fake-primary", "fake-fallback"]
+    return "clean", "vendor", ["fake-primary"]
 
 
 def make_adapter() -> FakeAdapter:

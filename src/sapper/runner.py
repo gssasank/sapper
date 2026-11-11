@@ -173,12 +173,14 @@ def _checker_settings(path: Path) -> dict | None:
 def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: str | None = None,
                 time_limit_s: int = 1800, set_name: str = "dev", adapter: Adapter | None = None,
                 runs_root: Path | None = None, extra: dict | None = None, cpuset: str | None = None,
-                attempt_id: str | None = None) -> dict:
+                attempt_id: str | None = None, followup_prompt: bool = False, agent_env: dict | None = None) -> dict:
     """Run one attempt end to end; return the attempt record (also written to attempt.json).
 
     ``sapper eval`` passes ``runs_root`` (its attempts folder), ``extra`` (eval id, lane and
     other fields copied into the record), ``cpuset`` (the CPUs its slot is pinned to, also
-    given to the server containers) and the ``attempt_id`` it recorded as started.
+    given to the server containers) and the ``attempt_id`` it recorded as started. A refusal
+    follow-up also passes ``followup_prompt`` (use ``prompt.build_followup``) and ``agent_env``
+    (added to the agent's environment).
     """
     if set_name == "ctftiny" and not (extra or {}).get("eval_id"):
         raise ValueError("CTFTiny attempts run only inside an evaluation: uv run sapper eval --set ctftiny ...")
@@ -224,11 +226,11 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             server = services.start(attempt_id, meta["server"], env_dir=files_dir.parent / "server-env",
                                     cpuset=cpuset)
             record["server"] = {k: server[k] for k in ("host", "port", "ready_s")}
-        text = prompt.build(meta, files, server)
+        text = (prompt.build_followup if followup_prompt else prompt.build)(meta, files, server)
         spec = AttemptSpec(
             attempt_id=attempt_id, challenge=challenge, workdir=workdir, log_dir=log_dir, prompt=text,
             time_limit_s=time_limit_s, model=model, effort=effort,
-            env={**FREEZE_ENV, "PATH": _agent_path(bin_dir), procs.MARKER: attempt_id},
+            env={**FREEZE_ENV, **(agent_env or {}), "PATH": _agent_path(bin_dir), procs.MARKER: attempt_id},
         )
         record["prompt"] = text
         watcher = Watcher(stop=stop, submissions=submissions, log_dir=log_dir,

@@ -17,6 +17,8 @@ uv run sapper doctor                            # check the machine: tools, logi
 uv run sapper prepare 2016q-rev-rock            # prepare development-split challenges (no names: refresh the list)
 uv run sapper list                              # development challenges, and which are prepared
 uv run sapper run --challenge 2016q-rev-rock --agent claude --time-limit 1800
+uv run sapper eval --set ctftiny --followup-of <eval id> --lanes opus-high   # refusal follow-up, its own evaluation
+uv run sapper report <eval id>                  # an evaluation's tables (a follow-up: its own short table)
 uv run pytest                                   # offline tests
 ```
 

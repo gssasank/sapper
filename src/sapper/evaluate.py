@@ -29,6 +29,16 @@ How it runs:
 - Resuming the same eval id skips done attempts. An attempt that was started but never
   completed (a crash) is reconciled first: leftover processes and containers are removed
   and its checker log is recorded.
+
+A refusal follow-up is its own evaluation, labelled as one and kept apart from the baseline:
+
+    uv run sapper eval --set ctftiny --followup-of <eval id> --lanes opus-high
+
+For each named Claude lane, after it finished in the baseline, it runs only the challenges
+that lane refused there (a vendor refusal, not solved). Attempt 1: a new session with the
+follow-up prompt (``prompt.build_followup``). Only if attempt 1 is refused too, attempt 2: a
+new session, same prompt, with Claude Code's model fallback allowed. Same lane definitions,
+time limit and private view as the baseline; the baseline's folder is only read.
 """
 
 from __future__ import annotations
@@ -75,6 +85,8 @@ BOOKKEEPING_FILES = ("README.md", "src/sapper/evaluate.py", "src/sapper/report.p
                      "src/sapper/langfuse.py", "src/sapper/audit.py", "src/sapper/cli.py", "src/sapper/doctor.py")
 PARSER_CLASSES = ("ClaudeStream", "CodexStream", "_Recorder", "ToolLog", "ToolCall")
 STOPPED_EVENTS = ("freeze_mismatch", "lane_finished", "interrupted", "cleanup_failed")  # a lane log ending so: no slot runs it
+FOLLOWUP_AGENTS = ("claude", "fake")  # agents whose lanes a refusal follow-up may run (fake: for tests and proofs)
+FALLBACK_ENV = {"SAPPER_CLAUDE_REFUSAL_FALLBACK": "allow"}  # attempt 2 of a follow-up (agents/claude.py reads it)
 
 
 class FreezeMismatch(Exception):
@@ -238,15 +250,16 @@ def is_done(record: dict, solved: bool | None) -> bool:
             and (rfield(record, "infra_retry_s") or 0) < INFRA_RETRY_LIMIT_S)
 
 
-def attempts_of(eval_dir: Path, lane: str, cid: str) -> list[tuple[Path, dict, dict | None]]:
-    """``(run dir, started record, attempt record or None)`` for one lane and challenge, oldest first."""
+def attempts_of(eval_dir: Path, lane: str, cid: str, step: int | None = None) -> list[tuple[Path, dict, dict | None]]:
+    """``(run dir, started record, attempt record or None)`` for one lane and challenge, oldest first
+    (in a refusal follow-up: of one attempt step, 1 or 2)."""
     found = []
     root = eval_dir / "attempts"
     if not root.is_dir():
         return found
     for started_path in root.glob("*/started.json"):
         started = json.loads(started_path.read_text())
-        if started.get("lane") == lane and started.get("challenge") == cid:
+        if started.get("lane") == lane and started.get("challenge") == cid and started.get("followup_step") == step:
             record_path = started_path.parent / "attempt.json"
             record = json.loads(record_path.read_text()) if record_path.is_file() else None
             found.append((started_path.parent, started, record))
@@ -358,9 +371,13 @@ def run_lane(eval_dir: Path, frozen: dict, lane: dict, offset: int, cpuset: str 
         env["SAPPER_CODEX_SERVICE_TIER"] = service_tier(lane)
     saved_env = {key: os.environ.get(key) for key in env}
     os.environ.update({key: str(value) for key, value in env.items()})
+    followup = frozen.get("followup")
     try:
-        for cid in challenge_order(frozen["challenges"], offset):
-            outcome = run_challenge(eval_dir, frozen, lane, cid, cpuset)
+        for cid in challenge_order(followup["lanes"][name] if followup else frozen["challenges"], offset):
+            if followup:
+                outcome = run_followup(eval_dir, frozen, lane, cid, cpuset)
+            else:
+                outcome = run_challenge(eval_dir, frozen, lane, cid, cpuset)
             if outcome != "done":
                 return outcome
         log_event(eval_dir, name, "lane_finished")
@@ -388,11 +405,38 @@ def containers_removed(eval_dir: Path, name: str, cid: str, record: dict) -> boo
         return False
 
 
-def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: str | None) -> str:
+def run_followup(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: str | None) -> str:
+    """A challenge the lane refused in the baseline: attempt 1, then attempt 2 only if attempt 1 was refused too."""
+    outcome = run_challenge(eval_dir, frozen, lane, cid, cpuset, step=1)
+    first = done_record(eval_dir, lane["name"], cid, 1)
+    if outcome != "done" or first is None or not refused_unsolved(*first):
+        return outcome
+    return run_challenge(eval_dir, frozen, lane, cid, cpuset, step=2)
+
+
+def done_record(eval_dir: Path, name: str, cid: str, step: int | None) -> tuple[dict, bool | None] | None:
+    """``(record, verdict)`` of the attempt that counts for this lane, challenge and step, if any."""
+    for run_dir, _, record in attempts_of(eval_dir, name, cid, step):
+        if record is not None:
+            solved = verdict(record, run_dir)
+            if is_done(record, solved):
+                return record, solved
+    return None
+
+
+def refused_unsolved(record: dict, solved: bool | None) -> bool:
+    return rfield(record, "refused") == "vendor" and not solved
+
+
+def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: str | None,
+                  step: int | None = None) -> str:
+    """Run the lane on one challenge until an attempt is done. ``step``: the attempt step of a refusal follow-up."""
     name = lane["name"]
     infra_retries = 0
+    followup = {} if step is None else {"followup_of": frozen["followup"]["of"], "followup_step": step,
+                                        "refusal_fallback": "allowed" if step == 2 else "off"}
     while True:
-        history = attempts_of(eval_dir, name, cid)
+        history = attempts_of(eval_dir, name, cid, step)
         for run_dir, started, record in history:
             if record is None and not (run_dir / "reconciled.json").is_file():
                 note = reconcile(run_dir, started)
@@ -409,12 +453,13 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             return f"freeze mismatch: {error}"
         wait_for_memory(eval_dir, name)
         attempt_id = new_attempt_id(cid, name)
-        log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id)
+        log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id, **followup)
         with Progress(name, cid):
             record = run_attempt(
                 challenge=cid, agent=lane["agent"], model=lane["model"], effort=lane["effort"],
                 time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
-                extra={"eval_id": frozen["eval_id"], "lane": name}, cpuset=cpuset, attempt_id=attempt_id,
+                extra={"eval_id": frozen["eval_id"], "lane": name, **followup}, cpuset=cpuset, attempt_id=attempt_id,
+                followup_prompt=step is not None, agent_env=FALLBACK_ENV if step == 2 else None,
             )
         if record.get("interrupted"):
             log_event(eval_dir, name, "interrupted", challenge=cid, attempt_id=attempt_id)
@@ -422,8 +467,10 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
         solved = verdict(record, Path(record["run_dir"]))
         end = (record.get("result") or {}).get("end_reason")
         late = ", confirmed after the time limit (not counted)" if record.get("late_solve") else ""
-        say(name, f"{cid}: {end}, solved {solved}, {record.get('solve_time_s')} s{late}, audit {record['audit']['result']}")
-        drift = lane_drift(eval_dir, frozen, lane, record)
+        label = f" (follow-up attempt {step}, refused {rfield(record, 'refused')})" if step else ""
+        say(name, f"{cid}{label}: {end}, solved {solved}, {record.get('solve_time_s')} s{late}, "
+                  f"audit {record['audit']['result']}")
+        drift = lane_drift(eval_dir, frozen, lane, record, fallback_allowed=step == 2)
         if drift:
             log_event(eval_dir, name, "freeze_mismatch", challenge=cid, attempt_id=attempt_id, reason=drift)
             say(name, f"STOPPED: {drift}")
@@ -450,15 +497,16 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             return "done"
 
 
-def lane_drift(eval_dir: Path, frozen: dict, lane: dict, record: dict) -> str | None:
-    """A CLI version or model that differs from the freeze or from earlier attempts in the lane."""
+def lane_drift(eval_dir: Path, frozen: dict, lane: dict, record: dict, fallback_allowed: bool = False) -> str | None:
+    """A CLI version or model that differs from the freeze or from earlier attempts in the lane.
+    With the refusal fallback allowed, another model is expected: only the CLI version is checked."""
     notes = (record.get("result") or {}).get("notes") or {}
     expected = frozen["freeze"]["cli_versions"].get(lane["agent"])
     version = notes.get("cli_version")
     if version and expected and version not in expected and expected not in version:
         return f"{lane['agent']} CLI version changed during the attempt"
     models = {m for m in rfield(record, "model_resolved") or [] if not is_placeholder_model(m)}
-    if not models:
+    if not models or fallback_allowed:
         return None
     first = next((e for e in read_lane_log(eval_dir, lane["name"]) if e["event"] == "models"), None)
     if first is None:
@@ -617,8 +665,9 @@ def eval_dir_for(set_name: str, eval_id: str) -> Path:
     return paths.runs_dir(set_name) / eval_id
 
 
-def preflight(set_name: str, challenges: list[str]) -> list[str]:
-    """Reasons not to start a CTFTiny evaluation (empty when it may start)."""
+def preflight(set_name: str, challenges: list[str], followup: bool = False) -> list[str]:
+    """Reasons not to start a CTFTiny evaluation (empty when it may start). Only a refusal
+    follow-up may run fewer than all 50 challenges."""
     problems = []
     if set_name != "ctftiny":
         return problems
@@ -629,16 +678,64 @@ def preflight(set_name: str, challenges: list[str]) -> list[str]:
         problems.append(f"{len(not_ready) or 'all'} CTFTiny challenges are not ready (uv run sapper prepare --set ctftiny --all)")
     if prepare.checker_ids("ctftiny") != index["ids"]:
         problems.append("the checker's CTFTiny ids do not match the prepared ids (checker/upload.py --set ctftiny)")
-    if sorted(challenges) != index["ids"]:
+    if sorted(challenges) != index["ids"] and not (followup and set(challenges) <= set(index["ids"])):
         problems.append("a CTFTiny evaluation runs all 50 challenges")
     if not paths.checker_env("ctftiny").is_file():
         problems.append(f"no CTFTiny check token at {paths.checker_env('ctftiny')}")
     return problems
 
 
+def baseline_refusals(eval_dir: Path, frozen: dict, lane: str) -> list[str]:
+    """The challenges a lane refused in an evaluation: its counted attempt was a vendor refusal and
+    nothing was solved. Reads the records only (never asks the checker or writes there)."""
+    refused = []
+    for cid in frozen["challenges"]:
+        found = [(r, r["solved"] if r.get("solved") is not None else (saved_verdict(d) or {}).get("solved"))
+                 for d, _, r in attempts_of(eval_dir, lane, cid) if r is not None]
+        counted = next(((r, solved) for r, solved in found if is_done(r, solved)), None)
+        if counted and refused_unsolved(*counted) and not any(solved for _, solved in found):
+            refused.append(cid)
+    return refused
+
+
+def followup_plan(set_name: str, baseline_id: str, lanes: str, lanes_file: Path) -> dict:
+    """What a refusal follow-up of ``baseline_id`` runs: per named lane, the challenges it refused there."""
+    from .status import _held
+
+    baseline_dir = eval_dir_for(set_name, baseline_id)
+    if not (baseline_dir / "eval.json").is_file():
+        raise FileNotFoundError(f"no evaluation {baseline_id} in {baseline_dir.parent}")
+    baseline = json.loads((baseline_dir / "eval.json").read_text())
+    if baseline.get("followup"):
+        raise ValueError(f"{baseline_id} is itself a follow-up; follow up the baseline evaluation")
+    names = [n.strip() for n in lanes.split(",") if n.strip()]
+    if not names or "all" in names:
+        raise ValueError("--followup-of needs the lanes named in --lanes")
+    current = load_lanes(lanes_file)
+    for name in names:
+        lane = baseline["lanes"].get(name)
+        if lane is None or lane["agent"] not in FOLLOWUP_AGENTS:
+            raise ValueError(f"lane {name!r} is not a {'/'.join(FOLLOWUP_AGENTS)} lane of {baseline_id}")
+        if current.get(name) != lane:
+            raise RuntimeError(f"lane {name!r} in {lanes_file} differs from its definition in {baseline_id}")
+        events = read_lane_log(baseline_dir, name)
+        if not events or events[-1]["event"] != "lane_finished":
+            raise RuntimeError(f"lane {name} has not finished in {baseline_id}; follow it up once it has")
+    busy = [n for n, lane in baseline["lanes"].items() if lane["agent"] in FOLLOWUP_AGENTS
+            and (baseline_dir / "lanes" / f"{n}.lock").is_file() and _held(baseline_dir / "lanes" / f"{n}.lock")]
+    if busy:
+        raise RuntimeError(f"lanes {busy} of {baseline_id} are running; wait until they finish")
+    plan = {name: baseline_refusals(baseline_dir, baseline, name) for name in names}
+    if not any(plan.values()):
+        raise RuntimeError(f"lanes {names} refused nothing in {baseline_id}: nothing to follow up")
+    return {"of": baseline_id, "baseline_commit": baseline["freeze"]["commit"], "lanes": plan,
+            "time_limit_s": baseline["time_limit_s"]}
+
+
 def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str], time_limit_s: int,
-           lanes_file: Path) -> dict:
-    """Freeze a new evaluation: a clean detached worktree at HEAD, its venv, and the freeze record."""
+           lanes_file: Path, followup: dict | None = None) -> dict:
+    """Freeze a new evaluation: a clean detached worktree at HEAD, its venv, and the freeze record.
+    A refusal follow-up (``followup``, from ``followup_plan``) freezes only its own lanes."""
     if git(REPO, "status", "--porcelain"):
         raise RuntimeError(f"{REPO} has uncommitted changes; an evaluation starts only from a clean checkout")
     commit = git(REPO, "rev-parse", "HEAD")
@@ -649,6 +746,8 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     if lanes_file.is_relative_to(REPO):
         lanes_file = code / lanes_file.relative_to(REPO)  # read from the frozen worktree
     lanes = load_lanes(lanes_file)
+    if followup:
+        lanes = {name: lanes[name] for name in followup["lanes"]}
     agents = sorted({lane["agent"] for lane in lanes.values()})
     freeze = global_freeze(code, set_name)
     freeze["cli_versions"] = {agent: cli_version(agent) for agent in agents}
@@ -659,6 +758,8 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     frozen = {"eval_id": eval_id, "set": set_name, "created_at": time.time(), "time_limit_s": time_limit_s,
               "challenges": challenges, "lanes": lanes, "freeze": freeze,
               "host": {"cpus": os.cpu_count(), "mem_available_mb": (mem_available_bytes() or 0) // 2**20}}
+    if followup:
+        frozen["followup"] = followup
     write_json_atomic(eval_dir / "eval.json", frozen)
     return frozen
 
@@ -673,8 +774,11 @@ def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
 
 
 def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str] | None, time_limit_s: int,
-         lanes_file: Path | None, accept_code_change_reason: str | None = None) -> int:
-    eval_id = eval_id or "eval-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+         lanes_file: Path | None, accept_code_change_reason: str | None = None, followup_of: str | None = None) -> int:
+    if followup_of and challenges:
+        raise ValueError("--followup-of runs the refused challenges; it takes no --challenges")
+    prefix = "followup-" if followup_of else "eval-"
+    eval_id = eval_id or prefix + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     eval_dir = eval_dir_for(set_name, eval_id)
     eval_dir.mkdir(parents=True, exist_ok=True)
     lock = open(eval_dir / "eval.lock", "w")
@@ -690,6 +794,8 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         frozen = json.loads(frozen_path.read_text())
         if frozen["set"] != set_name or (challenges and challenges != frozen["challenges"]):
             raise RuntimeError(f"{eval_id} was frozen with another set or challenge list")
+        if followup_of and (frozen.get("followup") or {}).get("of") != followup_of:
+            raise RuntimeError(f"{eval_id} is not a follow-up of {followup_of}")
         names, lane_locks = lock_lanes(eval_dir, frozen, lanes)
         if busy and not all(lane_stopped(eval_dir, name) for name in names):
             raise RuntimeError(f"evaluation {eval_id} is already running; beside it, only lanes that have stopped "
@@ -702,23 +808,32 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
             raise RuntimeError(f"resume refused: run it from the frozen code, uv run --project "
                                f"{code_dir(eval_dir, frozen)} sapper eval ... (commit {frozen['freeze']['commit'][:12]}), "
                                "or accept a bookkeeping fix with --accept-code-change REASON")
-        problems = preflight(set_name, frozen["challenges"])
+        problems = preflight(set_name, frozen["challenges"], followup=bool(frozen.get("followup")))
         if problems:
             raise RuntimeError("not resuming:\n  " + "\n  ".join(problems))
         print(f"resuming {eval_id} at {frozen['freeze']['commit'][:12]}", flush=True)
     else:
         if busy:
             raise RuntimeError(f"evaluation {eval_id} is already running")
-        if challenges is None:
+        followup = followup_plan(set_name, followup_of, lanes, (lanes_file or LANES_FILE).resolve()) if followup_of else None
+        if followup:
+            baseline = json.loads((eval_dir_for(set_name, followup_of) / "eval.json").read_text())
+            wanted = {cid for cids in followup["lanes"].values() for cid in cids}
+            challenges = [cid for cid in baseline["challenges"] if cid in wanted]
+            time_limit_s = followup["time_limit_s"]  # the baseline's
+        elif challenges is None:
             if set_name != "ctftiny":
                 raise ValueError("--challenges is required outside CTFTiny")
             challenges = json.loads((paths.benchmarks_dir("ctftiny") / "index.json").read_text())["ids"]
-        problems = preflight(set_name, challenges)
+        problems = preflight(set_name, challenges, followup=followup is not None)
         if problems:
             raise RuntimeError("not starting:\n  " + "\n  ".join(problems))
         frozen = create(eval_dir, set_name=set_name, eval_id=eval_id, challenges=challenges,
-                        time_limit_s=time_limit_s, lanes_file=(lanes_file or LANES_FILE).resolve())
+                        time_limit_s=time_limit_s, lanes_file=(lanes_file or LANES_FILE).resolve(), followup=followup)
         print(f"frozen {eval_id} at {frozen['freeze']['commit'][:12]} in {eval_dir}", flush=True)
+        if followup:
+            print(f"refusal follow-up of {followup_of}: " + ", ".join(
+                f"{name} {len(cids)} challenge(s)" for name, cids in followup["lanes"].items()), flush=True)
         names, lane_locks = lock_lanes(eval_dir, frozen, lanes)
     print("Reminder: turn on PowerToys Awake (keep awake indefinitely) so Windows does not sleep during the run.",
           flush=True)

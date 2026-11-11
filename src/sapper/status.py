@@ -16,7 +16,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .evaluate import is_done, read_lane_log, saved_verdict
+from .evaluate import is_done, read_lane_log, refused_unsolved, saved_verdict
 from .report import find_eval
 
 _records: dict[Path, dict] = {}  # attempt.json never changes once written
@@ -76,7 +76,7 @@ def rows(eval_dir: Path, now: float | None = None) -> list[dict]:
             verdict = record.get("solved")
             if verdict is None:  # recovered later (never asks the checker); a late solve never counts
                 verdict = False if record.get("late_solve") else (saved_verdict(run_dir) or {}).get("solved")
-            if is_done(record, verdict):
+            if is_done(record, verdict) and not (started.get("followup_step") == 1 and refused_unsolved(record, verdict)):
                 done.add(started["challenge"])
                 if verdict:
                     solved.add(started["challenge"])
@@ -92,7 +92,8 @@ def rows(eval_dir: Path, now: float | None = None) -> list[dict]:
                          "cleanup_failed": "stopped: cleanup failed", "rate_limited": "waiting: usage limit",
                          "interrupted": "interrupted"}.get(last, "between attempts" if live else "not running")
         out.append({"lane": name, "now": now_doing, "elapsed": elapsed, "solved": len(solved),
-                    "done": len(done), "of": len(frozen["challenges"]), "attempts": len(attempts)})
+                    "done": len(done), "of": len((frozen.get("followup") or {}).get("lanes", {}).get(name, frozen["challenges"])),
+                    "attempts": len(attempts)})
     return out
 
 
