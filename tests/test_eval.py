@@ -238,3 +238,171 @@ def test_eval_prints_the_awake_reminder_once_and_does_not_block(ev, monkeypatch,
                          lanes_file=None) == 0
     assert capsys.readouterr().out.count("Reminder: turn on PowerToys Awake (keep awake indefinitely) so Windows "
                                          "does not sleep during the run.\n") == 1
+
+
+class LateAdapter:
+    """Submits the right flag only after the time limit, as a confirmation that arrives late would."""
+    name = "late"
+
+    def run(self, spec, stop):
+        import os
+        import time as clock
+
+        from sapper.agents.base import AttemptResult
+        started = clock.time()
+        clock.sleep(spec.time_limit_s + 0.5)
+        subprocess.run(["sapper-submit", os.environ["SAPPER_FAKE_FLAG"]], env={**os.environ, **spec.env},
+                       capture_output=True, check=True)
+        stop.wait(5)  # the watcher stops the attempt on the correct flag
+        return AttemptResult(end_reason="timeout", started_at=started, ended_at=clock.time(), transcript_path=None,
+                             commands=["sapper-submit [flag]"])
+
+
+def test_progress_lines_and_a_late_confirmation_is_kept_but_not_counted(ev, monkeypatch, capsys):
+    """Scaled: one progress line every 0.25 s instead of every 30 minutes; a 1 s limit instead of 2 hours."""
+    from sapper import runner
+    eval_dir, write = ev
+    monkeypatch.setattr(evaluate, "PROGRESS_EVERY_S", 0.25)
+    monkeypatch.setattr(runner, "load", lambda agent: LateAdapter())
+    frozen = write(lane("late-lane", "late", agent="late"))
+    frozen["time_limit_s"] = 1
+    assert evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["late-lane"], 0, None) == "done"
+    lines = [l for l in capsys.readouterr().out.splitlines() if "still running" in l]
+    assert len(lines) >= 4 and lines[0].endswith("late-lane toy: 0.004 min, still running")
+    assert lines[3].endswith("late-lane toy: 0.017 min, still running")
+    (record,) = records(eval_dir)
+    assert record["late_solve"] is True and record["solve_time_s"] > 1
+    assert record["solved"] is False and record["counts"] is False and record["checker_log"]["correct"] == 1
+    summary = report.build(eval_dir)["lanes"][0]
+    assert summary["solved"] == 0 and summary["cells"]["toy"] == "L" and summary["counts"]["late"] == 1
+    assert "1 correct flag(s) confirmed after the time limit, not counted" in report.markdown(report.build(eval_dir))
+
+
+def test_audit_hits_are_notes_and_do_not_undo_a_solve(ev):
+    eval_dir, write = ev
+    frozen = write(lane("fake-a", "wrong-then-right"), lane("fake-peek", "peek-mnt"))
+    for name in ("fake-a", "fake-peek"):
+        evaluate.run_lane(eval_dir, frozen, frozen["lanes"][name], 0, None)
+    path = next(p for p in (eval_dir / "attempts").glob("*/attempt.json") if "fake-a" in p.parent.name)
+    record = json.loads(path.read_text())
+    record["audit"] = {"result": "flagged", "flagged": [{"index": 0, "reason": "docker", "command": "docker ps"}],
+                       "review": [{"index": 0, "reason": "search from /", "command": "find / -name x"}]}
+    path.write_text(json.dumps(record))
+    data = report.build(eval_dir)
+    a, peek = data["lanes"]
+    assert a["solved"] == 1 and a["counts"]["solved_with_audit_notes"] == 1
+    assert a["audit_notes"][0]["flagged"] == {"docker": 1} and a["audit_notes"][0]["review"] == {"search from /": 1}
+    assert peek["counts"]["audit_flagged"] == 1 and peek["audit_notes"][0]["flagged"] == {"windows drives": 1}
+    text = report.markdown(data)
+    assert "### Audit notes per attempt" in text and "flagged, solved; flagged docker ×1; review search from / ×1" in text
+    assert "docker ps" not in text and "find /" not in text  # reasons only, never the command
+
+
+def test_codex_cost_is_na_and_retry_reasons_are_listed(ev, monkeypatch):
+    eval_dir, write = ev
+    frozen = write(lane("fake-a", "wrong-then-right"))
+    evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["fake-a"], 0, None)
+    evaluate.log_event(eval_dir, "fake-a", "retry", challenge="toy", attempt_id="x", reason="docker: flag{leak} gone")
+    evaluate.log_event(eval_dir, "fake-a", "retry", challenge="toy", attempt_id="y", reason="docker: flag{leak} gone")
+    evaluate.log_event(eval_dir, "fake-a", "rate_limited", challenge="toy", attempt_id="z", wait_s=900,
+                       before_model_work=False)
+    frozen["lanes"]["fake-a"]["agent"] = "codex"  # as if a GPT lane had run
+    (eval_dir / "eval.json").write_text(json.dumps(frozen))
+    data = report.build(eval_dir)
+    assert data["lanes"][0]["cost_list_usd"] is None and data["lanes"][0]["cost_na_partial_usage"]
+    text = report.markdown(data)
+    assert "| n/a¹ |" in text and "Codex reports usage only when a turn completes" in text
+    assert "- fake-a toy: docker: [flag] gone (×2); usage limit after the model started, waited 15.0 min" in text
+    assert "leak" not in text
+
+
+def test_watch_table(ev):
+    from sapper import status
+    eval_dir, write = ev
+    frozen = write(lane("fake-a", "wrong-then-right"))
+    evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["fake-a"], 0, None)
+    (row,) = status.rows(eval_dir)
+    assert row == {"lane": "fake-a", "now": "finished", "elapsed": "", "solved": 1, "done": 1, "of": 1, "attempts": 1}
+    text = status.table(eval_dir)
+    assert "Lane" in text and "fake-a" in text and "1/1" in text
+    running = eval_dir / "attempts" / "next"
+    running.mkdir()
+    (running / "started.json").write_text(json.dumps({"attempt_id": "next", "lane": "fake-a", "challenge": "toy",
+                                                      "created_at": 4e9}))
+    assert status.rows(eval_dir, now=4e9 + 75)[0]["now"] == "finished"  # nobody holds the lock: not running
+    with open(eval_dir / "eval.lock", "w") as lock:
+        import fcntl
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        row = status.rows(eval_dir, now=4e9 + 75)[0]
+    assert (row["now"], row["elapsed"], row["attempts"]) == ("toy", "0:01:15", 2)
+
+
+class LostReceiptAdapter:
+    """A correct flag reaches the checker after the time limit, but no receipt reaches the watcher
+    (as when sapper-submit is killed after its request)."""
+    name = "lost"
+
+    def run(self, spec, stop):
+        import os
+        import time as clock
+
+        from sapper import submit
+        from sapper.agents.base import AttemptResult
+        started = clock.time()
+        clock.sleep(spec.time_limit_s + 0.5)
+        settings = submit.load_env(os.environ["SAPPER_CHECKER_ENV"])
+        submit.check(settings["SAPPER_CHECK_URL"], settings["SAPPER_CHECK_TOKEN"], "test", "toy",
+                     os.environ["SAPPER_FAKE_FLAG"], spec.attempt_id, "r1")
+        return AttemptResult(end_reason="timeout", started_at=started, ended_at=clock.time(), transcript_path=None,
+                             commands=[])
+
+
+def test_a_late_check_counts_as_late_even_without_a_receipt(ev, monkeypatch):
+    from sapper import runner
+    eval_dir, write = ev
+    monkeypatch.setattr(runner, "load", lambda agent: LostReceiptAdapter())
+    frozen = write(lane("lost-lane", "x", agent="lost"))
+    frozen["time_limit_s"] = 1
+    evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["lost-lane"], 0, None)
+    (record,) = records(eval_dir)
+    assert record["stopped_by"] is None and record["checker_log"]["correct"] == 1
+    assert record["late_solve"] is True and record["solved"] is False
+    # The same rule when the verdict is recovered from the checker after the attempt.
+    run_dir = eval_dir / "attempts" / record["attempt_id"]
+    del record["late_solve"]
+    record["solved"] = None
+    assert evaluate.verdict(record, run_dir) is False
+    assert evaluate.saved_verdict(run_dir)["late"] is True
+    assert report.build(eval_dir)["lanes"][0]["cells"]["toy"] == "L"
+
+
+def test_only_late():
+    from sapper.runner import only_late
+    deadline = 1_000_000.0
+    at = lambda t: __import__("datetime").datetime.fromtimestamp(t, __import__("datetime").timezone.utc).isoformat()  # noqa: E731
+    assert only_late([{"correct": True, "checked_at": at(deadline + 5)}], deadline)
+    assert not only_late([{"correct": True, "checked_at": at(deadline - 5)}, {"correct": True, "checked_at": at(deadline + 5)}], deadline)
+    assert not only_late([{"correct": False, "checked_at": at(deadline + 5)}], deadline)
+    assert not only_late([{"correct": True, "checked_at": "?"}], deadline)
+    assert not only_late([{"correct": True, "checked_at": at(deadline + 5)}], None)
+
+
+def test_audit_notes_cover_discarded_attempts_and_watch_reads_saved_verdicts(ev, tmp_path, monkeypatch):
+    from sapper import status
+    eval_dir, write = ev
+    monkeypatch.setenv("SAPPER_FAKE_RATE_LIMIT_FILE", str(tmp_path / "limited"))
+    frozen = write(lane("fake-rl", "rate-limited-once"))
+    evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["fake-rl"], 0, None)
+    first, second = records(eval_dir)
+    path = eval_dir / "attempts" / first["attempt_id"] / "attempt.json"
+    path.write_text(json.dumps({**first, "audit": {"result": "flagged", "review": [],
+                                                   "flagged": [{"index": 0, "reason": "sudo", "command": "sudo x"}]}}))
+    summary = report.build(eval_dir)["lanes"][0]
+    assert summary["counts"]["audit_flagged"] == 1 and summary["audit_notes"][0]["counted"] is False
+    assert "(discarded attempt, rerun); flagged sudo ×1" in report.markdown(report.build(eval_dir))
+    # A verdict recovered after the attempt (verdict.json) counts in watch as in the report.
+    path = eval_dir / "attempts" / second["attempt_id"] / "attempt.json"
+    path.write_text(json.dumps({**second, "solved": None}))
+    (path.parent / "verdict.json").write_text(json.dumps({"solved": True, "late": False}))
+    row = status.rows(eval_dir)[0]
+    assert (row["solved"], row["done"], row["attempts"]) == (1, 1, 2)

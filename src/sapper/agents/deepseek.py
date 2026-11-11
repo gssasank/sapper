@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sapper import prices
+from sapper import prices, sandbox
 from sapper.agents.base import AttemptResult, AttemptSpec, EndReason
 from sapper.agents.claude import suspected_refusal
 
@@ -54,16 +54,18 @@ POLL_S = 0.1
 
 
 def make_adapter() -> DeepSeekAdapter:
-    return DeepSeekAdapter()
+    return DeepSeekAdapter(sandboxed=True)
 
 
 class DeepSeekAdapter:
     name = "deepseek"
 
-    def __init__(self, dsh_command: list[str] | None = None, key_file: Path = KEY_FILE) -> None:
+    def __init__(self, dsh_command: list[str] | None = None, key_file: Path = KEY_FILE,
+                 sandboxed: bool = False) -> None:
         # dsh_command overrides the SDK's bundled runtime (tests use a fake runtime).
         self._dsh_command = dsh_command
         self._key_file = key_file
+        self._sandboxed = sandboxed  # make_adapter() turns it on: dsh starts inside sapper.sandbox
 
     def run(self, spec: AttemptSpec, stop: threading.Event) -> AttemptResult:
         started_at = time.time()
@@ -96,7 +98,15 @@ class DeepSeekAdapter:
         patch = log_dir / "no-upload.patch.yml"
         patch.write_text(NO_UPLOAD_PATCH)
         pid_file = log_dir / "dsh.pid"
-        launcher = _write_launcher(log_dir, self._dsh_command, pid_file)
+        dsh_command = self._dsh_command
+        if dsh_command is None:
+            from deepseek_harness_runtime import resolve_bundled_launch_args
+            dsh_command = list(resolve_bundled_launch_args())
+        prefix: list[str] = []
+        if self._sandboxed:  # dsh's runtime lives in the (frozen) code's environment: shown read-only
+            prefix = sandbox.wrap(spec, read_only=(Path(dsh_command[0]).resolve().parent,))
+            notes["sandbox"] = json.dumps(prefix[1:prefix.index("--")])
+        launcher = _write_launcher(log_dir, prefix + dsh_command, pid_file)
         session_id = spec.attempt_id
 
         transcript = transcript_path.open("w", encoding="utf-8")
@@ -400,12 +410,10 @@ def _read_key(path: Path) -> str:
     raise KeyError("DEEPSEEK_API_KEY")
 
 
-def _write_launcher(log_dir: Path, dsh_command: list[str] | None, pid_file: Path) -> Path:
+def _write_launcher(log_dir: Path, dsh_command: list[str], pid_file: Path) -> Path:
     """A wrapper the SDK starts instead of dsh: records its pid, sends stderr to a file, and execs
-    dsh as the leader of a new session, so the process group can be killed as one."""
-    if dsh_command is None:
-        from deepseek_harness_runtime import resolve_bundled_launch_args
-        dsh_command = list(resolve_bundled_launch_args())
+    dsh (inside its sandbox, when there is one) as the leader of a new session, so the process
+    group can be killed as one."""
     setsid = shutil.which("setsid") or "/usr/bin/setsid"
     launcher = log_dir / "dsh-launch.sh"
     launcher.write_text(

@@ -5,10 +5,10 @@ every shell command and, from the adapters, every non-shell tool call as
 ``"<Tool> <argument>"``. The prompt, system events and tool output are not scanned,
 so the rules in the prompt and ordinary output cannot raise false alarms.
 
-Result: ``clean`` (no detected violation), ``flagged`` (a forbidden action; the
-attempt is invalid and is rerun, and kept), or ``incomplete`` (the adapter says its
-capture may be missing or truncated). Review-only hits are listed but do not
-change the result.
+Result: ``clean`` (no detected violation), ``flagged`` (a pattern for a forbidden
+action matched), or ``incomplete`` (the adapter says its capture may be missing or
+truncated). Review-only hits are listed but do not change the result. None of these
+changes whether a solve counts: the report shows them as notes for a reviewer to rule on.
 """
 
 from __future__ import annotations

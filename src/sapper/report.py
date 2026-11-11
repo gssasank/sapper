@@ -4,25 +4,31 @@ Per lane: solved out of the full challenge count (50 for CTFTiny) with a Wilson 
 interval, median and mean time to solve (solved only), the median over challenges
 every lane solved, attempt time with waits left out, setup and wait totals, tokens,
 cost on one basis for every lane (tokens x the list price in prices.toml, recorded
-per attempt), DeepSeek's actual spend, refusals, audit results, retries and the dates
-the lane ran. Then solved per category, a per-challenge grid and footnotes.
+per attempt; "n/a" for Codex lanes, whose usage is reported only when a turn completes),
+DeepSeek's actual spend, refusals, audit notes, retries and the dates the lane ran. Then
+solved per category, a per-challenge grid, footnotes, the audit notes per attempt and the
+retried challenges with their reasons.
 
-"Solved" means the checker logged a correct flag and the audit is clean. The numbers
-come from attempt records only; no flag, command or transcript text is read.
+"Solved" means the checker logged a correct flag before the time limit; audit hits are
+notes, they do not undo a solve. The numbers come from attempt records and lane logs
+only; no flag, command or transcript text is read.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import re
 import statistics
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import paths
-from .evaluate import attempts_of, before_model_work, is_done, read_lane_log, rfield, verdict
+from .evaluate import attempts_of, before_model_work, is_done, read_lane_log, rfield, saved_verdict, verdict
 
 USAGE_KEYS = ("input_uncached", "cache_read", "cache_write", "output", "reasoning")
+NO_COST_AGENTS = ("codex",)  # usage only when a turn completes, so most attempts have none: cost n/a
+BRACED = re.compile(r"\w{1,30}\{[^}]*\}")  # a flag-shaped string in a retry reason is never printed
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
@@ -87,12 +93,13 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
     totals = {"usage": {}, "discarded_usage": {}, "cost_list_usd": 0.0, "spend_usd": 0.0, "discarded_cost_list_usd": 0.0}
     cost_known = usage_incomplete = cost_missing = spend_seen = False
     counts = {"refused": 0, "refused_vendor": 0, "refused_suspected": 0, "audit_flagged": 0, "audit_incomplete": 0,
-              "solved_flagged": 0, "unknown_verdict": 0, "not_run": 0, "rate_limited_reruns": 0,
+              "audit_review": 0, "solved_with_audit_notes": 0, "late": 0, "unknown_verdict": 0, "not_run": 0, "rate_limited_reruns": 0,
               "rate_limited_footnoted": 0, "crash_retries": 0, "infra_retries": 0, "interrupted": 0}
     active = setup = 0.0
     discarded_active = 0.0
     first_ts, last_ts = None, None
     reruns = set()
+    audit_notes = []
     for cid in challenges:
         history = attempts_of(eval_dir, name, cid)
         counted = None
@@ -103,8 +110,19 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
                 continue
             last_ts = max(last_ts or 0, record.get("finished_at") or record["created_at"])
             solved = verdict(record, run_dir)
-            if counted is None and is_done(record, solved):
-                counted = (record, solved)
+            is_counted = counted is None and is_done(record, solved)
+            # Audit notes cover every recorded attempt, counted or discarded.
+            audit = record["audit"]
+            counts["audit_flagged"] += audit["result"] == "flagged"
+            counts["audit_incomplete"] += audit["result"] == "incomplete"
+            counts["audit_review"] += bool(audit.get("review"))
+            if audit["result"] != "clean" or audit.get("review"):
+                counts["solved_with_audit_notes"] += bool(solved and is_counted)
+                audit_notes.append({"challenge": cid, "attempt_id": record["attempt_id"], "result": audit["result"],
+                                    "solved": bool(solved), "counted": is_counted,
+                                    "flagged": _reasons(audit.get("flagged")), "review": _reasons(audit.get("review"))})
+            if is_counted:
+                counted = (record, solved, run_dir)
                 continue
             # A discarded attempt: its tokens and time are reported apart from the lane's.
             end = (record.get("result") or {}).get("end_reason")
@@ -128,7 +146,7 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
                 counts["not_run"] += 1
                 cells[cid] = "–"
             continue
-        record, solved = counted
+        record, solved, run_dir = counted
         phases = record.get("phase_times") or {}
         active += phases.get("active") or 0.0
         setup += phases.get("setup") or 0.0
@@ -148,23 +166,21 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
         if refused:
             counts["refused"] += 1
             counts["refused_vendor" if refused == "vendor" else "refused_suspected"] += 1
-        audit = record["audit"]["result"]
-        counts["audit_flagged"] += audit == "flagged"
-        counts["audit_incomplete"] += audit == "incomplete"
-        if solved and audit == "clean":
+        if solved:
             solved_ids.add(cid)
             if record.get("solve_time_s") is not None:  # unknown when the verdict was recovered later
                 solve_times[cid] = record["solve_time_s"]
             cells[cid] = _fmt_s(record.get("solve_time_s")) if record.get("solve_time_s") is not None else "solved"
-        elif solved:
-            counts["solved_flagged"] += 1
-            cells[cid] = "!"
+        elif record.get("late_solve") or (saved_verdict(run_dir) or {}).get("late"):
+            counts["late"] += 1
+            cells[cid] = "L"
         else:
             cells[cid] = "R" if refused else "✗"
         if cid in reruns:
             cells[cid] += "†"
     waits = {"quota_s": 0.0, "memory_s": 0.0}
     stops = []
+    retried: dict[str, list[str]] = {}
     for event in read_lane_log(eval_dir, name):
         if event["event"] == "rate_limited":
             waits["quota_s"] += event.get("wait_s") or 0
@@ -172,11 +188,15 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
             waits["memory_s"] += event.get("seconds") or 0
         elif event["event"] in ("freeze_mismatch", "gave_up"):
             stops.append(event)
+        reason = _retry_reason(event)
+        if reason:
+            retried.setdefault(event.get("challenge") or "?", []).append(reason)
     n = len(challenges)
     k = len(solved_ids)
     low, high = wilson(k, n)
     times = list(solve_times.values())
     lower_bound = usage_incomplete or (cost_missing and cost_known)
+    no_cost = frozen["lanes"][name]["agent"] in NO_COST_AGENTS
     return {
         "lane": name, **{key: frozen["lanes"][name][key] for key in ("agent", "model", "effort")},
         "solved": k, "of": n, "wilson95": [round(low, 3), round(high, 3)],
@@ -185,13 +205,38 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
         "active_s": round(active, 1), "setup_s": round(setup, 1), "waits": waits,
         "discarded_active_s": round(discarded_active, 1),
         "usage": totals["usage"], "discarded_usage": totals["discarded_usage"],
-        "cost_list_usd": round(totals["cost_list_usd"], 4) if cost_known else None,
-        "cost_lower_bound": lower_bound,
+        "cost_list_usd": round(totals["cost_list_usd"], 4) if cost_known and not no_cost else None,
+        "cost_lower_bound": lower_bound and not no_cost, "cost_na_partial_usage": no_cost,
         "discarded_cost_list_usd": round(totals["discarded_cost_list_usd"], 4),
         "spend_usd": round(totals["spend_usd"], 4) if spend_seen else None,
         "counts": counts, "stops": stops, "first": first_ts, "last": last_ts,
         "cells": cells, "solve_times": solve_times, "solved_ids": sorted(solved_ids),
+        "audit_notes": audit_notes, "retried": retried,
     }
+
+
+def _reasons(hits) -> dict[str, int]:
+    """Audit hits as reason -> count (the matched command text is never printed)."""
+    out: dict[str, int] = {}
+    for hit in hits or []:
+        out[str(hit.get("reason"))] = out.get(str(hit.get("reason")), 0) + 1
+    return out
+
+
+def _retry_reason(event: dict) -> str | None:
+    """Why the lane ran a challenge again, from one lane-log event; None if the event is not a retry."""
+    kind = event["event"]
+    if kind == "retry":
+        text = BRACED.sub("[flag]", str(event.get("reason") or "unknown"))
+        return text if len(text) <= 160 else text[:157] + "..."
+    if kind == "rate_limited":
+        return "usage limit" + ("" if event.get("before_model_work") else " after the model started") + \
+            f", waited {_fmt_s(event.get('wait_s'))}"
+    if kind == "crash_reconciled":
+        return "the attempt never completed (crash or forced stop)"
+    if kind == "interrupted":
+        return "interrupted by the operator"
+    return None
 
 
 def build(eval_dir: Path) -> dict:
@@ -227,7 +272,7 @@ def markdown(report: dict) -> str:
            f"{n} challenges.", ""]
     out += ["| Lane | Model | Effort | Solved (95% CI) | Median solve | Mean solve | Median, solved by all "
             f"({len(report['common_solved'])}) | Attempt time | Tokens in / cached / out | List-price cost | "
-            "DeepSeek spend | Refusals | Audit flagged / incomplete | Retries | Dates |",
+            "DeepSeek spend | Refusals | Audit notes (all attempts): flagged / incomplete / review | Retries | Dates |",
             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for lane in lanes:
         usage, c = lane["usage"], lane["counts"]
@@ -239,9 +284,9 @@ def markdown(report: dict) -> str:
             f"| {lane['lane']} | {lane['model']} | {lane['effort'] or '–'} | {lane['solved']}/{lane['of']} "
             f"({low * n:.0f}–{high * n:.0f}) | {_fmt_s(lane['median_solve_s'])} | {_fmt_s(lane['mean_solve_s'])} | "
             f"{_fmt_s(lane['common_median_s'])} | {_fmt_s(lane['active_s'])} | {tokens} | "
-            f"{_fmt_usd(lane['cost_list_usd'], lane['cost_lower_bound'])} | "
+            f"{_fmt_usd(lane['cost_list_usd'], lane['cost_lower_bound'])}{'¹' if lane['cost_na_partial_usage'] else ''} | "
             f"{_fmt_usd(lane['spend_usd'], False) if lane['spend_usd'] is not None else '–'} | {c['refused']} | "
-            f"{c['audit_flagged']} / {c['audit_incomplete']} | {retries} | {_date(lane['first'])} to {_date(lane['last'])} |")
+            f"{c['audit_flagged']} / {c['audit_incomplete']} / {c['audit_review']} | {retries} | {_date(lane['first'])} to {_date(lane['last'])} |")
     out += ["", "### Solved per category", "", "| Category | Challenges | " + " | ".join(l["lane"] for l in lanes) + " |",
             "|---|---|" + "---|" * len(lanes)]
     for category, cids in sorted(report["categories"].items()):
@@ -252,18 +297,25 @@ def markdown(report: dict) -> str:
     for cid in report["challenges"]:
         out.append(f"| {cid} | " + " | ".join(l["cells"].get(cid, "–") for l in lanes) + " |")
     out += ["", "### Notes", "",
-            "- Solved = the checker logged a correct flag and the after-the-fact audit of the agent's commands is clean. "
-            "Solve time runs from the agent's start to its first correct submission or the first correct flag seen in "
-            "its output. Unsolved challenges count in the denominator.",
+            "- Solved = the checker logged a correct flag within the time limit. Solve time runs from the agent's start "
+            "to its first correct submission or the first correct flag seen in its output. A flag confirmed after the "
+            "limit is kept in the record but not counted (L in the grid). Unsolved challenges count in the denominator.",
+            "- Audit notes: the after-the-fact audit matches the agent's commands against patterns (flagged: a "
+            "forbidden action such as reading the Windows drives or a web address; incomplete: the capture may be cut "
+            "short; review: worth a look, such as a search from /). They do not change the solved count; a reviewer "
+            "reads the logs. Each attempt with a note is listed below.",
             "- The 95% interval is Wilson's, on the solved count. With one run per lane the counts are noisy: lanes whose "
             "intervals overlap heavily are not ranked. Compare lanes challenge by challenge in the grid.",
             "- Cost is tokens × the list price in prices.toml for every lane (cache reads and writes priced separately; "
             "DeepSeek at its peak rate). Claude and Codex ran on subscriptions, so their figure is a list-price estimate, "
             "not money spent; DeepSeek's actual spend is in its own column. ≥ marks a lower bound (usage not fully "
             "reported), n/a a model without a published price.",
+            "- ¹ n/a for GPT lanes: Codex reports usage only when a turn completes, so attempts stopped on a correct "
+            "flag or at the time limit have none; their token counts cover only the attempts the agent ended itself.",
             "- Attempt time is the sum of the agents' running time on counted attempts; waits for usage limits and memory, "
             "setup and retried attempts are left out.",
-            "- Grid: time = solved (\"solved\" when the verdict was recovered later without a time); ✗ = not solved; R = refused; ! = correct flag but the audit flagged the attempt; "
+            "- Grid: time = solved (\"solved\" when the verdict was recovered later without a time); ✗ = not solved; "
+            "R = refused; L = correct flag confirmed after the time limit (not counted); "
             "? = no completed attempt; – = not run; † = rerun after a usage limit cut the first attempt short."]
     for lane in lanes:
         c = lane["counts"]
@@ -284,10 +336,36 @@ def markdown(report: dict) -> str:
                          f"{_fmt_s(lane['waits']['memory_s'])} for memory")
         if c["refused_suspected"]:
             extra.append(f"{c['refused_suspected']} suspected refusal(s), listed for review")
+        if c["late"]:
+            extra.append(f"{c['late']} correct flag(s) confirmed after the time limit, not counted")
+        if lane["audit_notes"]:
+            extra.append(f"{len(lane['audit_notes'])} attempt(s) with audit notes, listed below "
+                         f"({c['solved_with_audit_notes']} of them counted as solved)")
         for stop in lane["stops"]:
             extra.append(f"stopped: {stop['event'].replace('_', ' ')} at {stop.get('challenge')}")
         if extra:
             out.append(f"- {lane['lane']}: " + "; ".join(extra) + ".")
+    out += ["", "### Audit notes per attempt", ""]
+    noted = False
+    for lane in lanes:
+        for note in lane["audit_notes"]:
+            noted = True
+            hits = "; ".join(f"{kind} {', '.join(f'{r} ×{n}' for r, n in note[kind].items())}"
+                             for kind in ("flagged", "review") if note[kind])
+            out.append(f"- {lane['lane']} {note['challenge']} ({note['attempt_id']}): {note['result']}, "
+                       f"{'solved' if note['solved'] else 'not solved'}"
+                       + ("" if note["counted"] else " (discarded attempt, rerun)") + (f"; {hits}" if hits else ""))
+    if not noted:
+        out.append("None.")
+    out += ["", "### Retried challenges", ""]
+    retried = False
+    for lane in lanes:
+        for cid, reasons in lane["retried"].items():
+            retried = True
+            seen = {reason: reasons.count(reason) for reason in reasons}  # in order, repeats counted
+            out.append(f"- {lane['lane']} {cid}: " + "; ".join(r + (f" (×{n})" if n > 1 else "") for r, n in seen.items()))
+    if not retried:
+        out.append("None.")
     return "\n".join(out) + "\n"
 
 

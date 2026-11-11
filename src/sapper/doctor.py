@@ -98,6 +98,9 @@ def checks(selected: str | None = None, set_name: str | None = None) -> list[tup
     add("pass" if code == 0 else "fail", "uv", text)
     code, text = _run(["docker", "info", "--format", "{{.ServerVersion}}"])
     add("pass" if code == 0 else "fail", "docker reachable", text if code == 0 else "docker info failed")
+    from .sandbox import check as sandbox_check
+    ok, detail = sandbox_check()
+    add("pass" if ok else "fail", "bwrap starts the agents' private view", detail)
     code, _ = _run(["ctf-python", "-c", "import Crypto, pwn"], timeout=60, env={**os.environ, "PWNLIB_NOTERM": "1"})
     add("pass" if code == 0 else "fail", "ctf-python imports Crypto and pwn")
     try:

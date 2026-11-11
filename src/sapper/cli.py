@@ -1,4 +1,4 @@
-"""The ``sapper`` command: ``prepare``, ``list``, ``run``, ``eval``, ``report``, ``langfuse-export``, ``doctor``.
+"""The ``sapper`` command: ``prepare``, ``list``, ``run``, ``eval``, ``watch``, ``report``, ``langfuse-export``, ``doctor``.
 Run it as ``uv run sapper ...``."""
 
 from __future__ import annotations
@@ -65,6 +65,12 @@ def _report(args) -> int:
     return report.main(args.eval_id, args.set)
 
 
+def _watch(args) -> int:
+    from . import status
+
+    return status.main(args.eval_id, args.set, args.interval, args.once)
+
+
 def _run(args) -> int:
     from .runner import run_attempt
 
@@ -116,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lanes", required=True, help="comma-separated lane names from lanes.toml, or 'all'")
     p.add_argument("--eval-id", default=None, help="resume this evaluation (default: a new id)")
     p.add_argument("--challenges", default=None, help="comma-separated ids (required outside CTFTiny)")
-    p.add_argument("--time-limit", type=int, default=1800, help="seconds per attempt, frozen (default 1800)")
+    p.add_argument("--time-limit", type=int, default=7200, help="seconds per attempt, frozen (default 7200)")
     p.add_argument("--lanes-file", default=None, help="another lanes file (default: lanes.toml)")
     p.set_defaults(func=_eval)
 
@@ -126,6 +132,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--offset", type=int, default=0)
     p.add_argument("--cpuset", default=None)
     p.set_defaults(func=_eval_slot)
+
+    p = sub.add_parser("watch", help="a running evaluation's lanes as a table, refreshed every few seconds")
+    p.add_argument("eval_id")
+    p.add_argument("--set", default=None, choices=sorted(paths.SET_DIRS))
+    p.add_argument("--interval", type=float, default=5.0, help="seconds between refreshes (default 5)")
+    p.add_argument("--once", action="store_true", help="print the table once and exit")
+    p.set_defaults(func=_watch)
 
     p = sub.add_parser("report", help="an evaluation's tables, in Markdown and JSON")
     p.add_argument("eval_id")

@@ -146,6 +146,22 @@ def _run_adapter(adapter: Adapter, spec: AttemptSpec, stop: threading.Event,
                          commands=[], error=box.get("error", "adapter did not return"), capture_complete=False)
 
 
+def only_late(checks: list[dict], deadline_at: float | None) -> bool:
+    """True when the checker logged correct flags but every one of them after ``deadline_at``
+    (the checker's own ``checked_at``). Unknown times or no deadline count as on time."""
+    correct = [c for c in checks if c.get("correct")]
+    if not correct or deadline_at is None:
+        return False
+    for check in correct:
+        try:
+            at = datetime.fromisoformat(str(check.get("checked_at")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return False
+        if at <= deadline_at:
+            return False
+    return True
+
+
 def _checker_settings(path: Path) -> dict | None:
     try:
         env = submit.load_env(path)
@@ -221,6 +237,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         watcher.start()  # before the agent, so no submission is missed
         sampler.start()
         start_mono = time.monotonic()
+        record["deadline_at"] = time.time() + time_limit_s  # a correct flag checked after this does not count
         result = _run_adapter(adapter, spec, stop, interrupted)
         end_mono = time.monotonic()
         record["agent_start_mono"], record["agent_end_mono"] = start_mono, end_mono
@@ -265,8 +282,11 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
     record["output_checks"] = watcher.output_queued if watcher else 0
     record["output_checks_unresolved"] = watcher.unresolved if watcher else 0
     record["solve_time_s"] = record["checked_at"] = record["checker_round_trip_s"] = None
+    record["late_solve"] = False
     if first is not None and "agent_start_mono" in record:
         record["solve_time_s"] = round(first["mono"] - record["agent_start_mono"], 3)
+        # Confirmed after the time limit (e.g. in the drain after a timeout): kept, marked, not solved.
+        record["late_solve"] = record["solve_time_s"] > record["time_limit_s"]
         record["checked_at"] = first.get("checked_at")
         record["checker_round_trip_s"] = first.get("round_trip_s")
         record["stop_to_exit_s"] = round(record["agent_end_mono"] - watcher.stop_set_mono, 3)
@@ -280,9 +300,14 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
             checks = submit.list_checks(settings["SAPPER_CHECK_URL"], settings["SAPPER_CHECK_TOKEN"], record["attempt_id"])
             record["checker_log"] = {"checks": len(checks), "correct": sum(bool(c.get("correct")) for c in checks)}
             record["solved"] = record["checker_log"]["correct"] > 0
+            # Also late when the watcher never saw the receipt (e.g. sapper-submit killed after the check).
+            record["late_solve"] = record["late_solve"] or only_late(checks, record.get("deadline_at"))
         except submit.Unavailable as error:
             record["checker_log"] = {"error": str(error)}
-    record["counts"] = bool(record["solved"]) and record["audit"]["result"] == "clean"
+    if record["late_solve"]:
+        record["solved"] = False  # the checker's log still shows the correct flag
+    # Every checker-confirmed solve counts; audit hits are notes for the reviewer (owner, 2026-11-11).
+    record["counts"] = bool(record["solved"])
     now = time.monotonic()
     start, end = record.get("agent_start_mono"), record.get("agent_end_mono")
     record["phase_times"] = {
@@ -295,7 +320,7 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
     record["finished_at"] = time.time()
     write_json_atomic(run_dir / "attempt.json", record)
     summary = {k: record.get(k) for k in ("attempt_id", "set", "challenge", "agent", "model", "effort", "solved",
-                                          "solve_time_s", "stopped_by", "counts", "eval_id", "lane")}
+                                          "solve_time_s", "late_solve", "stopped_by", "counts", "eval_id", "lane")}
     summary["end_reason"] = (record.get("result") or {}).get("end_reason")
     summary["audit"] = record["audit"]["result"]
     summary["error"] = record.get("runner_error") or (record.get("result") or {}).get("error")

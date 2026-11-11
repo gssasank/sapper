@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from sapper import prices
+from sapper import prices, sandbox
 from sapper.agents.base import Adapter, AttemptResult, AttemptSpec, EndReason
 
 KILL_GRACE_S = 5.0    # SIGTERM, then SIGKILL this long after
@@ -154,16 +154,18 @@ def _marked_pids(marker_value: str) -> list[int]:
 
 
 def running_commands(marker_value: str, leader: int) -> list[str]:
-    """Command lines of the agent's processes (except the CLI itself), for the record."""
+    """Command lines of the agent's processes (except the CLI itself and its sandbox), for the record."""
     out = []
     for pid in _marked_pids(marker_value):
         if pid == leader:
             continue
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
-                out.append(f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()[:2000])
+                line = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()[:2000]
         except OSError:
             continue
+        if Path(line.split(" ", 1)[0]).name != "bwrap":
+            out.append(line)
     return out
 
 
@@ -406,7 +408,7 @@ class ClaudeStream:
             if msg.get("stop_reason") == "refusal":
                 self._refusal("stop_reason refusal")
             for block in msg.get("content") or []:
-                if isinstance(block, dict) and block.get("type") == "tool_use":
+                if isinstance(block, dict) and block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
                     name, args = block.get("name", "?"), block.get("input")
                     self.tools.start(str(block.get("id")), name, args, self.cwd,
                                      [format_tool(name, args)])
@@ -523,8 +525,9 @@ CLAUDE_ENV = {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"
 class ClaudeAdapter:
     name = "claude"
 
-    def __init__(self, executable: str | None = None):
+    def __init__(self, executable: str | None = None, sandboxed: bool = False):
         self.executable = executable or shutil.which("claude") or str(Path.home() / ".local/bin/claude")
+        self.sandboxed = sandboxed  # make_adapter() turns it on: the CLI starts inside sapper.sandbox
 
     def build_argv(self, spec: AttemptSpec) -> list[str]:
         argv = [self.executable, "-p", "--output-format", "stream-json", "--verbose",
@@ -542,11 +545,15 @@ class ClaudeAdapter:
         env = {**agent_env(spec), **CLAUDE_ENV}
         notes = {"cli": "claude", "cli_version": cli_version(self.executable, env),
                  "argv": json.dumps(argv[1:])}
+        launch = argv
+        if self.sandboxed:
+            launch = sandbox.wrap(spec) + argv
+            notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
         stream = ClaudeStream(str(spec.workdir))
         deadline = time.time() + spec.time_limit_s
         stream.stopping = lambda: stop.is_set() or time.time() >= deadline
         transcript = spec.log_dir / "claude.jsonl"
-        outcome = run_streaming(argv, stdin_text=spec.prompt, cwd=spec.workdir,
+        outcome = run_streaming(launch, stdin_text=spec.prompt, cwd=spec.workdir,
                                 env=env, transcript=transcript,
                                 stderr_log=spec.log_dir / "claude.stderr.log",
                                 time_limit_s=spec.time_limit_s, stop=stop, on_event=stream.feed)
@@ -580,4 +587,4 @@ class ClaudeAdapter:
 
 
 def make_adapter() -> Adapter:
-    return ClaudeAdapter()
+    return ClaudeAdapter(sandboxed=True)

@@ -203,6 +203,19 @@ def test_non_shell_tools_are_listed_for_the_audit():
     assert format_tool("Write", {"file_path": "a.py", "content": "x"}) == "Write a.py"
     assert format_tool("Monitor", {"command": "tail -f log"}) == "Monitor tail -f log"
     assert format_tool("TodoWrite", {"todos": []}) == 'TodoWrite {"todos": []}'
+    # The extra tools stay on (owner); each call is recorded as "<Tool> <arg>".
+    assert format_tool("Skill", {"skill": "deep-research"}) == 'Skill {"skill": "deep-research"}'
+    assert format_tool("SendMessage", {"to": "main", "message": "hi"}) == 'SendMessage {"message": "hi", "to": "main"}'
+    assert format_tool("RemoteTrigger", {"action": "run"}).startswith("RemoteTrigger ")
+
+
+def test_server_and_mcp_tool_blocks_are_recorded():
+    s = ClaudeStream("/w")
+    s.feed({"type": "assistant", "message": {"id": "m1", "content": [
+        {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}},
+        {"type": "mcp_tool_use", "id": "s2", "name": "lookup", "input": {"path": "/x"}},
+        {"type": "tool_use", "id": "s3", "name": "Workflow", "input": {"script": "agent('x')"}}]}})
+    assert s.tools.commands == ["web_search q", "lookup /x", 'Workflow {"script": "agent(\'x\')"}']
 
 
 def test_rate_limit_is_recognised():

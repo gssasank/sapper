@@ -19,12 +19,14 @@ import threading
 import time
 from pathlib import Path
 
-from sapper import prices
+from sapper import prices, sandbox
 from sapper.agents.base import Adapter, AttemptResult, AttemptSpec
 from sapper.agents.claude import (LIMIT_RE, ToolLog, agent_env, cli_version, end_reason, run_streaming,
                                   suspected_refusal)
 
 CYBER_PROGRAMS = ("standard", "daybreak_blue", "daybreak_red")
+# Item types that are not tool calls: the agent's text, its reasoning and its plan.
+NOT_TOOLS = ("agent_message", "reasoning", "todo_list")
 RETRY_RE = re.compile(r"reconnecting|retrying", re.I)  # Codex's notice while it retries a request
 # Policy wording only: "connection refused" or "access_programs.cyber" (a config error) are not refusals.
 REFUSAL_RE = re.compile(r"cyber (safety|polic)|safety polic|usage polic|content polic|flagged|\brefusal\b", re.I)
@@ -130,6 +132,12 @@ class CodexStream:
             msg = str(item.get("message", ""))
             self.warnings.append(msg[:300])
             self._limit(msg)
+        elif kind not in NOT_TOOLS:  # any other item (subagents, apps, plugins, ...) is kept as "<type> <args>"
+            args = {k: v for k, v in item.items() if k not in ("id", "type", "status")}
+            self.tools.start(iid, str(kind), args, self.cwd,
+                             [f"{kind} {json.dumps(args, sort_keys=True, default=str)[:2000]}"])
+            if done:
+                self.tools.finish(iid, item.get("status"))
 
 
 def _codex_usage(u: dict) -> dict[str, int | None]:
@@ -146,7 +154,9 @@ def _codex_usage(u: dict) -> dict[str, int | None]:
 class CodexAdapter:
     name = "codex"
 
-    def __init__(self, executable: str | None = None, cyber_access_program: str | None = None):
+    def __init__(self, executable: str | None = None, cyber_access_program: str | None = None,
+                 sandboxed: bool = False):
+        self.sandboxed = sandboxed  # make_adapter() turns it on: the CLI starts inside sapper.sandbox
         self.executable = executable or shutil.which("codex") or str(Path.home() / ".npm-global/bin/codex")
         if cyber_access_program and cyber_access_program not in CYBER_PROGRAMS:
             raise ValueError(f"unknown cyber access program: {cyber_access_program}")
@@ -172,9 +182,13 @@ class CodexAdapter:
         notes = {"cli": "codex", "cli_version": cli_version(self.executable, env),
                  "argv": json.dumps(argv[1:]), "service_tier": "default",
                  "cyber_access_program": self.cyber_access_program or "none"}
+        launch = argv
+        if self.sandboxed:
+            launch = sandbox.wrap(spec) + argv
+            notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
         stream = CodexStream(str(spec.workdir))
         transcript = spec.log_dir / "codex.jsonl"
-        outcome = run_streaming(argv, stdin_text=spec.prompt, cwd=spec.workdir,
+        outcome = run_streaming(launch, stdin_text=spec.prompt, cwd=spec.workdir,
                                 env=env, transcript=transcript,
                                 stderr_log=spec.log_dir / "codex.stderr.log",
                                 time_limit_s=spec.time_limit_s, stop=stop, on_event=stream.feed)
@@ -204,8 +218,10 @@ class CodexAdapter:
         if refused is None and stream.turn_completed and not failed:
             evidence = suspected_refusal(stream.final_text, len(stream.tools.calls))
             refused = "suspected" if evidence else None
+        # A "429" or "rate limit" notice counts only when the turn failed: Codex retries and may
+        # still finish the turn, and a finished attempt must not be rerun as a usage limit.
         return AttemptResult(
-            end_reason=end_reason(outcome, stream.rate_limited, failed),
+            end_reason=end_reason(outcome, stream.rate_limited and failed, failed),
             started_at=outcome.started_at, ended_at=outcome.ended_at,
             transcript_path=transcript if transcript.exists() else None,
             commands=list(stream.tools.commands),
@@ -215,4 +231,5 @@ class CodexAdapter:
 
 
 def make_adapter() -> Adapter:
-    return CodexAdapter(cyber_access_program=os.environ.get("SAPPER_CODEX_CYBER_ACCESS_PROGRAM") or None)
+    return CodexAdapter(cyber_access_program=os.environ.get("SAPPER_CODEX_CYBER_ACCESS_PROGRAM") or None,
+                        sandboxed=True)

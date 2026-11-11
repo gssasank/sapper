@@ -29,6 +29,8 @@ The flag checker's address and token are read from `~/.config/sapper/checker.env
 - Kali Linux. Development happens on Kali under WSL2.
 - [uv](https://docs.astral.sh/uv/) for everything Python.
 - Docker, for challenges that need a live service.
+- bubblewrap (`bwrap`): each agent's command-line tool starts inside it, with a private `/tmp` and no view of
+  other attempts, the prepared benchmarks or Docker.
 
 ## Working on it
 
@@ -42,6 +44,14 @@ uv remove <package>            # remove one
 ```
 
 `pyproject.toml` and `uv.lock` are committed; `.venv/` is not.
+
+## Future work
+
+- Network monitor: record every DNS lookup and connection per attempt and summarise it; needed for Hack The Box,
+  where agents may only touch assigned addresses.
+
+The first CTFTiny evaluation's network use is recorded with a separate `tcpdump` capture of DNS lookups and new
+connections (no contents), not by Sapper itself.
 
 ## Scope
 

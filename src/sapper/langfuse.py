@@ -40,7 +40,9 @@ SEPARATORS = re.compile(r"[\s'\"`=()\[\],;|&<>]+")
 QUOTED = (re.compile(r'"([^"]*)"'), re.compile(r"'([^']*)'"), re.compile(r"`([^`]*)`"))
 QUOTES = re.compile(r"[\"'`]")
 SHELL_TOOLS = ("Bash", "bash", "pwsh")
-ARG_KEYS = ("file_path", "notebook_path", "path", "pattern", "glob", "url", "query", "cd")  # never prompts or text
+ARG_KEYS = ("file_path", "notebook_path", "path", "pattern", "glob", "url", "query", "cd",  # never prompts or text
+            # which skill, subagent, recipient or action a non-shell tool called (names, not text)
+            "skill", "subagent_type", "to", "action", "name", "tool", "server")
 FLAG = "[flag]"
 FLUSH_TIMEOUT_S = 60
 VERIFY_TIMEOUT_S = 120

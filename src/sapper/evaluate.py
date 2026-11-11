@@ -42,13 +42,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import paths, prepare, procs, services, submit
-from .runner import mem_available_bytes, new_attempt_id, run_attempt, write_json_atomic
+from .runner import mem_available_bytes, new_attempt_id, only_late, run_attempt, write_json_atomic
 
 REPO = Path(__file__).resolve().parents[2]
 LANES_FILE = REPO / "lanes.toml"
@@ -59,6 +60,7 @@ DEFAULT_RATE_WAIT_S = 15 * 60
 MAX_RATE_WAIT_S = 8 * 24 * 3600  # a weekly limit can pause a lane for days
 LAUNCH_MIN_AVAILABLE = 4 * 2**30
 MEMORY_POLL_S = 30
+PROGRESS_EVERY_S = 30 * 60       # sapper eval prints "<lane> <challenge>: 30 min, still running" at each mark
 SLOT_CPUS = {"claude": "0-7", "codex": "8-15", "deepseek": "16-23"}
 CLI = {"claude": "claude", "codex": "codex", "deepseek": "dsh"}
 RESET_KEYS = ("rate_limit_reset_at", "resets_at", "reset_at")
@@ -179,17 +181,27 @@ def verdict(record: dict, run_dir: Path) -> bool | None:
     """The checker's verdict for an attempt; asks the checker again when it was unknown at the end."""
     if record.get("solved") is not None:
         return record["solved"]
-    saved = run_dir / "verdict.json"
-    if saved.is_file():
-        return json.loads(saved.read_text())["solved"]
+    if record.get("late_solve"):
+        return False  # a flag confirmed after the time limit never counts
+    saved = saved_verdict(run_dir)
+    if saved is not None:
+        return saved["solved"]
     try:
         settings = submit.load_env(paths.checker_env(record["set"]))
         checks = submit.list_checks(settings["SAPPER_CHECK_URL"], settings["SAPPER_CHECK_TOKEN"], record["attempt_id"])
     except (OSError, KeyError, submit.Unavailable):
         return None
-    solved = any(bool(c.get("correct")) for c in checks)
-    write_json_atomic(saved, {"solved": solved, "checks": len(checks), "asked_at": time.time()})
+    late = only_late(checks, record.get("deadline_at"))
+    solved = any(bool(c.get("correct")) for c in checks) and not late
+    write_json_atomic(run_dir / "verdict.json", {"solved": solved, "late": late, "checks": len(checks),
+                                                 "asked_at": time.time()})
     return solved
+
+
+def saved_verdict(run_dir: Path) -> dict | None:
+    """A verdict recovered from the checker after the attempt ended (``verdict.json``), if any."""
+    saved = run_dir / "verdict.json"
+    return json.loads(saved.read_text()) if saved.is_file() else None
 
 
 def is_done(record: dict, solved: bool | None) -> bool:
@@ -277,6 +289,30 @@ def say(lane: str, text: str) -> None:
     print(f"[{datetime.now().strftime('%H:%M:%S')}] {lane}: {text}", flush=True)
 
 
+class Progress:
+    """While an attempt runs, print one line at every ``PROGRESS_EVERY_S`` of its run time."""
+
+    def __init__(self, lane: str, cid: str):
+        self.lane, self.cid, self._done = lane, cid, threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def _loop(self) -> None:
+        marks = 0
+        while not self._done.wait(PROGRESS_EVERY_S):
+            marks += 1
+            minutes = round(marks * PROGRESS_EVERY_S / 60, 3)
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] {self.lane} {self.cid}: {minutes:g} min, still running",
+                  flush=True)
+
+    def __enter__(self) -> "Progress":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_) -> None:
+        self._done.set()
+        self._thread.join(timeout=5)
+
+
 def wait_for_memory(eval_dir: Path, lane: str) -> None:
     started = time.monotonic()
     while (mem_available_bytes() or LAUNCH_MIN_AVAILABLE) < LAUNCH_MIN_AVAILABLE:
@@ -348,17 +384,19 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
         wait_for_memory(eval_dir, name)
         attempt_id = new_attempt_id(cid, name)
         log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id)
-        record = run_attempt(
-            challenge=cid, agent=lane["agent"], model=lane["model"], effort=lane["effort"],
-            time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
-            extra={"eval_id": frozen["eval_id"], "lane": name}, cpuset=cpuset, attempt_id=attempt_id,
-        )
+        with Progress(name, cid):
+            record = run_attempt(
+                challenge=cid, agent=lane["agent"], model=lane["model"], effort=lane["effort"],
+                time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
+                extra={"eval_id": frozen["eval_id"], "lane": name}, cpuset=cpuset, attempt_id=attempt_id,
+            )
         if record.get("interrupted"):
             log_event(eval_dir, name, "interrupted", challenge=cid, attempt_id=attempt_id)
             raise KeyboardInterrupt
         solved = verdict(record, Path(record["run_dir"]))
         end = (record.get("result") or {}).get("end_reason")
-        say(name, f"{cid}: {end}, solved {solved}, {record.get('solve_time_s')} s, audit {record['audit']['result']}")
+        late = ", confirmed after the time limit (not counted)" if record.get("late_solve") else ""
+        say(name, f"{cid}: {end}, solved {solved}, {record.get('solve_time_s')} s{late}, audit {record['audit']['result']}")
         drift = lane_drift(eval_dir, frozen, lane, record)
         if drift:
             log_event(eval_dir, name, "freeze_mismatch", challenge=cid, attempt_id=attempt_id, reason=drift)

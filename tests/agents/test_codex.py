@@ -74,6 +74,28 @@ def test_other_items_are_listed_for_the_audit():
     assert s.tools.commands == ["apply_patch add /w/x.py", "WebSearch nyu ctf writeup", 'mcp s/t {"p": 1}']
 
 
+def test_unknown_item_types_are_recorded_not_dropped():
+    s = CodexStream("/w")
+    s.feed({"type": "item.started", "item": {"id": "d", "type": "collab_tool_call", "tool": "spawn_agent",
+                                             "status": "in_progress", "prompt": "look around"}})
+    s.feed({"type": "item.completed", "item": {"id": "d", "type": "collab_tool_call", "tool": "spawn_agent",
+                                               "status": "completed", "prompt": "look around"}})
+    s.feed({"type": "item.completed", "item": {"id": "e", "type": "reasoning", "text": "thinking"}})
+    s.feed({"type": "item.completed", "item": {"id": "f", "type": "todo_list", "items": []}})
+    assert s.tools.commands == ['collab_tool_call {"prompt": "look around", "tool": "spawn_agent"}']
+    assert s.tools.calls["d"].completed and s.tools.calls["d"].tool == "collab_tool_call"
+
+
+def test_a_429_notice_does_not_rerun_a_finished_attempt(tmp_path):
+    notice = '{"type":"error","message":"Reconnecting... 1/5 (unexpected status 429 Too Many Requests)"}'
+    r = CodexAdapter(make_fake(tmp_path)).run(make_spec(tmp_path, RECORDED[:3] + [notice] + RECORDED[3:]),
+                                              threading.Event())
+    assert r.end_reason == "finished", r.error
+    failed = RECORDED[:2] + [notice, '{"type":"turn.failed","error":{"message":"429 Too Many Requests"}}']
+    r = CodexAdapter(make_fake(tmp_path)).run(make_spec(tmp_path, failed, exit_code=1), threading.Event())
+    assert r.end_reason == "rate_limited"
+
+
 def test_usage_limit_is_recognised():
     s = CodexStream("/w")
     s.feed({"type": "error", "message": "You've hit your usage limit. Try again later."})
