@@ -244,8 +244,11 @@ class CodexAdapter:
                      "-c", f"hooks.PreToolUse=[{_toml_inline(hook)}]"]
         else:
             argv.append("--ephemeral")
-        if not self.apps:
+        if not self.apps or spec.kit:  # the tool study is no-web: apps (and web_run) off in every arm
             argv += ["--disable", "apps"]
+        if spec.kit:  # the tool study: unknown -c keys are errors, no update check, the kit's MCP server
+            argv += ["--strict-config", "-c", "check_for_update_on_startup=false"]
+            argv += mcp_overrides(spec.kit.mcp) if spec.kit.mcp else []
         argv += ["-C", str(spec.workdir),
                  "-c", f"service_tier={json.dumps(self.service_tier)}", "-c", 'web_search="disabled"']
         if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
@@ -262,7 +265,12 @@ class CodexAdapter:
         notes = {"cli": "codex", "cli_version": cli_version(self.executable, env),
                  "argv": json.dumps(argv[1:]), "service_tier": self.service_tier,
                  "cyber_access_program": self.cyber_access_program or "none",
-                 "subagents": "on" if self.subagents else "off", "codex_apps": "on" if self.apps else "off"}
+                 "subagents": "on" if self.subagents else "off",
+                 "codex_apps": "on" if self.apps and not spec.kit else "off"}
+        if spec.kit:
+            notes["kit"] = spec.kit.name
+            if spec.kit.mcp:
+                notes["mcp_server"] = spec.kit.mcp["name"]
         if self.subagents:
             (spec.log_dir / HOOKS_DIR).mkdir(parents=True, exist_ok=True)
         launch = argv
@@ -315,6 +323,16 @@ class CodexAdapter:
             cost_usd=None, error=error, capture_complete=complete, notes=notes,
             refused=refused, refused_evidence=evidence, infra_retry_s=round(stream.infra_retry_s, 3),
             **prices.usage_fields(by_model, stream.turn_completed and complete, source))
+
+
+def mcp_overrides(mcp: dict) -> list[str]:
+    """The kit's MCP server as ``-c mcp_servers.<name>.*`` overrides, with explicit start-up and call
+    timeouts (the call timeout a little above the proxy's own, so the proxy answers first)."""
+    key = f"mcp_servers.{mcp['name']}"
+    return ["-c", f"{key}.command={_toml_inline(mcp['command'])}", "-c", f"{key}.args={_toml_inline(mcp['args'])}",
+            "-c", f"{key}.env={_toml_inline(mcp['env'])}",
+            "-c", f"{key}.startup_timeout_sec={int(mcp['startup_timeout_s'])}",
+            "-c", f"{key}.tool_timeout_sec={int(mcp['call_timeout_s'] + 15)}"]
 
 
 def _toml_inline(value) -> str:

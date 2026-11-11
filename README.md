@@ -77,6 +77,17 @@ uv run sapper results build results/<name>      # an evaluation's final results 
 uv run pytest                                   # offline tests
 ```
 
+The tool study (Plan 006) has its own set, `tools` (tasks outside CTFTiny, records in `runs/tools/`), kits
+under [`tools/`](tools/) (`tools/<kit>/kit.toml`: card, wrappers, optional MCP server) and lanes in
+[`tools/lanes.toml`](tools/lanes.toml):
+
+```bash
+uv run sapper kits check --kit toy --concurrency 8   # acceptance per harness x kit (spends model quota)
+uv run sapper doctor --kits                          # one forced kit call per harness x kit
+uv run sapper eval --set tools --lanes sol-medium-fast-K0,sol-medium-fast-K1 --challenges <ids>
+uv run sapper results build results/tools-<name>     # paired kit-vs-K0 tables (config.toml: kind = "tools")
+```
+
 Run data goes to `/srv/sapper` (set `SAPPER_DATA_DIR` to change it): `work/<attempt>/` is the agent's folder,
 `runs/dev/<attempt>/attempt.json` the record, and `runs/dev/attempts.jsonl` one line per attempt.
 The flag checker's address and token are read from `~/.config/sapper/checker.env`.

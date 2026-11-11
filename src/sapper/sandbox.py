@@ -44,6 +44,8 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
     runtime, which lives in the frozen code's environment), shown read-only.
     ``private``: folders shown empty and writable, discarded afterwards (Codex's sessions
     folder when its subagents are on: this attempt's session, and no earlier one).
+    A tool-study attempt's kit (``spec.kit.read_only``: the kit folder, sapper's call recorders)
+    is shown read-only too: under a frozen evaluation it lives inside the data folder.
     """
     bwrap = bwrap_path()
     if bwrap is None:
@@ -56,7 +58,7 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
             "--bind", str(tmp), "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
             "--tmpfs", str(paths.data_dir()),
             "--bind", str(workdir), str(workdir), "--bind", str(run_dir), str(run_dir)]
-    for path in read_only:
+    for path in read_only + (spec.kit.read_only if spec.kit else ()):
         argv += ["--ro-bind", str(path), str(path)]
     for path in private:
         argv += ["--tmpfs", str(path)]

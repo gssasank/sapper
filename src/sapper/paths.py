@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 
 # Prepared challenge sets: the name used with the checker -> folder under benchmarks/.
-SET_DIRS = {"dev": "nyu-dev", "test": "test", "ctftiny": "ctftiny"}
+# "tools": the tool study's task pool (Plan 006), prepared by the kits work; never CTFTiny.
+SET_DIRS = {"dev": "nyu-dev", "test": "test", "ctftiny": "ctftiny", "tools": "tools"}
 
 
 def data_dir() -> Path:
@@ -20,8 +21,8 @@ def work_dir() -> Path:
 
 
 def runs_dir(set_name: str = "dev") -> Path:
-    """Run records: ``runs/ctftiny`` for CTFTiny evaluations, ``runs/dev`` for everything else."""
-    return data_dir() / "runs" / ("ctftiny" if set_name == "ctftiny" else "dev")
+    """Run records: ``runs/ctftiny`` for CTFTiny, ``runs/tools`` for the tool study, ``runs/dev`` for everything else."""
+    return data_dir() / "runs" / (set_name if set_name in ("ctftiny", "tools") else "dev")
 
 
 def config_dir() -> Path:
@@ -32,6 +33,8 @@ def checker_env(set_name: str = "dev") -> Path:
     """The check token for a set. CTFTiny has its own token, valid for ``ctftiny`` only."""
     if set_name == "ctftiny":
         return Path(os.environ.get("SAPPER_CHECKER_ENV_CTFTINY", config_dir() / "checker-ctftiny.env"))
+    if set_name == "tools" and os.environ.get("SAPPER_CHECKER_ENV_TOOLS"):
+        return Path(os.environ["SAPPER_CHECKER_ENV_TOOLS"])  # else the development token (it must allow "tools")
     return Path(os.environ.get("SAPPER_CHECKER_ENV", config_dir() / "checker.env"))
 
 

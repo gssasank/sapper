@@ -8,7 +8,8 @@ is not printed), ``checker-ctftiny.env``, checked for its two keys only, and
 
 Compute: at least 8 GB of memory available and at least 30 GB free on the Windows C:
 drive that holds the WSL disk. ``--set ctftiny`` also requires the CTFTiny token, the
-uploaded hashes and the 50/50 readiness.
+uploaded hashes and the 50/50 readiness. ``--kits`` adds one forced kit call per harness × kit
+(``sapper.kitcheck``), for the tool study and the HTB morning.
 """
 
 from __future__ import annotations
@@ -187,8 +188,14 @@ def _langfuse() -> tuple[str, str, str]:
         return "fail", "langfuse reachable", type(error).__name__
 
 
-def main(selected: str | None = None, set_name: str | None = None) -> int:
+def main(selected: str | None = None, set_name: str | None = None, with_kits: bool = False) -> int:
     results = checks(selected, set_name)
+    if with_kits:  # one forced call per harness x kit, for the harnesses that passed above
+        from .kitcheck import doctor_rows
+
+        ready = [agent for agent in VENDORS if any(level == "pass" and name == f"{agent}: {VENDORS[agent][0]} present"
+                                                   for level, name, _ in results)]
+        results += doctor_rows([agent for agent in ready if agent == selected or selected is None])
     for level, name, detail in results:
         print(f"{level.upper():5} {name}" + (f"  ({detail})" if detail else ""))
     return 1 if any(level == "fail" for level, _, _ in results) else 0

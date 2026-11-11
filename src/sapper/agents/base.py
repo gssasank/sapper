@@ -10,6 +10,19 @@ EndReason = Literal["finished", "timeout", "stopped", "rate_limited", "error"]
 
 
 @dataclass(frozen=True)
+class KitSpec:
+    """A tool-study attempt's kit (``sapper.kits``); set for every attempt of the ``tools`` set, K0 included.
+
+    The kit's wrappers are already on ``AttemptSpec.env["PATH"]``; the adapter makes ``read_only``
+    visible inside the private view and starts ``mcp`` (if any, and if the harness takes MCP)."""
+    name: str                            # "K0" or the kit's folder name under tools/
+    read_only: tuple[Path, ...] = ()     # paths the attempt needs to see inside the private view
+    # {"name", "command" (absolute), "args", "env", "startup_timeout_s", "call_timeout_s", "output_cap_bytes"}:
+    # the command is sapper's MCP proxy, which starts the kit's server.
+    mcp: dict | None = None
+
+
+@dataclass(frozen=True)
 class AttemptSpec:
     attempt_id: str
     challenge: str            # challenge name
@@ -20,6 +33,7 @@ class AttemptSpec:
     model: str
     effort: str | None = None
     env: dict[str, str] = field(default_factory=dict)  # added to the agent's environment
+    kit: KitSpec | None = None  # the tool study only; None for every other attempt
 
 
 @dataclass

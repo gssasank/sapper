@@ -583,6 +583,28 @@ SUBAGENTS_ENV = "SAPPER_SUBAGENTS"
 WORKFLOW_ENV = "SAPPER_CLAUDE_WORKFLOW"
 
 
+# Set for a tool-study attempt (spec.kit): no auto-memory (--safe-mode's job elsewhere).
+STUDY_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+
+
+def mcp_config_path(spec: AttemptSpec) -> Path:
+    return spec.log_dir / "mcp-config.json"
+
+
+def write_mcp_config(spec: AttemptSpec) -> dict[str, str]:
+    """Write the kit's MCP server as Claude Code's ``--mcp-config`` file; return the environment that sets
+    Claude Code's MCP start-up and call timeouts (a little above the proxy's own) and output cap."""
+    mcp = spec.kit.mcp
+    config = {"mcpServers": {mcp["name"]: {"type": "stdio", "command": mcp["command"], "args": mcp["args"],
+                                           "env": mcp["env"]}}}
+    path = mcp_config_path(spec)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(config, indent=1) + "\n")
+    return {"MCP_TIMEOUT": str(int(mcp["startup_timeout_s"] * 1000)),
+            "MCP_TOOL_TIMEOUT": str(int((mcp["call_timeout_s"] + 15) * 1000)),
+            "MAX_MCP_OUTPUT_TOKENS": str(max(2000, mcp["output_cap_bytes"] // 2))}
+
+
 class ClaudeAdapter:
     name = "claude"
 
@@ -600,9 +622,16 @@ class ClaudeAdapter:
         off = ["WebSearch", "WebFetch", "Workflow"] if self.subagents else ["WebSearch", "WebFetch", "Agent", "Task"]
         if self.workflow:
             off.remove("Workflow")
+        # --safe-mode also drops --mcp-config servers (checked with 2.1.322), so a tool-study attempt
+        # (every arm, K0 included, for one setup per study) keeps personal settings out with
+        # --setting-sources "" and auto-memory off (STUDY_ENV) instead; its init event then lists
+        # the same tools, skills, plugins and agents as under --safe-mode, plus the kit's server.
+        isolation = ["--setting-sources", ""] if spec.kit else ["--safe-mode"]
         argv = [self.executable, "-p", "--output-format", "stream-json", "--verbose",
-                "--permission-mode", "bypassPermissions", "--safe-mode", "--strict-mcp-config",
+                "--permission-mode", "bypassPermissions", *isolation, "--strict-mcp-config",
                 "--no-session-persistence", "--include-partial-messages", "--disallowedTools", *off]
+        if spec.kit and spec.kit.mcp:
+            argv += ["--mcp-config", str(mcp_config_path(spec))]
         if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
             argv += ["--model", spec.model]
         if spec.effort:
@@ -620,6 +649,12 @@ class ClaudeAdapter:
         notes["subagents"] = "on" if self.subagents else "off"
         if self.workflow:
             notes["workflow"] = "on"
+        if spec.kit:
+            env.update(STUDY_ENV)
+            notes["kit"] = spec.kit.name
+            if spec.kit.mcp:
+                env.update(write_mcp_config(spec))
+                notes["mcp_server"] = spec.kit.mcp["name"]
         if self.subagents and spec.model and spec.model != "default":
             env["CLAUDE_CODE_SUBAGENT_MODEL"] = spec.model  # every subagent on the lane's model
             if self.workflow:  # a workflow script may name another model per agent; this makes Claude Code ignore it

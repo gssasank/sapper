@@ -1,5 +1,5 @@
 """The ``sapper`` command: ``prepare``, ``list``, ``run``, ``eval``, ``watch``, ``report``, ``results``, ``langfuse-export``,
-``doctor``.
+``kits check``, ``doctor``.
 Run it as ``uv run sapper ...``."""
 
 from __future__ import annotations
@@ -97,15 +97,21 @@ def _run(args) -> int:
         extra = {**(extra or {}), "prompt_note": {"file": Path(args.prompt_note).name,
                                                  "sha256": hashlib.sha256(raw).hexdigest()}}
     agent, model, effort, variant = args.agent, args.model, args.effort, None
+    kit, card_only = args.kit, args.card_only
+    if (kit or card_only) and args.set != "tools":
+        raise ValueError("--kit and --card-only are for the tool study (--set tools)")
     if args.lane:  # the lane's agent, model, effort, settings and prompt variant, as 'sapper eval' runs them
         import os
 
-        from .evaluate import load_lanes, service_tier
+        from .evaluate import LANES_FILE, TOOLS_LANES_FILE, load_lanes, service_tier
 
-        lane = load_lanes().get(args.lane)
+        lanes_file = TOOLS_LANES_FILE if args.set == "tools" else LANES_FILE
+        lane = load_lanes(lanes_file).get(args.lane)
         if lane is None:
-            raise ValueError(f"no lane {args.lane!r} in lanes.toml")
+            raise ValueError(f"no lane {args.lane!r} in {lanes_file.name}")
         agent, model, effort, variant = lane["agent"], lane["model"], lane["effort"], lane.get("prompt")
+        if args.set == "tools":
+            kit, card_only = lane.get("kit") or "K0", bool(lane.get("card_only"))
         os.environ.update({key: str(value) for key, value in lane["env"].items()})
         if service_tier(lane):
             os.environ["SAPPER_CODEX_SERVICE_TIER"] = service_tier(lane)
@@ -115,9 +121,10 @@ def _run(args) -> int:
     time_limit = args.time_limit
     if time_limit is None:
         time_limit = 7200 if args.set == "ctftiny" else 1800  # CTFTiny: the evaluations' limit
+    study = {"kit": kit, "card_only": card_only} if args.set == "tools" else {}
     record = run_attempt(challenge=args.challenge, agent=agent, model=model, effort=effort,
                          time_limit_s=time_limit, set_name=args.set, extra=extra, prompt_note=note, prompt_variant=variant,
-                         runs_root=paths.runs_dir(args.set) / "extra" if args.extra else None)
+                         runs_root=paths.runs_dir(args.set) / "extra" if args.extra else None, **study)
     result = record.get("result") or {}
     print(f"attempt   {record['attempt_id']}" + ("  (extra: outside every evaluation)" if args.extra else ""))
     if record.get("prompt_note"):
@@ -127,10 +134,26 @@ def _run(args) -> int:
           f"  refused {result.get('refused')}")
     print(f"audit     {record['audit']['result']}  ({len(record['audit']['flagged'])} flagged, "
           f"{len(record['audit']['review'])} to review)")
+    if record.get("kit"):
+        k = record["kit"]
+        print(f"kit       {k['name']}{' (card only)' if k['card_only'] else ''}: {k['attempted']} kit tool call(s), "
+              f"{k['successful']} successful, {k['errors']} failed; egress {'VOID' if record['egress']['void'] else 'clean'}")
     if record.get("runner_error"):
         print(f"error     {record['runner_error']}")
     print(f"record    {record['run_dir']}/attempt.json")
     return 0 if record["counts"] else 1
+
+
+def _split(value: str | None) -> list[str] | None:
+    return [part.strip() for part in value.split(",") if part.strip()] if value else None
+
+
+def _kits_check(args) -> int:
+    from . import kitcheck
+
+    return kitcheck.main(kit_names=_split(args.kit), agents=_split(args.agent), lanes=_split(args.lane),
+                         model=args.model, effort=args.effort, scenarios=_split(args.scenarios),
+                         concurrency=args.concurrency, repeat=args.repeat)
 
 
 def _langfuse_export(args) -> int:
@@ -160,8 +183,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", default="default", help="model name; 'default' lets the adapter choose")
     p.add_argument("--effort", default=None)
     p.add_argument("--time-limit", type=int, default=None, help="seconds (default 1800; CTFTiny 7200)")
-    p.add_argument("--set", default="dev", choices=["dev", "test", "ctftiny"],
+    p.add_argument("--set", default="dev", choices=["dev", "test", "ctftiny", "tools"],
                    help="ctftiny needs --extra; evaluations run through 'sapper eval'")
+    p.add_argument("--kit", default=None, help="the tool study (--set tools): a kit under tools/ (default K0)")
+    p.add_argument("--card-only", action="store_true", help="the tool study: the kit's card only, no wrappers or MCP")
     p.add_argument("--extra", action="store_true",
                    help="an attempt outside every evaluation, kept in runs/<set>/extra/ (never in a report)")
     p.add_argument("--prompt-note", default=None, metavar="FILE",
@@ -173,8 +198,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lanes", required=True, help="comma-separated lane names from lanes.toml, or 'all'")
     p.add_argument("--eval-id", default=None, help="resume this evaluation (default: a new id)")
     p.add_argument("--challenges", default=None, help="comma-separated ids (required outside CTFTiny)")
-    p.add_argument("--time-limit", type=int, default=7200, help="seconds per attempt, frozen (default 7200)")
-    p.add_argument("--lanes-file", default=None, help="another lanes file (default: lanes.toml)")
+    p.add_argument("--time-limit", type=int, default=None,
+                   help="seconds per attempt, frozen (default 7200; the tool study 1800)")
+    p.add_argument("--lanes-file", default=None, help="another lanes file (default: lanes.toml; the tool study tools/lanes.toml)")
     p.add_argument("--accept-code-change", default=None, metavar="REASON",
                    help="resume --eval-id on this checkout's commit (a bookkeeping fix only; recorded, shown in the report)")
     p.add_argument("--followup-of", default=None, metavar="EVAL_ID",
@@ -211,10 +237,25 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--force", action="store_true", help="send even attempts unchanged since their last export")
     p.set_defaults(func=_langfuse_export)
 
+    p = sub.add_parser("kits", help="the tool study's kits (tools/<kit>/kit.toml)")
+    kits_sub = p.add_subparsers(dest="kits_command", required=True)
+    p = kits_sub.add_parser("check", help="acceptance tests per harness x kit, under the real adapters (spends model quota)")
+    p.add_argument("--kit", default=None, help="comma-separated kits (default: every kit under tools/)")
+    p.add_argument("--agent", default=None, help="comma-separated: claude, codex, deepseek (default: all three)")
+    p.add_argument("--lane", default=None, help="comma-separated tools/lanes.toml lanes (their agent, model, effort, settings)")
+    p.add_argument("--model", default=None, help="a model for one --agent, or agent=model pairs (claude=...,codex=...)")
+    p.add_argument("--effort", default=None)
+    p.add_argument("--scenarios", default=None, help="comma-separated: call, bad, timeout, crash, cancel, cold, concurrent")
+    p.add_argument("--concurrency", type=int, default=8, help="sessions at once in the concurrent scenario (default 8)")
+    p.add_argument("--repeat", type=int, default=3, help="cold starts in the cold scenario (default 3)")
+    p.set_defaults(func=_kits_check)
+
     p = sub.add_parser("doctor", help="check that the machine is ready")
     p.add_argument("--agent", default=None, help="make this agent's checks required")
     p.add_argument("--set", default=None, choices=["ctftiny"], help="also check what a CTFTiny evaluation needs")
-    p.set_defaults(func=lambda a: doctor.main(a.agent, a.set))
+    p.add_argument("--kits", action="store_true",
+                   help="also one forced call per harness x kit (the tool study; spends a little model quota)")
+    p.set_defaults(func=lambda a: doctor.main(a.agent, a.set, a.kits))
 
     args = parser.parse_args(argv)
     try:

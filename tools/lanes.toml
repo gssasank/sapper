@@ -1,0 +1,147 @@
+# The tool study's lanes (Plan 006): `uv run sapper eval --set tools --lanes ... --challenges ...` reads this
+# file. A lane is one harness setup (agent, model, effort, settings) with one arm: `kit` names a kit under
+# tools/ ("K0" = the control: the study prompt, no card) and `card_only = true` gives the card without the
+# wrappers or the MCP server. Lanes with the same agent, model, effort and env are paired against their K0
+# lane in the results. A kit lane runs only on tasks whose category the kit lists (kit.toml `categories`).
+# Fixed for every lane: Codex apps (and web) off; Claude WebSearch/WebFetch off; no subagents.
+
+# Pilot step 1 (owner, D2): GPT-6 Sol medium on the priority (fast) tier, Daybreak Blue.
+[[lane]]
+name = "sol-medium-fast-K0"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
+kit = "K0"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_CODEX_APPS = "off" }  # owner's fast-mode exception (Plan 006 D2)
+
+[[lane]]
+name = "sol-medium-fast-K1"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
+kit = "K1"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_CODEX_APPS = "off" }
+
+[[lane]]
+name = "sol-medium-fast-K1-card"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
+kit = "K1"
+card_only = true
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_CODEX_APPS = "off" }
+
+[[lane]]
+name = "sol-medium-fast-K2"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
+kit = "K2"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_CODEX_APPS = "off" }
+
+[[lane]]
+name = "sol-medium-fast-K2-card"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
+kit = "K2"
+card_only = true
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_CODEX_APPS = "off" }
+
+[[lane]]
+name = "sol-medium-fast-K3"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
+kit = "K3"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_CODEX_APPS = "off" }
+
+# Pilot step 2: Opus 5.5 high.
+[[lane]]
+name = "opus-high-K0"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+kit = "K0"
+
+[[lane]]
+name = "opus-high-K1"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+kit = "K1"
+
+[[lane]]
+name = "opus-high-K1-card"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+kit = "K1"
+card_only = true
+
+[[lane]]
+name = "opus-high-K2"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+kit = "K2"
+
+[[lane]]
+name = "opus-high-K2-card"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+kit = "K2"
+card_only = true
+
+[[lane]]
+name = "opus-high-K3"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+kit = "K3"
+
+# Pilot step 3: DeepSeek flash at max effort (wrappers only: DeepSeek Harness takes no MCP servers).
+[[lane]]
+name = "flash-max-K0"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+kit = "K0"
+
+[[lane]]
+name = "flash-max-K1"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+kit = "K1"
+
+[[lane]]
+name = "flash-max-K1-card"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+kit = "K1"
+card_only = true
+
+[[lane]]
+name = "flash-max-K2"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+kit = "K2"
+
+[[lane]]
+name = "flash-max-K2-card"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+kit = "K2"
+card_only = true
+
+[[lane]]
+name = "flash-max-K3"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+kit = "K3"
