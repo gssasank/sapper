@@ -19,11 +19,26 @@ def run_tool(tmp_path, *args, cap=100, timeout=5):
 def test_output_is_capped_and_kept(tmp_path):
     done = run_tool(tmp_path, sys.executable, "-c", "print('x' * 1000); raise SystemExit(3)")
     assert done.returncode == 3
-    assert "output cut at 100 of 1001 bytes" in done.stdout
+    assert "output shown 100 of 1001 bytes" in done.stdout
     full = done.stdout.split("full output: ")[1].strip().rstrip("]")
     assert Path(full).read_text().startswith("x" * 1000)
     record = json.loads((tmp_path / "log").read_text())
     assert record["exit"] == 3 and record["truncated"] and record["out_bytes"] == 1001
+
+
+def test_output_held_back_after_the_deadline_is_kept(tmp_path):
+    """A reader that stalls past the deadline: what was not shown stays in the file, and the path is printed."""
+    import time
+    env = {"PATH": "/usr/bin:/bin", "SAPPER_TOOL_CACHE": str(tmp_path / "cache")}
+    proc = subprocess.Popen([sys.executable, "-I", str(RUN_TOOL), "--name", "t", "--timeout", "0.5", "--cap",
+                             "10000000", "--", sys.executable, "-c",
+                             "import sys,time; sys.stdout.write('x'*300000); sys.stdout.flush(); time.sleep(30)"],
+                            stdout=subprocess.PIPE, env=env)
+    time.sleep(2)  # the wrapper is blocked on this full pipe while its deadline passes
+    out = proc.communicate(timeout=60)[0].decode()
+    assert proc.returncode == 124
+    note = out.split("full output: ")[1].split("]")[0].strip()
+    assert Path(note).stat().st_size > out.count("x") > 0  # kept, and holds more than was shown
 
 
 def test_timeout_kills_the_process_group(tmp_path):

@@ -157,9 +157,9 @@ def main(argv: list[str]) -> int:
         record["out_bytes"] = len(data)
         if shown and last != b"\n":
             emit(b"\n")
-        if len(data) > args.cap:
+        if len(data) > shown:  # past the cap, or held back after the deadline or a closed reader
             record["truncated"] = True
-            emit(f"[{args.name}: output cut at {args.cap} of {len(data)} bytes; full output: {out_name}]\n".encode())
+            emit(f"[{args.name}: output shown {shown} of {len(data)} bytes; full output: {out_name}]\n".encode())
         else:
             os.unlink(out_name)
         if record["timed_out"]:
