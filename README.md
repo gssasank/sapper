@@ -1,13 +1,15 @@
 # Sapper
 
-Sapper is a harness in which AI agents solve capture-the-flag (CTF) security challenges.
-It runs Claude and GPT coding agents side by side, checks every flag before it counts, and keeps a full record of each attempt.
+Sapper is a meta-harness in which AI agents solve capture-the-flag (CTF) security challenges.
+It runs Claude, GPT, and DeepSeek agents through Claude Code, Codex, and DeepSeek Harness,
+checks every flag before it counts, and keeps a full record of each attempt.
+
+![Sapper — an illustrated trench map with a French château](assets/sapper-banner.png)
 
 ## Status
 
-Early. The runner core works: it prepares NYU CTF Bench development-split challenges, runs one agent on one
-challenge, stops it on the first correct flag, times it, and audits what it did. Only a fake agent ships so far;
-the Claude, Codex and DeepSeek adapters are being built.
+The runner prepares NYU CTF Bench development-split challenges, runs Claude, Codex, or DeepSeek on a
+challenge, stops it on the first correct flag, times it, and audits what it did.
 
 ## Usage
 
