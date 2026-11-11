@@ -22,6 +22,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -108,42 +109,50 @@ def main(argv: list[str]) -> int:
                 print(f"{args.name}: {record['error']}", file=sys.stderr)
                 return 127
             # Output is passed on as it comes (up to the cap), so a slow tool shows progress at once; all of it
-            # also goes to the file.
-            deadline = time.monotonic() + args.timeout
-            shown, last, reader_gone = 0, b"", False
+            # also goes to the file. The deadline is a timer of its own, so a stalled reader cannot hold it off.
+            expired = threading.Event()
+
+            def on_deadline():
+                expired.set()
+                kill_tree(proc.pid)
+
+            timer = threading.Timer(args.timeout, on_deadline)
+            timer.daemon = True
+            timer.start()
+            shown, last, reader_gone, drain_until = 0, b"", False, None
             try:
                 while True:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        raise subprocess.TimeoutExpired(command, args.timeout)
-                    ready, _, _ = select.select([proc.stdout], [], [], min(left, 1.0))
+                    if expired.is_set() and drain_until is None:
+                        drain_until = time.monotonic() + 5  # read what the killed tool left in the pipe, briefly
+                    if drain_until is not None and time.monotonic() > drain_until:
+                        break
+                    ready, _, _ = select.select([proc.stdout], [], [], 0.5)
                     if not ready:
                         continue
                     chunk = os.read(proc.stdout.fileno(), 65536)
                     if not chunk:
                         break
                     out.write(chunk)
-                    if shown < args.cap and not reader_gone:
+                    if shown < args.cap and not reader_gone and not expired.is_set():
                         part = chunk[: args.cap - shown]
                         reader_gone = not emit(part)
                         shown += len(part)
                         last = part[-1:]
-                code = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                record["timed_out"] = True
-                kill_tree(proc.pid)
-                proc.wait()
-                code = 124
+                code = proc.wait()
             except KeyboardInterrupt:
                 kill_tree(proc.pid)
                 proc.wait()
                 record["error"] = "interrupted"
                 code = 130
             finally:
+                timer.cancel()
                 if proc.poll() is None:
                     kill_tree(proc.pid)
                     proc.wait()
                 proc.stdout.close()
+            if expired.is_set():
+                record["timed_out"] = True
+                code = 124
         data = Path(out_name).read_bytes()
         record["out_bytes"] = len(data)
         if shown and last != b"\n":
