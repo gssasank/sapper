@@ -75,8 +75,11 @@ class Session:
             # Bounded heap (several attempts may run at once); quiet JDK warnings about sun.misc.Unsafe.
             # Headless: inside an attempt's view there is no X server even when DISPLAY is set.
             os.environ.pop("DISPLAY", None)
+            # Start-up dominates small calls, and several attempts may run at once: C1-only JIT, serial GC
+            # and at most RE_CPU (default 2) analysis threads per call.
             launcher.add_vmargs(f"-Xmx{os.environ.get('RE_JAVA_HEAP', '3g')}", "--sun-misc-unsafe-memory-access=allow",
-                                "-Djava.awt.headless=true")
+                                "-Djava.awt.headless=true", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC",
+                                f"-Dcpu.core.limit={os.environ.get('RE_CPU', '2')}")
             launcher.start()
         self.context = pyghidra.open_program(str(self.binary), project_location=str(self.folder),
                                              project_name="p", analyze=False)
@@ -89,7 +92,7 @@ class Session:
             tx = self.program.startTransaction("options")
             try:
                 options = self.program.getOptions("Analyzers")
-                for slow in ("Decompiler Parameter ID", "Aggressive Instruction Finder"):
+                for slow in ("Decompiler Parameter ID", "Aggressive Instruction Finder", "Decompiler Switch Analysis"):
                     if options.contains(slow):
                         options.setBoolean(slow, False)
             finally:

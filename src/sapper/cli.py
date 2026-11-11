@@ -114,8 +114,9 @@ def _run(args) -> int:
         if lane is None:
             raise ValueError(f"no lane {args.lane!r} in {lanes_file.name}")
         agent, model, effort, variant = lane["agent"], lane["model"], lane["effort"], lane.get("prompt")
-        if args.set == "tools":
-            kit, card_only = lane.get("kit") or "K0", bool(lane.get("card_only"))
+        if args.set == "tools":  # an explicit --kit / --card-only wins over the lane's
+            kit = args.kit or lane.get("kit") or "K0"
+            card_only = args.card_only or bool(lane.get("card_only"))
         os.environ.update({key: str(value) for key, value in lane["env"].items()})
         if service_tier(lane):
             os.environ["SAPPER_CODEX_SERVICE_TIER"] = service_tier(lane)
