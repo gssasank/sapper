@@ -109,7 +109,8 @@ class Session:
 
     def is_library(self, func) -> bool:
         """Thunks, imports, language runtimes, and functions Function ID matched to a library."""
-        if func.isThunk() or func.isExternal() or func.getName().startswith(RUNTIME_PREFIXES):
+        if func.isThunk() or func.isExternal() or func.getName().startswith(RUNTIME_PREFIXES) \
+                or func.getName(True).startswith(RUNTIME_PREFIXES):
             return True
         plate = self.program.getListing().getComment(self.plate_type(), func.getEntryPoint()) or ""
         return "Library Function" in plate
@@ -136,7 +137,7 @@ class Session:
         if target.lower().startswith("0x"):
             func = fm.getFunctionContaining(self.flat.toAddr(int(target, 16)))
             return [func] if func else []
-        exact = [f for f in self.functions() if f.getName() == target]
+        exact = [f for f in self.functions() if target in (f.getName(), f.getName(True))]
         if exact:
             return exact
         if re.fullmatch(r"[0-9a-fA-F]{4,16}", target):
@@ -144,7 +145,7 @@ class Session:
             if func:
                 return [func]
         lowered = target.lower()
-        return [f for f in self.functions() if lowered in f.getName().lower()]
+        return [f for f in self.functions() if lowered in f.getName(True).lower()]
 
     def find_main(self):
         mains = [f for f in self.functions() if f.getName() in ("main", "main.main") and not f.isThunk()]
@@ -241,7 +242,7 @@ def overview(binary: Path, top: int) -> int:
             callees = s.callee_names(func)
             notable = [c for c in callees if c in INTERESTING_CALLS]
             texts = [t[:40] for t in by_func.get(func.getName(), [])[:2]]
-            print(f"{str(func.getEntryPoint()):>12}  {func.getName()[:32]:32} {func.getBody().getNumAddresses():>6} "
+            print(f"{str(func.getEntryPoint()):>12}  {func.getName(True)[-32:]:32} {func.getBody().getNumAddresses():>6} "
                   f"{len(s.caller_names(func)):>7}  {', '.join(notable[:6])}{' | ' if texts else ''}"
                   f"{' ; '.join(texts)}")
 
@@ -258,10 +259,10 @@ def decomp(binary: Path, targets: list[str], max_lines: int, disasm: bool, xrefs
     with Session(binary) as s:
         if listing is not None:
             pattern = listing.lower()
-            hits = [f for f in s.functions() if pattern in f.getName().lower() and not f.isExternal()]
+            hits = [f for f in s.functions() if pattern in f.getName(True).lower() and not f.isExternal()]
             print(f"{len(hits)} functions matching {listing!r} (first 200):")
             for func in hits[:200]:
-                print(f"{str(func.getEntryPoint()):>12}  {func.getName()}  size {func.getBody().getNumAddresses()}")
+                print(f"{str(func.getEntryPoint()):>12}  {func.getName(True)}  size {func.getBody().getNumAddresses()}")
             return 0
         status = 0
         for target in targets:
@@ -274,7 +275,7 @@ def decomp(binary: Path, targets: list[str], max_lines: int, disasm: bool, xrefs
                 print(f"// {target}: {len(funcs)} functions match; showing the first. Others: "
                       + ", ".join(f"{f.getName()}@{f.getEntryPoint()}" for f in funcs[1:20]))
             func = funcs[0]
-            print(f"// {func.getName()} @ {func.getEntryPoint()}  size {func.getBody().getNumAddresses()}")
+            print(f"// {func.getName(True)} @ {func.getEntryPoint()}  size {func.getBody().getNumAddresses()}")
             print(f"// called by: {', '.join(s.caller_names(func)[:15]) or '-'}")
             print(f"// calls: {', '.join(s.callee_names(func)[:25]) or '-'}")
             if xrefs:

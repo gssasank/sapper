@@ -23,8 +23,11 @@ DB = Path(os.environ.get("SAPPER_LIBC_DB") or ROOT / "libc-database")
 
 def build_id(path: Path) -> str | None:
     """The GNU build ID of an ELF file, read with the standard library only."""
+    return build_id_bytes(path.read_bytes())
+
+
+def build_id_bytes(data: bytes) -> str | None:
     import struct
-    data = path.read_bytes()
     if data[:4] != b"\x7fELF":
         return None
     is64, little = data[4] == 2, data[5] == 1

@@ -33,6 +33,10 @@ def _list(_args) -> int:
 
 
 def _prepare(args) -> int:
+    if args.set == "tools":
+        from . import pool
+        index = pool.prepare_pool(args.names or None, pull_images=not args.no_pull)
+        return 0 if index["challenges"] else 1
     names = ["--all"] if args.all else args.names
     if args.set == "ctftiny" and not names:
         raise ValueError("name CTFTiny challenges or use --all")
@@ -168,7 +172,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("prepare", help="prepare challenges (development split with no names: refresh the index)")
     p.add_argument("names", nargs="*")
-    p.add_argument("--set", default="dev", choices=["dev", "ctftiny"])
+    p.add_argument("--set", default="dev", choices=["dev", "ctftiny", "tools"],
+                   help="tools: the tool study's pool and tuning set from tools/pool.toml (names: a subset)")
     p.add_argument("--all", action="store_true", help="prepare every challenge of the set")
     p.add_argument("--no-pull", action="store_true", help="do not pull server images")
     p.set_defaults(func=_prepare)
