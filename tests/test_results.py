@@ -190,7 +190,8 @@ def test_twins_compare_each_lane_with_its_baseline_twin(result_set, tmp_path):
         evaluate.run_lane(eval_dir, frozen, lane, 0, None)
     (path,) = [p for p in (eval_dir / "attempts").glob("*/attempt.json") if json.loads(p.read_text())["lane"] == "fake-a-par"]
     record = json.loads(path.read_text())
-    record["result"].setdefault("notes", {}).update(subagents_started="2", subagent_tool_calls="5")
+    record["result"].setdefault("notes", {}).update(subagents_started="2", subagent_tool_calls="5",
+                                                       workflow="on", workflows_started="1")
     path.write_text(json.dumps(record))
     folder = tmp_path / "results" / "test-par"
     folder.mkdir(parents=True)
@@ -202,13 +203,21 @@ def test_twins_compare_each_lane_with_its_baseline_twin(result_set, tmp_path):
     a, b = twins["fake-a-par"], twins["fake-b-par"]
     assert (a["twin"], a["solved"], a["twin_solved"], a["both_solved"]) == ("fake-a", "1", "1", "1")
     assert (a["attempts"], a["attempts_with_subagents"], a["subagents_started"], a["subagent_tool_calls"]) == ("1", "1", "2", "5")
+    assert a["workflows_started"] == "1"
     assert (b["both_solved"], b["median_s"], b["attempts_with_subagents"]) == ("0", "", "")  # no notes: subagents off
     readme = files["README.md"]
     assert "## Compared with the baseline twins" in readme and "| fake-a-par | fake-a | 1/1 / 1/1 | 1 |" in readme
-    assert "| 1/1 | 2 | 5 | 0 / 0 |" in readme and "Audit notes: Every flag was a false positive." in readme
+    assert "| 1/1 | 2 | 5 | 1 | 0 / 0 |" in readme and "| – | – | – | – | 0 / 0 |" in readme and "Audit notes: Every flag was a false positive." in readme
     assert not any((result_set / name).exists() for name in results.OUTPUTS)  # nothing written into the baseline set
 
     (folder / "config.toml").write_text('set = "test"\nevals = ["ev-par"]\nlanes = ["fake-a-par", "fake-b-par"]\n'
                                         '[twins]\nbaseline = "../test-set"\nsuffix = "-x"\n')
     with pytest.raises(ValueError, match="no twin"):
         results.build(folder)
+
+    # A twin named in [twins.lanes] is used where the suffix rule finds none.
+    (folder / "config.toml").write_text('set = "test"\nevals = ["ev-par"]\nlanes = ["fake-a-par", "fake-b-par"]\n'
+                                        '[twins]\nbaseline = "../test-set"\nsuffix = "-x"\n'
+                                        '[twins.lanes]\nfake-a-par = "fake-a"\nfake-b-par = "fake-b"\n')
+    twins = {row["lane"]: row for row in csv.DictReader(io.StringIO(results.build(folder)["twins.csv"]))}
+    assert (twins["fake-a-par"]["twin"], twins["fake-b-par"]["twin"]) == ("fake-a", "fake-b")

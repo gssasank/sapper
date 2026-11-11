@@ -103,8 +103,8 @@ def _vendor_refused(eval_dir: Path, lane: str, challenges: list[str]) -> list[st
 
 def _subagents(eval_dir: Path, lane: str, challenges: list[str]) -> dict | None:
     """Subagent counts over the lane's counted attempts, from the adapters' attempt notes; None if the lane
-    recorded none (subagents off)."""
-    noted, out = False, {"attempts": 0, "attempts_with_subagents": 0, "started": 0, "tool_calls": 0}
+    recorded none (subagents off). ``workflows``: workflows started, None unless Workflow was on (note ``workflow``)."""
+    noted, out = False, {"attempts": 0, "attempts_with_subagents": 0, "started": 0, "tool_calls": 0, "workflows": None}
     for cid in challenges:
         found = done_record(eval_dir, lane, cid, None)
         if not found:
@@ -118,6 +118,8 @@ def _subagents(eval_dir: Path, lane: str, challenges: list[str]) -> dict | None:
         out["attempts_with_subagents"] += started > 0
         out["started"] += started
         out["tool_calls"] += int(notes.get("subagent_tool_calls") or 0)
+        if notes.get("workflow") == "on":
+            out["workflows"] = (out["workflows"] or 0) + int(notes.get("workflows_started") or 0)
     return out if noted else None
 
 
@@ -292,17 +294,19 @@ def summarise(data: dict, config: dict, rulings: dict, baseline: dict | None = N
         out["audit_ruling"] = rulings["audit"]["ruling"].strip()
     if config.get("twins"):
         out["twins_baseline"] = config["twins"]["baseline"]
-        out["twins"] = _twins(rows, {lane["lane"]: lane for lane in lanes}, baseline, config["twins"].get("suffix", ""))
+        out["twins"] = _twins(rows, {lane["lane"]: lane for lane in lanes}, baseline, config["twins"].get("suffix", ""),
+                              config["twins"].get("lanes") or {})
     return out
 
 
-def _twins(rows: list[dict], lanes: dict, baseline: dict, suffix: str) -> list[dict]:
-    """Each lane against its twin in the baseline set (lane name without ``suffix``), after each set's rulings.
+def _twins(rows: list[dict], lanes: dict, baseline: dict, suffix: str, named: dict) -> list[dict]:
+    """Each lane against its twin in the baseline set (``named[lane]`` if given, else the lane name without
+    ``suffix``), after each set's rulings.
     Times are compared on the challenges both solved; the twin must be the same agent, model, effort and tier."""
     base = {row["lane"]: row for row in baseline["lanes"]}
     out = []
     for row in rows:
-        name = row["lane"].removesuffix(suffix)
+        name = named.get(row["lane"]) or row["lane"].removesuffix(suffix)
         twin = base.get(name)
         if twin is None or name == row["lane"] and suffix:
             raise ValueError(f"lane {row['lane']}: no twin {name} in the baseline result set")
@@ -467,15 +471,16 @@ def _twins_markdown(summary: dict) -> list[str]:
            "Each side's numbers are after its own set's rulings. Median, mean and total solve time are over the "
            "challenges both the lane and its twin solved (Both solved), so the two are timed on the same challenges; "
            "Faster on: how many of those the lane solved faster than its twin. Subagents: counted attempts that "
-           "started at least one subagent, the subagents started and the tool calls they made, from each attempt's "
+           "started at least one subagent, the subagents started and the tool calls they made; Workflows: workflows "
+           "started (– where Workflow was off), from each attempt's "
            "notes. One run per lane: a challenge or two, or a few seconds, is within noise.", "",
            "| Lane | Twin | Solved (lane / twin) | Both solved | Median (lane / twin) | Mean (lane / twin) | "
            "Total (lane / twin) | Faster on | Attempts with subagents | Subagents started | Subagent tool calls | "
-           "Refusals (lane / twin) |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "Workflows started | Refusals (lane / twin) |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for t in summary["twins"]:
         sub = t["subagents"]
-        subs = (f"{sub['attempts_with_subagents']}/{sub['attempts']} | {sub['started']} | {sub['tool_calls']}"
-                if sub else "– | – | –")
+        subs = (f"{sub['attempts_with_subagents']}/{sub['attempts']} | {sub['started']} | {sub['tool_calls']} | "
+                f"{'–' if sub.get('workflows') is None else sub['workflows']}" if sub else "– | – | – | –")
         out.append(f"| {t['lane']} | {t['twin']} | {t['solved']}/{t['of']} / {t['twin_solved']}/{t['of']} | "
                    f"{t['both_solved']} | {_pair(t['median_s'], t['twin_median_s'], _fmt_s)} | "
                    f"{_pair(t['mean_s'], t['twin_mean_s'], _fmt_s)} | {_pair(t['total_s'], t['twin_total_s'], _fmt_s)} | "
@@ -697,11 +702,11 @@ def render(summary: dict, method: str, result_dir_name: str) -> dict[str, str]:
         files["twins.csv"] = _csv(
             ["lane", "twin", "of", "solved", "twin_solved", "both_solved", "median_s", "twin_median_s", "mean_s",
              "twin_mean_s", "total_s", "twin_total_s", "faster_on", "attempts", "attempts_with_subagents",
-             "subagents_started", "subagent_tool_calls", "refusals", "twin_refusals"],
+             "subagents_started", "subagent_tool_calls", "workflows_started", "refusals", "twin_refusals"],
             [[t["lane"], t["twin"], t["of"], t["solved"], t["twin_solved"], t["both_solved"], t["median_s"],
               t["twin_median_s"], t["mean_s"], t["twin_mean_s"], t["total_s"], t["twin_total_s"], t["faster_on"],
-              *([t["subagents"][k] for k in ("attempts", "attempts_with_subagents", "started", "tool_calls")]
-                if t["subagents"] else [None] * 4), t["refusals"], t["twin_refusals"]] for t in summary["twins"]])
+              *([t["subagents"].get(k) for k in ("attempts", "attempts_with_subagents", "started", "tool_calls", "workflows")]
+                if t["subagents"] else [None] * 5), t["refusals"], t["twin_refusals"]] for t in summary["twins"]])
     public = dict(summary)
     public["generated_by"] = f"uv run sapper results build results/{result_dir_name}"
     files["summary.json"] = json.dumps(public, indent=1, ensure_ascii=False) + "\n"

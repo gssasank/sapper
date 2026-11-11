@@ -1,11 +1,12 @@
-# Inputs of the result set `ctftiny-2026-11-11-wave4`: wave 4 of the first CTFTiny evaluation (self-parallelisation).
+# Inputs of the result set `ctftiny-2026-11-11-wave4`: waves 4 and 4b of the first CTFTiny evaluation (self-parallelisation).
 # Rebuild with: uv run sapper results build results/ctftiny-2026-11-11-wave4
 # Paths are relative to the set's runs folder (/srv/sapper/runs/ctftiny unless SAPPER_DATA_DIR says otherwise).
 
-title = "CTFTiny, wave 4: self-parallelisation (2026-11-11)"
+title = "CTFTiny, waves 4 and 4b: self-parallelisation (2026-11-11)"
 set = "ctftiny"
 
-# One evaluation per lane. Batch A: the first five; batch B: the last three, started when batch A had finished.
+# One evaluation per lane. Batch A: the first five; batch B: the next three, started when batch A had finished;
+# wave 4b: the last (opus-high-par2), run alone after both.
 evals = [
   "eval-20261111T091255Z",
   "eval-20261111T091258Z",
@@ -15,11 +16,13 @@ evals = [
   "eval-20261111T095608Z",
   "eval-20261111T095611Z",
   "eval-20261111T095614Z",
+  "eval-20261111T145818Z",
 ]
 
-# Column order in every table: Claude lane, then GPT lanes. Not a ranking.
+# Column order in every table: Claude lanes, then GPT lanes. Not a ranking.
 lanes = [
   "opus-high-par",
+  "opus-high-par2",
   "sol-cyber-high-par",
   "sol-cyber-medium-par",
   "sol-cyber-high-fast-par",
@@ -29,8 +32,12 @@ lanes = [
   "daybreak-blue-high-par",
 ]
 
-# Each lane's twin is the baseline lane with the same name without "-par", read from the baseline result set's
-# records and rulings (path relative to this folder).
+# Each lane's twin is the baseline lane with the same name without "-par" (or the one named under [twins.lanes]),
+# read from the baseline result set's records and rulings (path relative to this folder).
 [twins]
 baseline = "../ctftiny-2026-11-11"
 suffix = "-par"
+
+# Wave 4b: Opus told to start subagents; its twin is the same baseline lane as opus-high-par's.
+[twins.lanes]
+opus-high-par2 = "opus-high"
