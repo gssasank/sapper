@@ -252,7 +252,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("doctor", help="check that the machine is ready")
     p.add_argument("--agent", default=None, help="make this agent's checks required")
-    p.add_argument("--set", default=None, choices=["ctftiny"], help="also check what a CTFTiny evaluation needs")
+    p.add_argument("--set", default=None, choices=["ctftiny", "tools"],
+                   help="also check what a CTFTiny or tool-study evaluation needs")
     p.add_argument("--kits", action="store_true",
                    help="also one forced call per harness x kit (the tool study; spends a little model quota)")
     p.set_defaults(func=lambda a: doctor.main(a.agent, a.set, a.kits))
