@@ -238,7 +238,8 @@ def test_codex_run_reads_the_hook_records(tmp_path):
     assert r.notes["subagents"] == "off" and r.notes["codex_apps"] == "on" and "hook_records" not in r.notes
 
 
-def test_sandbox_private_folders_are_empty_tmpfs(tmp_path):
+def test_sandbox_private_folders_are_empty_tmpfs(tmp_path, monkeypatch):
+    monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")  # CI has no bwrap; only the argv is checked
     sp = AttemptSpec("a1", "toy", tmp_path / "work", tmp_path / "run" / "agent", "p", 60, "m")
     sp.workdir.mkdir()
     argv = sandbox.wrap(sp, private=(Path("/home/u/.codex/sessions"),))
