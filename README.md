@@ -34,8 +34,9 @@ Codex reports no usage. With one run per lane, lanes whose intervals overlap are
 | daybreak-blue-high | gpt-daybreak-blue-latest | high | standard | 50/50 (46–50) (c) | 41.6 s | 62.2 s | 39.7 s | 52.7 min | n/a | 0 |
 | flash-max | deepseek-flash | max | – | 50/50 (46–50) | 36.1 s | 1.9 min | 30.5 s | 1.66 h | $0.77 spent | 0 |
 
-Full results, the per-challenge grid, the refusal follow-up, the repeated runs, the method and its limits:
-[`results/ctftiny-2026-11-11`](results/ctftiny-2026-11-11/README.md). How results are generated: [`results/`](results/README.md).
+Full results, the ranking per category, the per-challenge grid, the refusal follow-up, the repeated runs, the
+method and its limits: [`results/ctftiny-2026-11-11`](results/ctftiny-2026-11-11/README.md). How results are
+generated: [`results/`](results/README.md).
 
 ## Usage
 
