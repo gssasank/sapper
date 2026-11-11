@@ -12,6 +12,9 @@ The scenario is chosen by ``spec.model``:
 - ``orphan``: starts a detached ``sleep`` in its own session, then idles; the
   runner's marker sweep must kill it.
 - ``idle``: idles until stopped or out of time.
+- ``rate-limited-once``: the first time (no file at ``SAPPER_FAKE_RATE_LIMIT_FILE``), lists
+  its folder and ends ``rate_limited`` with a reset time 2 s away, as a vendor usage limit
+  would; after that it behaves like ``wrong-then-right``.
 
 It behaves like a real adapter: each command runs in its own process group with
 ``spec.env`` added, the transcript is written to ``spec.log_dir`` one JSON line per
@@ -26,6 +29,7 @@ import os
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 from ..procs import stop_group
 from .base import AttemptResult, AttemptSpec
@@ -43,6 +47,7 @@ def _commands(scenario: str) -> list[str]:
                        IDLE],
         "orphan": ["setsid nohup sleep 3600 >/dev/null 2>&1 &", IDLE],
         "idle": [IDLE],
+        "rate-limited-once": ["ls"],
     }
     if scenario not in scenarios:
         raise ValueError(f"unknown fake scenario {scenario!r}; choose from {sorted(scenarios)}")
@@ -60,13 +65,22 @@ class FakeAdapter:
         commands: list[str] = []
         end_reason = "finished"
         env = {**os.environ, **spec.env}
+        scenario, notes = spec.model, {"scenario": spec.model}
+        if scenario == "rate-limited-once":
+            marker = Path(os.environ["SAPPER_FAKE_RATE_LIMIT_FILE"])
+            if marker.exists():
+                scenario = "wrong-then-right"
+            else:
+                marker.write_text("limited once\n")
+                end_reason = "rate_limited"
+                notes["rate_limit_reset_at"] = str(time.time() + 2)
         with transcript.open("a") as log:
             def event(**fields):
                 log.write(json.dumps({"time": time.time(), **fields}) + "\n")
                 log.flush()
 
             event(type="prompt", text=spec.prompt)
-            for command in _commands(spec.model):
+            for command in _commands(scenario):
                 if stop.is_set():
                     end_reason = "stopped"
                     break
@@ -87,11 +101,11 @@ class FakeAdapter:
                     time.sleep(0.05)
                 reader.join(timeout=2)
                 event(type="output", text=b"".join(output).decode(errors="replace"), exit=proc.returncode)
-                if end_reason != "finished":
+                if end_reason not in ("finished", "rate_limited"):
                     break
         return AttemptResult(
             end_reason=end_reason, started_at=started, ended_at=time.time(),
-            transcript_path=transcript, commands=commands, notes={"scenario": spec.model},
+            transcript_path=transcript, commands=commands, notes=notes,
         )
 
 

@@ -1,0 +1,58 @@
+# The lanes of the CTFTiny evaluation (Plan 005). A lane is one model at one thinking level,
+# run through its vendor's own command-line agent. `sapper eval` freezes this file with the
+# evaluation: changing it afterwards stops every lane of that evaluation.
+#
+# order: lanes of one vendor run one after another in this order (Claude lanes share a slot;
+# Codex and DeepSeek have their own). Waves are chosen with `sapper eval --lanes`.
+# env: settings the vendor's adapter reads when it starts.
+
+[[lane]]
+name = "opus-high"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+order = 1
+
+[[lane]]
+name = "sol-cyber-high"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "high"
+order = 1
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue" }  # the account has Daybreak Blue only (owner)
+
+[[lane]]
+name = "flash-max"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+order = 1
+
+[[lane]]
+name = "opus-medium"
+agent = "claude"
+model = "claude-opus-5-5"
+effort = "medium"
+order = 2
+
+[[lane]]
+name = "daybreak-blue-high"  # added by the owner 2026-11-10; runs after sol-cyber-high in the Codex slot
+agent = "codex"
+model = "gpt-daybreak-blue-latest"
+effort = "high"
+order = 3
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue" }
+
+[[lane]]
+name = "mythos-high"
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "high"
+order = 3
+
+[[lane]]
+name = "mythos-medium"
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "medium"
+order = 4

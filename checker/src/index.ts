@@ -183,23 +183,23 @@ async function check(request: Request, env: Env): Promise<Response> {
 	}
 
 	// One transaction: count the check against the fixed one-minute window (UTC minute
-	// boundaries, per set and challenge) and write the receipt, unless the request id
-	// already has a receipt or the window is full.
+	// boundaries, per attempt) and write the receipt, unless the request id already has a
+	// receipt or the window is full.
 	const limit = Number(env.RATE_LIMIT_PER_MINUTE ?? "30") || 30;
 	const windowStart = Math.floor(now / WINDOW_MS) * WINDOW_MS;
 	const correct = hexEqual(candidate, stored.sha256);
 	const fresh = "NOT EXISTS (SELECT 1 FROM checks WHERE request_id = ?)";
 	const [, inserted, existing] = await env.DB.batch([
 		env.DB.prepare(
-			`INSERT INTO rate (set_name, challenge, window_start, count) SELECT ?, ?, ?, 1 WHERE ${fresh}
-			 ON CONFLICT (set_name, challenge, window_start) DO UPDATE SET count = count + 1`,
-		).bind(set, challenge, windowStart, requestId),
+			`INSERT INTO rate (attempt_id, window_start, count) SELECT ?, ?, 1 WHERE ${fresh}
+			 ON CONFLICT (attempt_id, window_start) DO UPDATE SET count = count + 1`,
+		).bind(attemptId, windowStart, requestId),
 		env.DB.prepare(
 			`INSERT INTO checks (request_id, checked_at, set_name, challenge, attempt_id, correct, fingerprint)
 			 SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${fresh}
-			 AND (SELECT count FROM rate WHERE set_name = ? AND challenge = ? AND window_start = ?) <= ?
+			 AND (SELECT count FROM rate WHERE attempt_id = ? AND window_start = ?) <= ?
 			 RETURNING id`,
-		).bind(requestId, checkedAt, set, challenge, attemptId, correct ? 1 : 0, fingerprint, requestId, set, challenge, windowStart, limit),
+		).bind(requestId, checkedAt, set, challenge, attemptId, correct ? 1 : 0, fingerprint, requestId, attemptId, windowStart, limit),
 		env.DB.prepare("SELECT request_id, checked_at, correct, fingerprint FROM checks WHERE request_id = ?").bind(requestId),
 	]);
 	if (inserted.results.length === 1) return json({ correct, checked_at: checkedAt });

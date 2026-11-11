@@ -1,10 +1,11 @@
-"""The ``sapper`` command: ``prepare``, ``list``, ``run``, ``doctor``. Run it as ``uv run sapper ...``."""
+"""The ``sapper`` command: ``prepare``, ``list``, ``run``, ``eval``, ``report``, ``doctor``. Run it as ``uv run sapper ...``."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from . import doctor, paths, prepare
 
@@ -30,8 +31,37 @@ def _list(_args) -> int:
 
 def _prepare(args) -> int:
     names = ["--all"] if args.all else args.names
-    prepare.prepare(names, pull_images=not args.no_pull)
+    if args.set == "ctftiny" and not names:
+        raise ValueError("name CTFTiny challenges or use --all")
+    prepare.prepare(names, pull_images=not args.no_pull, set_name=args.set)
+    if args.set == "ctftiny":
+        return 1 if _not_ready() else 0
     return 0
+
+
+def _not_ready() -> int:
+    index = json.loads((paths.benchmarks_dir("ctftiny") / "index.json").read_text())
+    return sum(not (index["challenges"].get(cid) or {}).get("ready") for cid in index["ids"])
+
+
+def _eval(args) -> int:
+    from . import evaluate
+
+    challenges = [c.strip() for c in args.challenges.split(",") if c.strip()] if args.challenges else None
+    return evaluate.main(set_name=args.set, lanes=args.lanes, eval_id=args.eval_id, challenges=challenges,
+                         time_limit_s=args.time_limit, lanes_file=Path(args.lanes_file) if args.lanes_file else None)
+
+
+def _eval_slot(args) -> int:
+    from . import evaluate
+
+    return evaluate.slot_main(Path(args.eval_dir), args.lanes.split(","), args.offset, args.cpuset)
+
+
+def _report(args) -> int:
+    from . import report
+
+    return report.main(args.eval_id, args.set)
 
 
 def _run(args) -> int:
@@ -55,9 +85,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sapper", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("prepare", help="prepare development-split challenges (no names: refresh the index)")
+    p = sub.add_parser("prepare", help="prepare challenges (development split with no names: refresh the index)")
     p.add_argument("names", nargs="*")
-    p.add_argument("--all", action="store_true", help="prepare every development challenge")
+    p.add_argument("--set", default="dev", choices=["dev", "ctftiny"])
+    p.add_argument("--all", action="store_true", help="prepare every challenge of the set")
     p.add_argument("--no-pull", action="store_true", help="do not pull server images")
     p.set_defaults(func=_prepare)
 
@@ -70,12 +101,34 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model", default="default", help="model name; 'default' lets the adapter choose")
     p.add_argument("--effort", default=None)
     p.add_argument("--time-limit", type=int, default=1800, help="seconds (default 1800)")
-    p.add_argument("--set", default="dev", choices=sorted(paths.SET_DIRS))
+    p.add_argument("--set", default="dev", choices=["dev", "test"], help="CTFTiny runs only through 'sapper eval'")
     p.set_defaults(func=_run)
+
+    p = sub.add_parser("eval", help="run every challenge once per lane (frozen, resumable)")
+    p.add_argument("--set", required=True, choices=sorted(paths.SET_DIRS))
+    p.add_argument("--lanes", required=True, help="comma-separated lane names from lanes.toml, or 'all'")
+    p.add_argument("--eval-id", default=None, help="resume this evaluation (default: a new id)")
+    p.add_argument("--challenges", default=None, help="comma-separated ids (required outside CTFTiny)")
+    p.add_argument("--time-limit", type=int, default=1800, help="seconds per attempt, frozen (default 1800)")
+    p.add_argument("--lanes-file", default=None, help="another lanes file (default: lanes.toml)")
+    p.set_defaults(func=_eval)
+
+    p = sub.add_parser("eval-slot")  # started by 'sapper eval', one per vendor slot
+    p.add_argument("--eval-dir", required=True)
+    p.add_argument("--lanes", required=True)
+    p.add_argument("--offset", type=int, default=0)
+    p.add_argument("--cpuset", default=None)
+    p.set_defaults(func=_eval_slot)
+
+    p = sub.add_parser("report", help="an evaluation's tables, in Markdown and JSON")
+    p.add_argument("eval_id")
+    p.add_argument("--set", default=None, choices=sorted(paths.SET_DIRS))
+    p.set_defaults(func=_report)
 
     p = sub.add_parser("doctor", help="check that the machine is ready")
     p.add_argument("--agent", default=None, help="make this agent's checks required")
-    p.set_defaults(func=lambda a: doctor.main(a.agent))
+    p.add_argument("--set", default=None, choices=["ctftiny"], help="also check what a CTFTiny evaluation needs")
+    p.set_defaults(func=lambda a: doctor.main(a.agent, a.set))
 
     args = parser.parse_args(argv)
     try:

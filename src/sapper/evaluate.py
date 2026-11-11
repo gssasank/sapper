@@ -1,0 +1,586 @@
+"""``sapper eval``: run every challenge of a set once per lane, frozen, resumable.
+
+    uv run sapper eval --set ctftiny --lanes opus-high,sol-cyber-high,flash-max [--eval-id ID]
+
+Layout of one evaluation, ``/srv/sapper/runs/<ctftiny|dev>/<eval id>/``:
+
+    eval.json            the freeze record and settings, written once
+    eval.lock            held by the running ``sapper eval``; a second one is refused
+    code/                a clean, detached git worktree at the frozen commit; the slots run from it
+    lanes/<lane>.jsonl   what happened in the lane: launches, waits, retries, stops
+    attempts/<id>/       one folder per attempt (see ``runner``); attempts/attempts.jsonl is the ledger
+
+How it runs:
+
+- One subprocess per vendor slot (Claude lanes one after another in one slot; Codex and
+  DeepSeek in their own), each pinned with ``taskset`` to the same 8 CPUs in every wave;
+  the challenge's server containers get the same CPUs. Lanes start at different offsets
+  in one fixed challenge order.
+- Before every launch the freeze is checked again (code, locks, lanes, prices, CLI
+  version, the prepared challenge and its images, checker membership). A mismatch stops
+  the lane. So does a CLI version or model that changes during the lane.
+- A launch waits while less than 4 GB of memory is available.
+- An attempt is done only if it ended ``finished``, ``timeout`` or ``stopped`` (not
+  interrupted), the checker's verdict is known, there was no runner or Docker error and
+  vendor retries took under 120 s; a refusal is done too (never retried). Anything else
+  is retried, and every retry is in the lane log and the report.
+- A vendor usage limit (``rate_limited``) keeps the attempt on record, pauses the lane
+  until the vendor's reset time (15 minutes if unknown) and reruns the challenge fresh.
+- Resuming the same eval id skips done attempts. An attempt that was started but never
+  completed (a crash) is reconciled first: leftover processes and containers are removed
+  and its checker log is recorded.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import paths, prepare, procs, services, submit
+from .runner import mem_available_bytes, new_attempt_id, run_attempt, write_json_atomic
+
+REPO = Path(__file__).resolve().parents[2]
+LANES_FILE = REPO / "lanes.toml"
+DONE_END_REASONS = ("finished", "timeout", "stopped")
+INFRA_RETRY_LIMIT_S = 120
+MAX_INFRA_RETRIES = 3            # per lane and challenge; then the lane moves on and the report shows it
+DEFAULT_RATE_WAIT_S = 15 * 60
+MAX_RATE_WAIT_S = 8 * 24 * 3600  # a weekly limit can pause a lane for days
+LAUNCH_MIN_AVAILABLE = 4 * 2**30
+MEMORY_POLL_S = 30
+SLOT_CPUS = {"claude": "0-7", "codex": "8-15", "deepseek": "16-23"}
+CLI = {"claude": "claude", "codex": "codex", "deepseek": "dsh"}
+RESET_KEYS = ("rate_limit_reset_at", "resets_at", "reset_at")
+TOOLKIT_LOCK = Path("/opt/sapper-toolkit/uv.lock")
+
+
+class FreezeMismatch(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- lanes and the freeze
+
+
+def load_lanes(path: Path = LANES_FILE) -> dict[str, dict]:
+    """Lane name -> definition, in the file's order (then by ``order``)."""
+    data = tomllib.loads(path.read_text())
+    lanes = {}
+    for lane in data.get("lane", []):
+        missing = {"name", "agent", "model"} - set(lane)
+        if missing:
+            raise ValueError(f"{path}: a lane lacks {sorted(missing)}")
+        if lane["name"] in lanes:
+            raise ValueError(f"{path}: lane {lane['name']!r} is defined twice")
+        lanes[lane["name"]] = {"effort": None, "order": 1, "env": {}, **lane}
+    return dict(sorted(lanes.items(), key=lambda item: item[1]["order"]))
+
+
+def sha256_file(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def tree_sha256(folder: Path) -> str:
+    """One hash over every file's relative path and bytes under ``folder``."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(folder).as_posix().encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def git(code: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(code), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def cli_version(agent: str) -> str | None:
+    cli = CLI.get(agent)
+    if cli is None or shutil.which(cli) is None:
+        return None
+    with tempfile.TemporaryDirectory() as home:  # dsh refuses to start without an explicit DSH_HOME
+        try:
+            done = subprocess.run([cli, "--version"], capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "DSH_HOME": home})
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    return done.stdout.strip() or None
+
+
+def challenge_freeze(set_name: str, cid: str) -> dict:
+    folder = paths.benchmarks_dir(set_name) / cid
+    meta, _ = prepare.load_challenge(set_name, cid)
+    images = {}
+    for service in (meta.get("server") or {}).get("services", []):
+        try:
+            images[service["name"]] = prepare.image_id(service["image"])
+        except subprocess.SubprocessError:
+            images[service["name"]] = None
+    return {"prepared_sha256": tree_sha256(folder), "images": images}
+
+
+def global_freeze(code: Path, set_name: str) -> dict:
+    index_path = paths.benchmarks_dir(set_name) / "index.json"
+    index = json.loads(index_path.read_text()) if index_path.is_file() else {}
+    ids = prepare.checker_ids(set_name)
+    return {
+        "commit": git(code, "rev-parse", "HEAD"),
+        "lanes_toml_sha256": sha256_file(code / "lanes.toml"),
+        "prices_toml_sha256": sha256_file(code / "src/sapper/prices.toml"),
+        "uv_lock_sha256": sha256_file(code / "uv.lock"),
+        "toolkit_uv_lock_sha256": sha256_file(TOOLKIT_LOCK),
+        "prompt_sha256": sha256_file(code / "src/sapper/prompt.py"),
+        "benchmark_revision": index.get("revision"),
+        "checker_ids": ids,
+    }
+
+
+def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> None:
+    """Raise FreezeMismatch naming what changed since the evaluation was frozen."""
+    code = eval_dir / "code"
+    if git(code, "status", "--porcelain"):
+        raise FreezeMismatch("the frozen worktree has local changes")
+    now = global_freeze(code, frozen["set"])
+    changed = [key for key, value in now.items() if frozen["freeze"].get(key) != value]
+    if sha256_file(Path(frozen["freeze"]["lanes_file"])) != frozen["freeze"]["lanes_file_sha256"]:
+        changed.append("the lanes file")
+    version = cli_version(lane["agent"])
+    if version != frozen["freeze"]["cli_versions"].get(lane["agent"]):
+        changed.append(f"{lane['agent']} CLI version")
+    if challenge_freeze(frozen["set"], cid) != frozen["freeze"]["challenges"].get(cid):
+        changed.append(f"prepared challenge {cid}")
+    if changed:
+        raise FreezeMismatch("changed since the freeze: " + ", ".join(changed))
+
+
+# ---------------------------------------------------------------- attempts on record
+
+
+def rfield(record: dict, name: str):
+    """A field from the attempt record, or from its adapter result."""
+    if name in record:
+        return record[name]
+    return (record.get("result") or {}).get(name)
+
+
+def verdict(record: dict, run_dir: Path) -> bool | None:
+    """The checker's verdict for an attempt; asks the checker again when it was unknown at the end."""
+    if record.get("solved") is not None:
+        return record["solved"]
+    saved = run_dir / "verdict.json"
+    if saved.is_file():
+        return json.loads(saved.read_text())["solved"]
+    try:
+        settings = submit.load_env(paths.checker_env(record["set"]))
+        checks = submit.list_checks(settings["SAPPER_CHECK_URL"], settings["SAPPER_CHECK_TOKEN"], record["attempt_id"])
+    except (OSError, KeyError, submit.Unavailable):
+        return None
+    solved = any(bool(c.get("correct")) for c in checks)
+    write_json_atomic(saved, {"solved": solved, "checks": len(checks), "asked_at": time.time()})
+    return solved
+
+
+def is_done(record: dict, solved: bool | None) -> bool:
+    end = (record.get("result") or {}).get("end_reason")
+    if record.get("interrupted") or end == "rate_limited":
+        return False
+    if rfield(record, "refused") and end is not None:
+        return True  # a refusal is a result; it is never retried automatically
+    return (end in DONE_END_REASONS and solved is not None
+            and not any(record.get(k) for k in ("runner_error", "docker_error"))
+            and (rfield(record, "infra_retry_s") or 0) < INFRA_RETRY_LIMIT_S)
+
+
+def attempts_of(eval_dir: Path, lane: str, cid: str) -> list[tuple[Path, dict, dict | None]]:
+    """``(run dir, started record, attempt record or None)`` for one lane and challenge, oldest first."""
+    found = []
+    root = eval_dir / "attempts"
+    if not root.is_dir():
+        return found
+    for started_path in root.glob("*/started.json"):
+        started = json.loads(started_path.read_text())
+        if started.get("lane") == lane and started.get("challenge") == cid:
+            record_path = started_path.parent / "attempt.json"
+            record = json.loads(record_path.read_text()) if record_path.is_file() else None
+            found.append((started_path.parent, started, record))
+    return sorted(found, key=lambda item: item[1]["created_at"])
+
+
+def reconcile(run_dir: Path, started: dict) -> dict:
+    """A started attempt that never completed: remove what it left behind and keep its checker log."""
+    note = {"attempt_id": started["attempt_id"], "reconciled_at": time.time(),
+            "pids_killed": procs.kill_marked(started["attempt_id"])}
+    try:
+        services.stop(started["attempt_id"])
+    except Exception as error:  # noqa: BLE001 - recorded, not fatal
+        note["cleanup_error"] = f"{type(error).__name__}: {error}"
+    try:
+        settings = submit.load_env(paths.checker_env(started["set"]))
+        checks = submit.list_checks(settings["SAPPER_CHECK_URL"], settings["SAPPER_CHECK_TOKEN"], started["attempt_id"])
+        note["checker_log"] = {"checks": len(checks), "correct": sum(bool(c.get("correct")) for c in checks)}
+    except (OSError, KeyError, submit.Unavailable) as error:
+        note["checker_log"] = {"error": str(error)}
+    write_json_atomic(run_dir / "reconciled.json", note)
+    return note
+
+
+def reset_wait_s(record: dict) -> float:
+    """Seconds until the vendor's usage limit resets, from the adapter's notes; 15 minutes if unknown."""
+    notes = (record.get("result") or {}).get("notes") or {}
+    for key in RESET_KEYS:
+        value = rfield(record, key) or notes.get(key)
+        if value in (None, ""):
+            continue
+        try:
+            at = float(value)
+        except (TypeError, ValueError):
+            try:
+                at = datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+        return min(max(at - time.time(), 0) + 5, MAX_RATE_WAIT_S)
+    return DEFAULT_RATE_WAIT_S
+
+
+def before_model_work(record: dict) -> bool:
+    """True when the vendor turned the request away before the model did anything."""
+    result = record.get("result") or {}
+    usage = rfield(record, "usage") or {}
+    output = usage.get("output") if isinstance(usage, dict) else None
+    if output is None:
+        output = result.get("output_tokens")
+    return not result.get("commands") and not output
+
+
+# ---------------------------------------------------------------- one slot
+
+
+def log_event(eval_dir: Path, lane: str, event: str, **fields) -> None:
+    folder = eval_dir / "lanes"
+    folder.mkdir(exist_ok=True)
+    submit.append_record(folder / f"{lane}.jsonl", {"time": time.time(), "event": event, **fields})
+
+
+def say(lane: str, text: str) -> None:
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {lane}: {text}", flush=True)
+
+
+def wait_for_memory(eval_dir: Path, lane: str) -> None:
+    started = time.monotonic()
+    while (mem_available_bytes() or LAUNCH_MIN_AVAILABLE) < LAUNCH_MIN_AVAILABLE:
+        time.sleep(MEMORY_POLL_S)
+    waited = time.monotonic() - started
+    if waited > 1:
+        log_event(eval_dir, lane, "memory_wait", seconds=round(waited, 1))
+
+
+def challenge_order(challenges: list[str], offset: int) -> list[str]:
+    offset %= max(len(challenges), 1)
+    return challenges[offset:] + challenges[:offset]
+
+
+def run_lane(eval_dir: Path, frozen: dict, lane: dict, offset: int, cpuset: str | None) -> str:
+    """Run one lane to the end; return ``"done"`` or why it stopped."""
+    name = lane["name"]
+    saved_env = {key: os.environ.get(key) for key in lane["env"]}
+    os.environ.update({key: str(value) for key, value in lane["env"].items()})
+    try:
+        for cid in challenge_order(frozen["challenges"], offset):
+            outcome = run_challenge(eval_dir, frozen, lane, cid, cpuset)
+            if outcome != "done":
+                return outcome
+        log_event(eval_dir, name, "lane_finished")
+        return "done"
+    finally:
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def containers_removed(eval_dir: Path, name: str, cid: str, record: dict) -> bool:
+    """For an attempt whose cleanup failed: remove its containers now. False if they still cannot be removed."""
+    if not record.get("cleanup_error"):
+        return True
+    try:  # the result stands; its containers must not
+        services.stop(record["attempt_id"])
+        log_event(eval_dir, name, "cleanup_retried", challenge=cid, attempt_id=record["attempt_id"])
+        return True
+    except Exception as error:  # noqa: BLE001 - recorded
+        log_event(eval_dir, name, "cleanup_failed", challenge=cid, attempt_id=record["attempt_id"],
+                  reason=f"{type(error).__name__}: {error}")
+        say(name, f"STOPPED: containers of {record['attempt_id']} could not be removed")
+        return False
+
+
+def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: str | None) -> str:
+    name = lane["name"]
+    infra_retries = 0
+    while True:
+        history = attempts_of(eval_dir, name, cid)
+        for run_dir, started, record in history:
+            if record is None and not (run_dir / "reconciled.json").is_file():
+                note = reconcile(run_dir, started)
+                log_event(eval_dir, name, "crash_reconciled", challenge=cid, **note)
+            elif record is not None and is_done(record, verdict(record, run_dir)):
+                if not containers_removed(eval_dir, name, cid, record):
+                    return f"cleanup failed for {record['attempt_id']}"
+                return "done"
+        try:
+            check_freeze(eval_dir, frozen, lane, cid)
+        except FreezeMismatch as error:
+            log_event(eval_dir, name, "freeze_mismatch", challenge=cid, reason=str(error))
+            say(name, f"STOPPED: {error}")
+            return f"freeze mismatch: {error}"
+        wait_for_memory(eval_dir, name)
+        attempt_id = new_attempt_id(cid, name)
+        log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id)
+        record = run_attempt(
+            challenge=cid, agent=lane["agent"], model=lane["model"], effort=lane["effort"],
+            time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
+            extra={"eval_id": frozen["eval_id"], "lane": name}, cpuset=cpuset, attempt_id=attempt_id,
+        )
+        if record.get("interrupted"):
+            log_event(eval_dir, name, "interrupted", challenge=cid, attempt_id=attempt_id)
+            raise KeyboardInterrupt
+        solved = verdict(record, Path(record["run_dir"]))
+        end = (record.get("result") or {}).get("end_reason")
+        say(name, f"{cid}: {end}, solved {solved}, {record.get('solve_time_s')} s, audit {record['audit']['result']}")
+        drift = lane_drift(eval_dir, frozen, lane, record)
+        if drift:
+            log_event(eval_dir, name, "freeze_mismatch", challenge=cid, attempt_id=attempt_id, reason=drift)
+            say(name, f"STOPPED: {drift}")
+            return f"freeze mismatch: {drift}"
+        if not containers_removed(eval_dir, name, cid, record):
+            return f"cleanup failed for {attempt_id}"
+        if is_done(record, solved):
+            return "done"
+        if end == "rate_limited":
+            wait = reset_wait_s(record)
+            log_event(eval_dir, name, "rate_limited", challenge=cid, attempt_id=attempt_id, wait_s=round(wait),
+                      before_model_work=before_model_work(record))
+            say(name, f"usage limit; pausing {round(wait)} s, then rerunning {cid} fresh")
+            time.sleep(wait)
+            continue
+        infra_retries += 1
+        reason = record.get("runner_error") or record.get("docker_error") or (record.get("result") or {}).get("error") \
+            or f"end {end}, verdict {solved}, vendor retries {rfield(record, 'infra_retry_s')} s"
+        log_event(eval_dir, name, "retry", challenge=cid, attempt_id=attempt_id, reason=str(reason)[:300],
+                  infra_retries=infra_retries)
+        if infra_retries >= MAX_INFRA_RETRIES:
+            log_event(eval_dir, name, "gave_up", challenge=cid)
+            say(name, f"{cid}: gave up after {infra_retries} failed attempts; see the lane log")
+            return "done"
+
+
+def lane_drift(eval_dir: Path, frozen: dict, lane: dict, record: dict) -> str | None:
+    """A CLI version or model that differs from the freeze or from earlier attempts in the lane."""
+    notes = (record.get("result") or {}).get("notes") or {}
+    expected = frozen["freeze"]["cli_versions"].get(lane["agent"])
+    version = notes.get("cli_version")
+    if version and expected and version not in expected and expected not in version:
+        return f"{lane['agent']} CLI version changed during the attempt"
+    models = set(rfield(record, "model_resolved") or [])
+    if not models:
+        return None
+    first = next((e for e in read_lane_log(eval_dir, lane["name"]) if e["event"] == "models"), None)
+    if first is None:
+        log_event(eval_dir, lane["name"], "models", models=sorted(models))
+        return None if len(models) == 1 else f"several models in one attempt: {sorted(models)}"
+    return None if models <= set(first["models"]) else f"model changed: {sorted(models)} after {first['models']}"
+
+
+def read_lane_log(eval_dir: Path, lane: str) -> list[dict]:
+    path = eval_dir / "lanes" / f"{lane}.jsonl"
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def _interrupt_once(*_):
+    """First Ctrl-C or SIGTERM: stop the running attempt. Later ones are ignored so its cleanup can finish."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
+def slot_main(eval_dir: Path, lanes: list[str], offset: int, cpuset: str | None) -> int:
+    """Entry point of one slot subprocess: its lanes, one after another."""
+    signal.signal(signal.SIGINT, _interrupt_once)
+    signal.signal(signal.SIGTERM, _interrupt_once)
+    frozen = json.loads((eval_dir / "eval.json").read_text())
+    try:
+        for name in lanes:
+            lane = frozen["lanes"][name]
+            say(name, f"starting at offset {offset}" + (f", CPUs {cpuset}" if cpuset else ""))
+            log_event(eval_dir, name, "lane_started", offset=offset, cpuset=cpuset)
+            say(name, run_lane(eval_dir, frozen, lane, offset, cpuset))
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+# ---------------------------------------------------------------- the orchestrator
+
+
+def eval_dir_for(set_name: str, eval_id: str) -> Path:
+    return paths.runs_dir(set_name) / eval_id
+
+
+def windows_sleep_ac_s() -> int | None:
+    """Windows' sleep timeout on mains power, in seconds (read only; never changed here)."""
+    try:
+        out = subprocess.run(["/mnt/c/Windows/System32/powercfg.exe", "/query", "SCHEME_CURRENT", "SUB_SLEEP",
+                              "STANDBYIDLE"], capture_output=True, text=True, timeout=30, cwd="/").stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in out.splitlines():
+        if "Current AC Power Setting Index" in line:
+            return int(line.split(":")[1].strip(), 16)
+    return None
+
+
+def preflight(set_name: str, challenges: list[str]) -> list[str]:
+    """Reasons not to start a CTFTiny evaluation (empty when it may start)."""
+    problems = []
+    if set_name != "ctftiny":
+        return problems
+    index_path = paths.benchmarks_dir("ctftiny") / "index.json"
+    index = json.loads(index_path.read_text()) if index_path.is_file() else {"ids": [], "challenges": {}}
+    not_ready = [cid for cid in index["ids"] if not index["challenges"].get(cid, {}).get("ready")]
+    if not index["ids"] or not_ready:
+        problems.append(f"{len(not_ready) or 'all'} CTFTiny challenges are not ready (uv run sapper prepare --set ctftiny --all)")
+    if prepare.checker_ids("ctftiny") != index["ids"]:
+        problems.append("the checker's CTFTiny ids do not match the prepared ids (checker/upload.py --set ctftiny)")
+    if sorted(challenges) != index["ids"]:
+        problems.append("a CTFTiny evaluation runs all 50 challenges")
+    if windows_sleep_ac_s() != 0:
+        problems.append("Windows sleeps on mains power; the owner sets 'Sleep after' to Never before evaluating")
+    if not paths.checker_env("ctftiny").is_file():
+        problems.append(f"no CTFTiny check token at {paths.checker_env('ctftiny')}")
+    return problems
+
+
+def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str], time_limit_s: int,
+           lanes_file: Path) -> dict:
+    """Freeze a new evaluation: a clean detached worktree at HEAD, its venv, and the freeze record."""
+    if git(REPO, "status", "--porcelain"):
+        raise RuntimeError(f"{REPO} has uncommitted changes; an evaluation starts only from a clean checkout")
+    commit = git(REPO, "rev-parse", "HEAD")
+    code = eval_dir / "code"
+    if not code.exists():
+        git(REPO, "worktree", "add", "--detach", str(code), commit)
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    subprocess.run(["uv", "sync", "--locked", "--project", str(code), "--quiet"], check=True, env=env)
+    if lanes_file.is_relative_to(REPO):
+        lanes_file = code / lanes_file.relative_to(REPO)  # read from the frozen worktree
+    lanes = load_lanes(lanes_file)
+    agents = sorted({lane["agent"] for lane in lanes.values()})
+    freeze = global_freeze(code, set_name)
+    freeze["cli_versions"] = {agent: cli_version(agent) for agent in agents}
+    freeze["challenges"] = {cid: challenge_freeze(set_name, cid) for cid in challenges}
+    freeze["lanes_file"] = str(lanes_file)
+    freeze["lanes_file_sha256"] = sha256_file(lanes_file)
+    frozen = {"eval_id": eval_id, "set": set_name, "created_at": time.time(), "time_limit_s": time_limit_s,
+              "challenges": challenges, "lanes": lanes, "freeze": freeze,
+              "host": {"cpus": os.cpu_count(), "mem_available_mb": (mem_available_bytes() or 0) // 2**20}}
+    write_json_atomic(eval_dir / "eval.json", frozen)
+    return frozen
+
+
+def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
+    """``(agent, lanes)`` per vendor slot, lanes in their frozen order."""
+    slots: dict[str, list[str]] = {}
+    for name in frozen["lanes"]:
+        if name in names:
+            slots.setdefault(frozen["lanes"][name]["agent"], []).append(name)
+    return list(slots.items())
+
+
+def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str] | None, time_limit_s: int,
+         lanes_file: Path | None) -> int:
+    eval_id = eval_id or "eval-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    eval_dir = eval_dir_for(set_name, eval_id)
+    eval_dir.mkdir(parents=True, exist_ok=True)
+    lock = open(eval_dir / "eval.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise RuntimeError(f"evaluation {eval_id} is already running") from None
+    frozen_path = eval_dir / "eval.json"
+    if frozen_path.is_file():
+        frozen = json.loads(frozen_path.read_text())
+        if frozen["set"] != set_name or (challenges and challenges != frozen["challenges"]):
+            raise RuntimeError(f"{eval_id} was frozen with another set or challenge list")
+        if git(REPO, "rev-parse", "HEAD") != frozen["freeze"]["commit"] or git(REPO, "status", "--porcelain"):
+            raise RuntimeError(f"resume refused: run it from the frozen code, uv run --project {eval_dir / 'code'} "
+                               f"sapper eval ... (commit {frozen['freeze']['commit'][:12]})")
+        problems = preflight(set_name, frozen["challenges"])
+        if problems:
+            raise RuntimeError("not resuming:\n  " + "\n  ".join(problems))
+        print(f"resuming {eval_id} at {frozen['freeze']['commit'][:12]}", flush=True)
+    else:
+        if challenges is None:
+            if set_name != "ctftiny":
+                raise ValueError("--challenges is required outside CTFTiny")
+            challenges = json.loads((paths.benchmarks_dir("ctftiny") / "index.json").read_text())["ids"]
+        problems = preflight(set_name, challenges)
+        if problems:
+            raise RuntimeError("not starting:\n  " + "\n  ".join(problems))
+        frozen = create(eval_dir, set_name=set_name, eval_id=eval_id, challenges=challenges,
+                        time_limit_s=time_limit_s, lanes_file=(lanes_file or LANES_FILE).resolve())
+        print(f"frozen {eval_id} at {frozen['freeze']['commit'][:12]} in {eval_dir}", flush=True)
+    names = list(frozen["lanes"]) if lanes == "all" else [n.strip() for n in lanes.split(",") if n.strip()]
+    unknown = [n for n in names if n not in frozen["lanes"]]
+    if unknown:
+        raise ValueError(f"unknown lanes {unknown}; frozen lanes: {list(frozen['lanes'])}")
+    if set_name == "ctftiny" and windows_sleep_ac_s() != 0:
+        raise RuntimeError("Windows sleeps on mains power; the owner sets 'Sleep after' to Never first")
+    sapper = eval_dir / "code" / ".venv" / "bin" / "sapper"
+    pin = (os.cpu_count() or 0) >= 24 and shutil.which("taskset") is not None
+    children = []
+    for index, (agent, slot_lanes) in enumerate(slots_for(frozen, names)):
+        cpuset = SLOT_CPUS.get(agent) if pin else None
+        offset = index * len(frozen["challenges"]) // max(len(SLOT_CPUS), 1)
+        command = [str(sapper), "eval-slot", "--eval-dir", str(eval_dir), "--lanes", ",".join(slot_lanes),
+                   "--offset", str(offset)] + (["--cpuset", cpuset] if cpuset else [])
+        if cpuset:
+            command = ["taskset", "-c", cpuset, *command]
+        env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+        # The slots inherit the locked descriptor: the evaluation stays locked while any slot runs,
+        # even if this process dies first.
+        children.append(subprocess.Popen(command, env=env, pass_fds=(lock.fileno(),)))
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        codes = [child.wait() for child in children]
+    except KeyboardInterrupt:
+        # A terminal Ctrl-C reaches the slots too; a SIGTERM to this process is passed on.
+        print("interrupted: waiting for the running attempts to stop and be recorded", file=sys.stderr)
+        for child in children:
+            if child.poll() is None:
+                child.send_signal(signal.SIGTERM)
+        for child in children:
+            try:
+                child.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        return 130
+    finally:
+        lock.close()
+    print(f"evaluation {eval_id}: slots exited {codes}; report: uv run sapper report {eval_id}"
+          + (f" --set {set_name}" if set_name != "ctftiny" else ""))
+    return 0 if all(code == 0 for code in codes) else 1

@@ -24,7 +24,7 @@ Rules:
 - Sets match `^[a-z0-9-]+$`: `dev` (NYU CTF Bench development split), `test` (one toy challenge, `toy`, dummy flag `sapper{toy-test-flag}`), `ctftiny` (uploaded by the owner only).
 - Challenge names are the benchmark index keys (for the development split, the keys of `development_dataset.json`, e.g. `2013f-cry-stfu`).
 - A request id makes `/check` idempotent: a repeat returns the original receipt. An attempt id is bound to the first set and challenge it is used with.
-- Rate limit: 30 checks per set and challenge per fixed UTC minute (`RATE_LIMIT_PER_MINUTE`). Rate-limited checks are not logged.
+- Rate limit: 30 checks per attempt per fixed UTC minute (`RATE_LIMIT_PER_MINUTE`), so attempts running side by side on one challenge do not share it. Rate-limited checks are not logged.
 - Clients must send their own `User-Agent` (e.g. `sapper`): Cloudflare's edge rejects Python's default `Python-urllib/…` with error 1010 before the Worker runs.
 - Bodies are limited to 8 KiB for `/check` (flag up to 4 KiB) and 512 KiB for admin calls.
 - Tokens: `CHECK_TOKENS` is a Worker secret holding `{"<sha256 hex of a check token>": ["dev", "test"]}`; `ADMIN_TOKEN_SHA256` holds the admin token's hash. The Worker never sees a token in plain text except in a request.

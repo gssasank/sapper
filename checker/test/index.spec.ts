@@ -144,7 +144,7 @@ describe("POST /check", () => {
 		expect((await log.json<{ checks: unknown[] }>()).checks).toHaveLength(5);
 	}, 90_000);
 
-	it("429s after the per-challenge limit, with retry_after", async () => {
+	it("429s after the per-attempt limit, with retry_after", async () => {
 		// Stay inside one fixed window (limit is 5 per minute in tests).
 		if (Date.now() % 60_000 > 50_000) await new Promise((r) => setTimeout(r, 61_000 - (Date.now() % 60_000)));
 		for (let i = 0; i < 5; i++) {
@@ -160,6 +160,9 @@ describe("POST /check", () => {
 		// A rate-limited check is not logged.
 		const log = await call("GET", "/checks?attempt_id=att-rate", CHECK);
 		expect((await log.json<{ checks: unknown[] }>()).checks).toHaveLength(5);
+		// Another attempt on the same challenge has its own limit.
+		const other = await check({ challenge: "chal-rate", flag: DEV_FLAG, attempt_id: "att-rate-2" });
+		expect(other.status).toBe(200);
 	}, 90_000);
 
 	it("returns 5xx, never incorrect, when storage fails", async () => {

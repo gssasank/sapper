@@ -14,7 +14,10 @@ short script placed under /mnt/c/tmp (visible to both distros) and deleted after
 Flags are hashed here (SHA-256 of the UTF-8 flag with surrounding ASCII whitespace
 stripped) and only the hashes are sent. No flag is ever printed or logged.
 
-The CTFTiny set is uploaded by the owner only; it needs --i-am-the-owner.
+The CTFTiny set is uploaded by the owner only; it needs --i-am-the-owner. Its checkout must
+be clean and at CTFTINY_REVISION, and every file read must resolve inside it. After the upload
+the hashes (nothing else) are also written to ~/.config/sapper/hashes-ctftiny.json (mode 0600):
+the evaluation records the 50 ids from it, and the Langfuse export gate compares against it.
 """
 
 from __future__ import annotations
@@ -44,7 +47,8 @@ CONFIG = Path.home() / ".config" / "sapper"
 SET_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 DEV_PATH_RE = re.compile(r"^development/(2013|2014|2015|2016)/[A-Za-z0-9._ /-]+$")
-CTFTINY_PATH_RE = re.compile(r"^ctftiny/[A-Za-z0-9._ /-]+$")
+CTFTINY_PATH_RE = re.compile(r"^ctftiny/[a-z]+/(?!\.\.?$)[^/\x00]+$")  # folder names hold spaces, ! and ?
+CTFTINY_REVISION = "f1c9531672c45b24b7fb5f3aa44a7ac33d3602f8"  # same pin as src/sapper/prepare.py
 DEV_YEARS = {"2013", "2014", "2015", "2016"}
 
 # The test set: a toy challenge whose dummy flag is not a secret. The runner's
@@ -88,11 +92,25 @@ def run_in_opensuse(script: str) -> bytes:
     return done.stdout
 
 
-def read_files(root: str, paths: list[str]) -> list[bytes]:
-    """Read root/<path> for each path in one openSUSE call, in order."""
+def read_files(root: str, paths: list[str], revision: str | None = None) -> list[bytes]:
+    """Read root/<path> for each path in one openSUSE call, in order.
+
+    With ``revision``, the checkout must be a clean git checkout at that commit, and each
+    path must resolve (links followed) to a file inside it.
+    """
     lines = [f"cd {root}"]
+    if revision:
+        lines += [
+            f'[ "$(git rev-parse HEAD)" = {shlex.quote(revision)} ] || {{ echo "checkout not at the pinned revision" >&2; exit 3; }}',
+            '[ -z "$(git status --porcelain)" ] || { echo "checkout has local changes" >&2; exit 3; }',
+            'base=$(pwd -P)',
+        ]
     for p in paths:
-        lines.append(f"base64 -w0 -- {shlex.quote(p)}; echo")
+        if revision:
+            lines.append(f'f=$(realpath -e -- {shlex.quote(p)}); case "$f" in "$base"/*) ;; '
+                         '*) echo "a path leads outside the checkout" >&2; exit 3;; esac; base64 -w0 -- "$f"; echo')
+        else:
+            lines.append(f"base64 -w0 -- {shlex.quote(p)}; echo")
     out = run_in_opensuse("\n".join(lines) + "\n").decode().splitlines()
     if len(out) != len(paths):
         sys.exit("reading the benchmark failed: unexpected output")
@@ -104,10 +122,10 @@ def norm_key(entry: dict) -> str:
     return re.sub(r"[^a-z0-9]+", "-", "-".join(parts).lower()).strip("-")
 
 
-def hash_challenges(root: str, chosen: dict[str, str]) -> dict[str, str]:
+def hash_challenges(root: str, chosen: dict[str, str], revision: str | None = None) -> dict[str, str]:
     """chosen: challenge id -> challenge folder (relative to root). Returns id -> hash."""
     ids = sorted(chosen)
-    blobs = read_files(root, [f"{chosen[i]}/challenge.json" for i in ids])
+    blobs = read_files(root, [f"{chosen[i]}/challenge.json" for i in ids], revision)
     hashes: dict[str, str] = {}
     skipped = []
     for cid, blob in zip(ids, blobs):
@@ -154,14 +172,26 @@ def dev_hashes() -> dict[str, str]:
 
 
 def ctftiny_hashes() -> dict[str, str]:
-    (raw,) = read_files(CTFTINY, ["ctftiny.json"])
+    (raw,) = read_files(CTFTINY, ["ctftiny.json"], CTFTINY_REVISION)
     index = json.loads(raw)
     chosen = {
         cid: e["path"] for cid, e in index.items()
         if NAME_RE.match(cid) and CTFTINY_PATH_RE.match(e.get("path", "")) and ".." not in e["path"].split("/")
     }
     print(f"CTFTiny: {len(index)} entries, {len(chosen)} usable")
-    return hash_challenges(CTFTINY, chosen)
+    return hash_challenges(CTFTINY, chosen, CTFTINY_REVISION)
+
+
+def write_hashes_file(set_name: str, revision: str, hashes: dict[str, str]) -> Path:
+    """Hashes only, mode 0600, replaced atomically."""
+    CONFIG.mkdir(mode=0o700, parents=True, exist_ok=True)
+    target = CONFIG / f"hashes-{set_name}.json"
+    temporary = target.with_suffix(".tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        json.dump({"set": set_name, "revision": revision, "hashes": hashes}, handle, indent=1, sort_keys=True)
+    os.replace(temporary, target)
+    return target
 
 
 def load_env(path: Path) -> dict[str, str]:
@@ -176,7 +206,7 @@ def load_env(path: Path) -> dict[str, str]:
     return values
 
 
-def upload(set_name: str, hashes: dict[str, str]) -> None:
+def upload(set_name: str, hashes: dict[str, str]) -> int:
     admin = load_env(CONFIG / "checker-admin.env")
     url = admin.get("SAPPER_CHECK_URL") or load_env(CONFIG / "checker.env").get("SAPPER_CHECK_URL")
     token = admin.get("SAPPER_ADMIN_TOKEN")
@@ -198,6 +228,7 @@ def upload(set_name: str, hashes: dict[str, str]) -> None:
     except urllib.error.HTTPError as error:
         sys.exit(f"upload failed: HTTP {error.code} {error.read()[:200].decode(errors='replace')}")
     print(f"uploaded: set {result['set']}, {result['stored']} hashes stored")
+    return int(result["stored"])
 
 
 def main() -> None:
@@ -231,7 +262,12 @@ def main() -> None:
     if args.dry_run:
         print("dry run: nothing uploaded")
         return
-    upload(args.set_name, hashes)
+    stored = upload(args.set_name, hashes)
+    if args.set_name == "ctftiny":
+        if stored != len(hashes):
+            sys.exit(f"the checker stored {stored} of {len(hashes)} hashes; hashes file not written")
+        path = write_hashes_file("ctftiny", CTFTINY_REVISION, hashes)
+        print(f"wrote {len(hashes)} hashes (no flags) to {path}")
 
 
 if __name__ == "__main__":

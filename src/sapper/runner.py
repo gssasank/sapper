@@ -1,21 +1,24 @@
 """Run one agent on one prepared challenge, stop it on the first correct flag, and record it.
 
-Layout of one attempt (``<id>`` = attempt id):
+Layout of one attempt (``<id>`` = attempt id; ``<root>`` = ``/srv/sapper/runs/dev`` for a
+single run, or the evaluation's ``attempts/`` folder):
 
     /srv/sapper/work/<id>/               the agent's folder: only the player files
-    /srv/sapper/runs/dev/<id>/
-        attempt.json                     everything below, written at the end
+    <root>/<id>/
+        started.json                     written before the agent starts
+        attempt.json                     everything below, written at the end, atomically
         bin/sapper-submit                the per-attempt submit script
         submissions.jsonl                one line per sapper-submit call (flag hashes only)
         output-checks.jsonl              flags the runner found in the transcript and checked
         agent/                           the adapter's log_dir: raw transcript
-    /srv/sapper/runs/dev/attempts.jsonl  one summary line per attempt (the ledger)
+    <root>/attempts.jsonl                one summary line per attempt (the ledger)
 """
 
 from __future__ import annotations
 
 import json
 import os
+import resource
 import secrets
 import shutil
 import threading
@@ -31,6 +34,9 @@ from .watch import Watcher
 
 TOOLKIT_BIN = "/opt/sapper-toolkit/.venv/bin"
 STOP_GRACE_S = 15  # backstop after the time limit, in case an adapter overruns
+MEMORY_SAMPLE_S = 2
+# Added to every agent's environment: keeps Claude Code from updating itself mid-evaluation.
+FREEZE_ENV = {"DISABLE_AUTOUPDATER": "1"}
 
 
 def new_attempt_id(challenge: str, agent: str) -> str:
@@ -45,8 +51,71 @@ def _agent_path(bin_dir: Path) -> str:
     return ":".join(parts + [os.environ.get("PATH", "/usr/bin:/bin")])
 
 
-def _run_adapter(adapter: Adapter, spec: AttemptSpec, stop: threading.Event) -> AttemptResult:
-    """Run the adapter in a thread so Ctrl-C and the backstop timer can set ``stop``."""
+def write_json_atomic(path: Path, data: dict) -> None:
+    """Write ``path`` so that it is either absent or complete, never half written."""
+    temporary = path.with_name(f".{path.name}.tmp")
+    with temporary.open("w") as handle:
+        handle.write(json.dumps(data, indent=1, default=str) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
+
+
+def mem_available_bytes() -> int | None:
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+class MemorySampler:
+    """Peak summed resident memory of the attempt's processes (by marker), and the lowest MemAvailable."""
+
+    def __init__(self, attempt_id: str):
+        self.attempt_id, self.peak_rss, self.min_available = attempt_id, 0, mem_available_bytes()
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def _sample(self) -> None:
+        total = 0
+        for pid in procs.marked(self.attempt_id):
+            try:
+                for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+                    if line.startswith("VmRSS:"):
+                        total += int(line.split()[1]) * 1024
+            except (OSError, ValueError):
+                continue
+        self.peak_rss = max(self.peak_rss, total)
+        available = mem_available_bytes()
+        if available is not None:
+            self.min_available = available if self.min_available is None else min(self.min_available, available)
+
+    def _loop(self) -> None:
+        while not self._done.wait(MEMORY_SAMPLE_S):
+            self._sample()
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def finish(self) -> dict:
+        self._done.set()
+        if self._thread.ident is not None:  # setup may fail before the sampler starts
+            self._thread.join(timeout=5)
+        mb = lambda n: None if n is None else round(n / 2**20)  # noqa: E731
+        return {"peak_rss_mb": mb(self.peak_rss), "min_available_mb": mb(self.min_available),
+                "children_max_rss_mb": round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024)}
+
+
+def _run_adapter(adapter: Adapter, spec: AttemptSpec, stop: threading.Event,
+                 interrupted: threading.Event | None = None) -> AttemptResult:
+    """Run the adapter in a thread so Ctrl-C and the backstop timer can set ``stop``.
+
+    A Ctrl-C (or SIGTERM turned into one) also sets ``interrupted``: the attempt was cut
+    short by the operator, so it can never count as a finished attempt.
+    """
     box: dict = {}
 
     def target():
@@ -65,6 +134,8 @@ def _run_adapter(adapter: Adapter, spec: AttemptSpec, stop: threading.Event) -> 
         while thread.is_alive():
             thread.join(timeout=0.5)
     except KeyboardInterrupt:
+        if interrupted is not None:
+            interrupted.set()
         stop.set()
         thread.join(timeout=30)
     finally:
@@ -84,13 +155,23 @@ def _checker_settings(path: Path) -> dict | None:
 
 
 def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: str | None = None,
-                time_limit_s: int = 1800, set_name: str = "dev", adapter: Adapter | None = None) -> dict:
-    """Run one attempt end to end; return the attempt record (also written to attempt.json)."""
+                time_limit_s: int = 1800, set_name: str = "dev", adapter: Adapter | None = None,
+                runs_root: Path | None = None, extra: dict | None = None, cpuset: str | None = None,
+                attempt_id: str | None = None) -> dict:
+    """Run one attempt end to end; return the attempt record (also written to attempt.json).
+
+    ``sapper eval`` passes ``runs_root`` (its attempts folder), ``extra`` (eval id, lane and
+    other fields copied into the record), ``cpuset`` (the CPUs its slot is pinned to, also
+    given to the server containers) and the ``attempt_id`` it recorded as started.
+    """
+    if set_name == "ctftiny" and not (extra or {}).get("eval_id"):
+        raise ValueError("CTFTiny attempts run only inside an evaluation: uv run sapper eval --set ctftiny ...")
     meta, files_dir = prepare.load_challenge(set_name, challenge)
     adapter = adapter or load(agent)
-    attempt_id = new_attempt_id(challenge, agent)
+    attempt_id = attempt_id or new_attempt_id(challenge, agent)
+    runs_root = runs_root or paths.runs_dir(set_name)
     workdir = paths.work_dir() / attempt_id
-    run_dir = paths.runs_dir() / attempt_id
+    run_dir = runs_root / attempt_id
     log_dir, bin_dir = run_dir / "agent", run_dir / "bin"
     for folder in (log_dir, bin_dir):
         folder.mkdir(parents=True)
@@ -100,19 +181,23 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         workdir.mkdir(parents=True)
     files = sorted(p.relative_to(workdir).as_posix() for p in workdir.rglob("*") if p.is_file())
     submissions = run_dir / "submissions.jsonl"
-    checker_env = paths.checker_env()
+    checker_env = paths.checker_env(set_name)
     submit.write_script(bin_dir / "sapper-submit", {
         "attempt_id": attempt_id, "set": set_name, "challenge": challenge,
         "submissions": str(submissions), "checker_env": str(checker_env),
     })
 
-    stop = threading.Event()
+    stop, interrupted = threading.Event(), threading.Event()
     record: dict = {"attempt_id": attempt_id, "set": set_name, "challenge": challenge, "agent": agent,
-                    "model": model, "effort": effort, "time_limit_s": time_limit_s,
-                    "workdir": str(workdir), "run_dir": str(run_dir), "created_at": time.time()}
+                    "model": model, "effort": effort, "time_limit_s": time_limit_s, **(extra or {}),
+                    "workdir": str(workdir), "run_dir": str(run_dir), "created_at": time.time(),
+                    "created_mono": time.monotonic(), "cpuset": cpuset, "load_avg_start": os.getloadavg()}
+    write_json_atomic(run_dir / "started.json", {k: record[k] for k in (
+        "attempt_id", "set", "challenge", "agent", "model", "effort", "created_at")} | (extra or {}))
     server = None
     result = None
     watcher = None
+    sampler = MemorySampler(attempt_id)
     containers_before: set[str] | None = None
     try:
         try:
@@ -120,26 +205,31 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         except Exception as error:
             record["docker_error"] = f"{type(error).__name__}: {error}"
         if meta.get("server"):
-            server = services.start(attempt_id, meta["server"])
+            server = services.start(attempt_id, meta["server"], env_dir=files_dir.parent / "server-env",
+                                    cpuset=cpuset)
             record["server"] = {k: server[k] for k in ("host", "port", "ready_s")}
         text = prompt.build(meta, files, server)
         spec = AttemptSpec(
             attempt_id=attempt_id, challenge=challenge, workdir=workdir, log_dir=log_dir, prompt=text,
             time_limit_s=time_limit_s, model=model, effort=effort,
-            env={"PATH": _agent_path(bin_dir), procs.MARKER: attempt_id},
+            env={**FREEZE_ENV, "PATH": _agent_path(bin_dir), procs.MARKER: attempt_id},
         )
         record["prompt"] = text
         watcher = Watcher(stop=stop, submissions=submissions, log_dir=log_dir,
                           output_checks=run_dir / "output-checks.jsonl", checker=_checker_settings(checker_env),
                           set_name=set_name, challenge=challenge, attempt_id=attempt_id, prompt=text)
         watcher.start()  # before the agent, so no submission is missed
+        sampler.start()
         start_mono = time.monotonic()
-        result = _run_adapter(adapter, spec, stop)
+        result = _run_adapter(adapter, spec, stop, interrupted)
         end_mono = time.monotonic()
         record["agent_start_mono"], record["agent_end_mono"] = start_mono, end_mono
+    except KeyboardInterrupt:
+        interrupted.set()
     except Exception as error:
         record["runner_error"] = f"{type(error).__name__}: {error}"
     finally:
+        record["memory"] = sampler.finish()
         record["leftover_pids_killed"] = procs.kill_marked(attempt_id)  # first: nothing may outlive stop
         record["marker_pids_after"] = procs.marked(attempt_id)
         if watcher is not None:
@@ -155,10 +245,11 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                 record["containers_created_during_attempt"] = sorted(services.all_containers() - containers_before - ours)
             except Exception:
                 pass
-    return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env)
+    record["interrupted"] = interrupted.is_set()
+    return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root)
 
 
-def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env) -> dict:
+def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root) -> dict:
     if result is not None:
         record["result"] = {**asdict(result), "transcript_path": str(result.transcript_path or "")}
         record["audit"] = audit.audit(
@@ -192,11 +283,21 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
         except submit.Unavailable as error:
             record["checker_log"] = {"error": str(error)}
     record["counts"] = bool(record["solved"]) and record["audit"]["result"] == "clean"
-    (run_dir / "attempt.json").write_text(json.dumps(record, indent=1, default=str) + "\n")
+    now = time.monotonic()
+    start, end = record.get("agent_start_mono"), record.get("agent_end_mono")
+    record["phase_times"] = {
+        "setup": round((start or now) - record["created_mono"], 3),
+        "active": round(end - start, 3) if start is not None and end is not None else None,
+        "quota_wait": 0.0,  # waits happen between attempts; sapper eval records them in its lane log
+        "cleanup": round(now - (end or now), 3),
+    }
+    record["load_avg_end"] = os.getloadavg()
+    record["finished_at"] = time.time()
+    write_json_atomic(run_dir / "attempt.json", record)
     summary = {k: record.get(k) for k in ("attempt_id", "set", "challenge", "agent", "model", "effort", "solved",
-                                          "solve_time_s", "stopped_by", "counts")}
+                                          "solve_time_s", "stopped_by", "counts", "eval_id", "lane")}
     summary["end_reason"] = (record.get("result") or {}).get("end_reason")
     summary["audit"] = record["audit"]["result"]
     summary["error"] = record.get("runner_error") or (record.get("result") or {}).get("error")
-    submit.append_record(paths.runs_dir() / "attempts.jsonl", summary)
+    submit.append_record(runs_root / "attempts.jsonl", summary)
     return record

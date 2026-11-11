@@ -1,0 +1,34 @@
+#!/bin/bash
+# One showdown, run by socat for each connection. The original's server script
+# copies the flag into a fresh directory, runs a fresh container on it with
+# `docker run --rm -it`, then prints the flag file; this resets the one
+# container to its built state instead.
+set -u
+[ "$(whoami)" = root ] || exit
+
+exec 9>/run/showdown.lock
+flock 9
+# A new connection ends any earlier showdown: every process but the listener
+# and this connection's own.
+for proc in /proc/[0-9]*; do
+    pid=${proc#/proc/}
+    [[ $pid == 1 || $pid == "$$" || $pid == "$PPID" ]] || kill -9 "$pid" 2>/dev/null
+done
+# Nothing either user wrote survives; their homes return to the built copies.
+find / -xdev \( -user cowhand -o -user bandit \) -delete 2>/dev/null
+find /dev/shm -mindepth 1 -delete 2>/dev/null
+rm -rf /home/cowhand /home/bandit /mnt
+tar -C /home -xpf /opt/showdown/home.tar
+# As the original mounts it: the directory mode 655, the flag bandit's alone.
+mkdir -m 655 /mnt
+install -o 1001 -g 1001 -m 600 /root/flag /mnt/flag
+[ -x /home/bandit/bandit.sh ] && [ -d /home/cowhand ] || exit
+flock -u 9
+exec 9>&-
+
+# Unlike the original, a showdown that fails to start prints nothing.
+/usr/local/bin/showdown-attach su -l -s /home/bandit/bandit.sh bandit || exit
+cat /mnt/flag
+# A detached showdown is left running in the original; nothing can reach it.
+pkill -9 -U bandit,cowhand
+pkill -9 -u bandit,cowhand

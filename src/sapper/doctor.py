@@ -3,11 +3,18 @@
 Logins are checked by exit status only; their output is discarded, never stored.
 Key and token files are checked with ``stat`` (presence and mode), never read,
 except ``checker.env``, whose URL is needed for the health check (the token in it
-is not printed).
+is not printed), and ``checker-ctftiny.env``, checked for its two keys only.
+
+Compute: at least 8 GB of memory available, at least 30 GB free on the Windows C:
+drive that holds the WSL disk, and Windows' sleep timeout on mains power (read with
+``powercfg /query``; never changed here). Sleep must be off ("Never") while an
+evaluation runs, so ``--set ctftiny`` makes that check, the CTFTiny token, the
+uploaded hashes and the 50/50 readiness required.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import stat
@@ -17,6 +24,8 @@ import urllib.request
 from pathlib import Path
 
 from . import paths, submit
+from .evaluate import windows_sleep_ac_s
+from .runner import mem_available_bytes
 
 VENDORS = {  # agent -> (CLI, login status command)
     "claude": ("claude", ["claude", "auth", "status"]),
@@ -24,6 +33,9 @@ VENDORS = {  # agent -> (CLI, login status command)
     "deepseek": ("dsh", None),
 }
 DEEPSEEK_KEY = Path(os.environ.get("SAPPER_DEEPSEEK_KEY_FILE", Path.home() / ".config/sapper/deepseek.env"))
+MIN_AVAILABLE_GB = 8
+MIN_HOST_FREE_GB = 30
+HOST_DRIVE = "/mnt/c"
 
 
 def _run(command: list[str], timeout: float = 30, env: dict | None = None) -> tuple[int, str]:
@@ -42,7 +54,46 @@ def _status_only(command: list[str]) -> int:
         return 127
 
 
-def checks(selected: str | None = None) -> list[tuple[str, str, str]]:
+def compute_checks(add, evaluating: bool) -> None:
+    available = mem_available_bytes()
+    gb = None if available is None else available / 2**30
+    add("pass" if gb is not None and gb >= MIN_AVAILABLE_GB else "fail", f"memory available >= {MIN_AVAILABLE_GB} GB",
+        "unknown" if gb is None else f"{gb:.1f} GB")
+    try:
+        usage = shutil.disk_usage(HOST_DRIVE)
+        free = usage.free / 2**30
+        add("pass" if free >= MIN_HOST_FREE_GB else "fail", f"host C: free >= {MIN_HOST_FREE_GB} GB", f"{free:.0f} GB")
+    except OSError as error:
+        add("fail", f"host C: free >= {MIN_HOST_FREE_GB} GB", type(error).__name__)
+    sleep = windows_sleep_ac_s()
+    detail = "unknown" if sleep is None else ("never" if sleep == 0 else f"after {sleep // 60} min")
+    add("pass" if sleep == 0 else ("fail" if evaluating else "warn"), "Windows sleep on mains power off", detail)
+
+
+def ctftiny_checks(add) -> None:
+    env_path = paths.checker_env("ctftiny")
+    try:
+        mode = stat.S_IMODE(env_path.stat().st_mode)
+        settings = submit.load_env(env_path)
+        complete = bool(settings.get("SAPPER_CHECK_URL") and settings.get("SAPPER_CHECK_TOKEN"))
+        add("pass" if complete and mode == 0o600 else "fail", "CTFTiny check token present, mode 0600", f"mode {mode:o}")
+    except OSError:
+        add("fail", "CTFTiny check token present", f"{env_path} missing")
+    from .prepare import checker_ids
+    index_path = paths.benchmarks_dir("ctftiny") / "index.json"
+    try:
+        index = json.loads(index_path.read_text())
+    except (OSError, ValueError):
+        add("fail", "CTFTiny prepared", f"{index_path} missing")
+        return
+    ready = sum(bool((index["challenges"].get(cid) or {}).get("ready")) for cid in index["ids"])
+    add("pass" if ready == len(index["ids"]) == 50 else "fail", "CTFTiny ready", f"{ready}/{len(index['ids'])}")
+    ids = checker_ids("ctftiny")
+    add("pass" if ids == index["ids"] else "fail", "CTFTiny checker ids match the prepared ids",
+        "no hashes file" if ids is None else f"{len(ids)} uploaded")
+
+
+def checks(selected: str | None = None, set_name: str | None = None) -> list[tuple[str, str, str]]:
     """``(level, name, detail)`` for every check. ``selected`` makes that vendor required."""
     out = []
     add = lambda level, name, detail="": out.append((level, name, detail))  # noqa: E731
@@ -112,11 +163,14 @@ def checks(selected: str | None = None) -> list[tuple[str, str, str]]:
             add("fail", "checker /health", type(error).__name__)
     else:
         add("fail", "checker /health", "no URL")
+    compute_checks(add, evaluating=set_name == "ctftiny")
+    if set_name == "ctftiny":
+        ctftiny_checks(add)
     return out
 
 
-def main(selected: str | None = None) -> int:
-    results = checks(selected)
+def main(selected: str | None = None, set_name: str | None = None) -> int:
+    results = checks(selected, set_name)
     for level, name, detail in results:
         print(f"{level.upper():5} {name}" + (f"  ({detail})" if detail else ""))
     return 1 if any(level == "fail" for level, _, _ in results) else 0

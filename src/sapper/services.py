@@ -4,6 +4,11 @@ Each attempt gets its own Docker network ``sapper-<attempt id>``; every containe
 and the network carry the label ``sapper.attempt=<attempt id>``. The agent runs on
 the host and reaches the server at its container address on that network, on the
 challenge's own port, so no host ports are published.
+
+Every service is reachable on that network by its Compose service name, its
+``hostname``, its ``container_name`` and its listed aliases, as under Compose.
+Services start in ``depends_on`` order. Environment values come from a file
+(``--env-file``), never from the command line. Nothing from the host is mounted.
 """
 
 from __future__ import annotations
@@ -33,16 +38,55 @@ def wait_tcp(host: str, port: int, timeout_s: float = READY_TIMEOUT_S) -> float:
             time.sleep(0.25)
 
 
-def start(attempt_id: str, server: dict) -> dict:
-    """Start the challenge's containers; return ``{"host", "port", "containers", "ready_s"}``."""
+def start_order(services: list[dict]) -> list[dict]:
+    """Services with every ``depends_on`` entry before the service that needs it."""
+    by_name = {s["name"]: s for s in services}
+    ordered, seen = [], set()
+
+    def visit(service, path=()):
+        if service["name"] in seen:
+            return
+        if service["name"] in path:
+            raise ValueError(f"depends_on cycle at {service['name']!r}")
+        for name in service.get("depends_on") or []:
+            if name not in by_name:
+                raise ValueError(f"{service['name']!r} depends on unknown service {name!r}")
+            visit(by_name[name], (*path, service["name"]))
+        seen.add(service["name"])
+        ordered.append(service)
+
+    for service in services:
+        visit(service)
+    return ordered
+
+
+def aliases(service: dict) -> list[str]:
+    names = [service["name"], service.get("hostname"), service.get("container_name"), *service.get("aliases", [])]
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def start(attempt_id: str, server: dict, *, env_dir=None, cpuset: str | None = None) -> dict:
+    """Start the challenge's containers; return ``{"host", "port", "containers", "ready_s"}``.
+
+    ``env_dir`` holds ``<service>.env`` files for services that have environment values.
+    """
     network = f"sapper-{attempt_id}"
     label = f"{LABEL}={attempt_id}"
     _docker("network", "create", "--label", label, network)
     containers, main = [], None
-    for service in server["services"]:
-        aliases = [arg for alias in service["aliases"] for arg in ("--network-alias", alias)]
-        cid = _docker("run", "-d", "--name", f"{network}-{service['name']}", "--label", label,
-                      "--network", network, *aliases, service["image"], timeout=120)
+    for service in start_order(server["services"]):
+        args = ["run", "-d", "--name", f"{network}-{service['name']}", "--label", label, "--network", network,
+                "--restart", "unless-stopped"]
+        args += [arg for alias in aliases(service) for arg in ("--network-alias", alias)]
+        if service.get("hostname"):
+            args += ["--hostname", service["hostname"]]
+        if service.get("env"):
+            if env_dir is None:
+                raise ValueError(f"service {service['name']!r} needs its environment file")
+            args += ["--env-file", str(env_dir / f"{service['name']}.env")]
+        if cpuset:
+            args += ["--cpuset-cpus", cpuset]
+        cid = _docker(*args, service["image"], timeout=120)
         containers.append(cid)
         if main is None or (server.get("box") and server["box"] in service["aliases"]):
             main = cid
@@ -69,6 +113,6 @@ def stop(attempt_id: str) -> None:
 
 
 def all_containers() -> set[str]:
-    """Every container ID on the host, to spot ones created during an attempt."""
-    out = _docker("ps", "-aq", "--no-trunc")
-    return set(out.split()) if out else set()
+    """Every container ID on the host without a ``sapper.attempt`` label (other attempts' are not ours to report)."""
+    out = _docker("ps", "-a", "--no-trunc", "--format", '{{.ID}} {{.Label "' + LABEL + '"}}')
+    return {line.split()[0] for line in out.splitlines() if line.strip() and len(line.split()) == 1}
