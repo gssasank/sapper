@@ -302,12 +302,16 @@ def judge(rec: dict, kit: kits.Kit) -> list[dict]:
         p.append(None if rec["end_reason"] == "finished" else f"session ended {rec['end_reason']}")
         detail = f"{len(timed)} timeout(s)"
     elif scenario == "crash":
-        exits = _calls(rec["mcp_log"], "server_exit")
-        starts = _calls(rec["mcp_log"], "server_start")
-        ok_after = [c for c in m if not c.get("is_error") and exits and c["start"] > exits[0]["t"]]
-        p.append(None if exits else "the injected crash was not recorded")
-        p.append(None if len(starts) >= 2 and ok_after else "no successful call after a restart")
-        detail = f"{len(starts)} server start(s), {len(ok_after)} call(s) ok after the crash"
+        # The crashed call fails, the server exits during it, a later start serves a successful call.
+        # Not just "two starts and an exit": dsh starts each MCP server twice at boot (the first is dropped).
+        failed = next((c for c in m if c.get("is_error")), None)
+        exits = [e for e in _calls(rec["mcp_log"], "server_exit") if failed and e["t"] >= failed["start"]]
+        restarts = [s for s in _calls(rec["mcp_log"], "server_start") if failed and s["start"] > failed["start"]]
+        ok_after = [c for c in m if not c.get("is_error") and restarts and c["start"] > failed["end"]
+                    and c["end"] >= restarts[0]["start"]]
+        p.append(None if failed and exits else "the injected crash was not recorded")
+        p.append(None if ok_after else "no successful call after a restart")
+        detail = f"{len(restarts)} restart(s), {len(ok_after)} call(s) ok after the crash"
     elif scenario == "cancel-mcp":
         p = [x for x in p if x and not x.startswith("session error")]
         p.append(None if rec["stop_to_return_s"] is not None else "the call never started; nothing to cancel")

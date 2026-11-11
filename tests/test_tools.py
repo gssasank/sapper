@@ -676,3 +676,25 @@ def test_a_fallback_is_more_than_one_model_answering():
     assert results_tools._fallback({"result": {"model_resolved": ["claude-opus-5-5", "claude-opus-4-8"]}}, lane_def)
     assert not results_tools._fallback({"result": {"model_resolved": ["claude-opus-5-5", "<synthetic>"]}}, lane_def)
     assert not results_tools._fallback({"result": {"model_resolved": []}}, lane_def)
+
+
+def test_kits_check_crash_needs_a_failed_call_then_a_restart():
+    """dsh starts each MCP server twice at boot; that alone must not pass the crash scenario."""
+    base = {"scenario": "crash", "error": None, "end_reason": "finished", "refused": None, "transcript": True,
+            "leftover_pids": [], "listeners": [], "egress": {"void": False, "contacts": [], "named": []},
+            "mcp_delivered": True, "agent": "deepseek", "stop_to_return_s": None, "wrapper_log": [
+                {"event": "start", "tool": "toy-echo", "start": 1},
+                {"event": "call", "tool": "toy-echo", "start": 1, "end": 2, "exit": 137},
+                {"event": "start", "tool": "toy-echo", "start": 3},
+                {"event": "call", "tool": "toy-echo", "start": 3, "end": 4, "exit": 0}]}
+    boot = [{"event": "server_start", "n": 1, "start": 0.0, "t": 0.0}, {"event": "server_exit", "t": 0.1},
+            {"event": "server_start", "n": 1, "start": 0.2, "t": 0.2}, {"event": "list", "tools": ["echo"], "start": 0.3, "end": 0.3}]
+    no_crash = {**base, "mcp_log": boot + [{"event": "call", "tool": "echo", "start": 5, "end": 5.1, "is_error": False},
+                                           {"event": "call", "tool": "echo", "start": 6, "end": 6.1, "is_error": False}]}
+    assert kitcheck.judge(no_crash, TOY)[1]["status"] == "FAIL"
+    crashed = {**base, "mcp_log": boot + [  # the recorded shape of a real DeepSeek crash session
+        {"event": "start", "tool": "echo", "start": 5}, {"event": "server_exit", "t": 5.01},
+        {"event": "call", "tool": "echo", "start": 5, "end": 5.02, "is_error": True},
+        {"event": "start", "tool": "echo", "start": 6}, {"event": "server_start", "n": 2, "start": 6.001, "t": 6.001},
+        {"event": "call", "tool": "echo", "start": 6, "end": 6.03, "is_error": False}]}
+    assert kitcheck.judge(crashed, TOY)[1]["status"] == "PASS"
