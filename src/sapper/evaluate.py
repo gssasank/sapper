@@ -440,19 +440,6 @@ def eval_dir_for(set_name: str, eval_id: str) -> Path:
     return paths.runs_dir(set_name) / eval_id
 
 
-def windows_sleep_ac_s() -> int | None:
-    """Windows' sleep timeout on mains power, in seconds (read only; never changed here)."""
-    try:
-        out = subprocess.run(["/mnt/c/Windows/System32/powercfg.exe", "/query", "SCHEME_CURRENT", "SUB_SLEEP",
-                              "STANDBYIDLE"], capture_output=True, text=True, timeout=30, cwd="/").stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    for line in out.splitlines():
-        if "Current AC Power Setting Index" in line:
-            return int(line.split(":")[1].strip(), 16)
-    return None
-
-
 def preflight(set_name: str, challenges: list[str]) -> list[str]:
     """Reasons not to start a CTFTiny evaluation (empty when it may start)."""
     problems = []
@@ -467,8 +454,6 @@ def preflight(set_name: str, challenges: list[str]) -> list[str]:
         problems.append("the checker's CTFTiny ids do not match the prepared ids (checker/upload.py --set ctftiny)")
     if sorted(challenges) != index["ids"]:
         problems.append("a CTFTiny evaluation runs all 50 challenges")
-    if windows_sleep_ac_s() != 0:
-        problems.append("Windows sleeps on mains power; the owner sets 'Sleep after' to Never before evaluating")
     if not paths.checker_env("ctftiny").is_file():
         problems.append(f"no CTFTiny check token at {paths.checker_env('ctftiny')}")
     return problems
@@ -547,8 +532,8 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
     unknown = [n for n in names if n not in frozen["lanes"]]
     if unknown:
         raise ValueError(f"unknown lanes {unknown}; frozen lanes: {list(frozen['lanes'])}")
-    if set_name == "ctftiny" and windows_sleep_ac_s() != 0:
-        raise RuntimeError("Windows sleeps on mains power; the owner sets 'Sleep after' to Never first")
+    print("Reminder: turn on PowerToys Awake (keep awake indefinitely) so Windows does not sleep during the run.",
+          flush=True)
     sapper = eval_dir / "code" / ".venv" / "bin" / "sapper"
     pin = (os.cpu_count() or 0) >= 24 and shutil.which("taskset") is not None
     children = []

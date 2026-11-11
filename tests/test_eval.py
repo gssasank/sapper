@@ -227,3 +227,14 @@ def test_a_failed_cleanup_is_retried_on_resume_before_the_attempt_counts(ev, mon
     monkeypatch.setattr(services, "stop", lambda attempt_id: calls.append(attempt_id))
     assert evaluate.run_lane(eval_dir, frozen, frozen["lanes"]["fake-a"], 0, None) == "done"
     assert len(calls) == 2 and len(records(eval_dir)) == 1
+
+
+def test_eval_prints_the_awake_reminder_once_and_does_not_block(ev, monkeypatch, capsys):
+    eval_dir, write = ev
+    write()  # resume an evaluation with no lanes to launch
+    monkeypatch.setattr(evaluate, "eval_dir_for", lambda *a: eval_dir)
+    monkeypatch.setattr(evaluate, "git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else "")
+    assert evaluate.main(set_name="test", lanes="all", eval_id="ev-test", challenges=None, time_limit_s=60,
+                         lanes_file=None) == 0
+    assert capsys.readouterr().out.count("Reminder: turn on PowerToys Awake (keep awake indefinitely) so Windows "
+                                         "does not sleep during the run.\n") == 1

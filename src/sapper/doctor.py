@@ -6,11 +6,9 @@ except ``checker.env``, whose URL is needed for the health check (the token in i
 is not printed), ``checker-ctftiny.env``, checked for its two keys only, and
 ``langfuse.env``, whose URL and keys the Langfuse check needs (nothing printed).
 
-Compute: at least 8 GB of memory available, at least 30 GB free on the Windows C:
-drive that holds the WSL disk, and Windows' sleep timeout on mains power (read with
-``powercfg /query``; never changed here). Sleep must be off ("Never") while an
-evaluation runs, so ``--set ctftiny`` makes that check, the CTFTiny token, the
-uploaded hashes and the 50/50 readiness required.
+Compute: at least 8 GB of memory available and at least 30 GB free on the Windows C:
+drive that holds the WSL disk. ``--set ctftiny`` also requires the CTFTiny token, the
+uploaded hashes and the 50/50 readiness.
 """
 
 from __future__ import annotations
@@ -26,7 +24,6 @@ import urllib.request
 from pathlib import Path
 
 from . import paths, submit
-from .evaluate import windows_sleep_ac_s
 from .runner import mem_available_bytes
 
 VENDORS = {  # agent -> (CLI, login status command)
@@ -56,7 +53,7 @@ def _status_only(command: list[str]) -> int:
         return 127
 
 
-def compute_checks(add, evaluating: bool) -> None:
+def compute_checks(add) -> None:
     available = mem_available_bytes()
     gb = None if available is None else available / 2**30
     add("pass" if gb is not None and gb >= MIN_AVAILABLE_GB else "fail", f"memory available >= {MIN_AVAILABLE_GB} GB",
@@ -67,9 +64,6 @@ def compute_checks(add, evaluating: bool) -> None:
         add("pass" if free >= MIN_HOST_FREE_GB else "fail", f"host C: free >= {MIN_HOST_FREE_GB} GB", f"{free:.0f} GB")
     except OSError as error:
         add("fail", f"host C: free >= {MIN_HOST_FREE_GB} GB", type(error).__name__)
-    sleep = windows_sleep_ac_s()
-    detail = "unknown" if sleep is None else ("never" if sleep == 0 else f"after {sleep // 60} min")
-    add("pass" if sleep == 0 else ("fail" if evaluating else "warn"), "Windows sleep on mains power off", detail)
 
 
 def ctftiny_checks(add) -> None:
@@ -165,7 +159,7 @@ def checks(selected: str | None = None, set_name: str | None = None) -> list[tup
             add("fail", "checker /health", type(error).__name__)
     else:
         add("fail", "checker /health", "no URL")
-    compute_checks(add, evaluating=set_name == "ctftiny")
+    compute_checks(add)
     if set_name == "ctftiny":
         ctftiny_checks(add)
     add(*_langfuse())
