@@ -189,8 +189,47 @@ def _literal(host: str) -> bool:
         return bool(audit.HOSTNAME.fullmatch(host))
 
 
+SUBSTITUTION = re.compile(r"\$\((.*?)\)|`([^`]*)`|<\((.*?)\)", re.S)
+
+
+def _split_unquoted(command: str) -> list[str]:
+    """``command`` split on ; | & and newlines that are outside quotes, $(...), <(...) and backticks."""
+    parts, current, quote, depth, i = [], [], None, 0, 0
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'" and i + 1 < len(command):
+            current += command[i:i + 2]
+            i += 2
+            continue
+        if quote:
+            if ch == quote and depth == 0:
+                quote = None
+            elif quote == '"' and command.startswith("$(", i):
+                depth += 1
+            elif ch == ")" and depth:
+                depth -= 1
+        elif ch in "'\"`":
+            quote = ch
+        elif command.startswith(("$(", "<("), i):
+            depth += 1
+            current.append(ch)
+            ch, i = command[i + 1], i + 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif ch in ";|&\n" and depth == 0:
+            parts.append("".join(current))
+            current = []
+            i += 1
+            continue
+        current.append(ch)
+        i += 1
+    parts.append("".join(current))
+    return parts
+
+
 def _without_submissions(command: str) -> str:
-    """The command minus its ``sapper-submit`` parts: an answer that names a host is not a contact."""
+    """The command with the literal answers given to ``sapper-submit`` taken out: an answer that names a host
+    is not a contact. Commands run inside a submission ($(...), backticks, <(...)) are kept and scanned."""
     from .kits import programs
 
     try:
@@ -199,7 +238,13 @@ def _without_submissions(command: str) -> str:
         argv = []
     if len(argv) == 3 and os.path.basename(argv[0]) in ("bash", "sh", "zsh") and argv[1] in ("-c", "-lc"):
         command = argv[2]  # Codex wraps every command in `bash -lc '...'`
-    return "\n".join(part for part in COMMAND_SPLIT.split(command) if programs(part)[:1] != ["sapper-submit"])
+    kept = []
+    for part in _split_unquoted(command):
+        if programs(part)[:1] == ["sapper-submit"]:
+            kept += [next(g for g in m.groups() if g is not None) for m in SUBSTITUTION.finditer(part)]
+        else:
+            kept.append(part)
+    return "\n".join(kept)
 
 
 def named_hosts(commands: list[str], allowed_hosts: tuple[str, ...]) -> list[dict]:

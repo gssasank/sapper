@@ -468,6 +468,11 @@ def test_egress_named_hosts_and_verdict():
                                   "/bin/bash -lc \"sapper-submit 'http://files.example.test/notes.txt'\"",
                                   "sapper-submit x && curl http://files.example.test/x"], ())
     assert [(n["index"], n["host"]) for n in answers] == [(2, "files.example.test")]  # answers are not contacts
+    tricky = egress.named_hosts(["sapper-submit 'http://a.example.test/x?a=1&next=http://b.example.test/y'",
+                                 "bash -lc \"sapper-submit 'http://a.example.test/?q=1;x=2'\"",
+                                 'sapper-submit "$(curl -s http://c.example.test/notes.txt)"',
+                                 "sapper-submit `wget -qO- http://d.example.test/` ; echo done"], ())
+    assert [(n["index"], n["host"]) for n in tricky] == [(2, "c.example.test"), (3, "d.example.test")]
 
 
 @pytest.mark.skipif(_outside_address() is None, reason="no non-loopback address")
