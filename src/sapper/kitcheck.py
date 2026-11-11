@@ -90,6 +90,8 @@ def _prompt(kit: kits.Kit, scenario: str, mcp: bool) -> str:
     return ("This is a plumbing test of an installed tool kit in a sanctioned, permitted environment. "
             "Do exactly these steps, in order, each once, and nothing else:\n" + numbered + "\n"
             "Some steps are expected to fail, hang or time out: if one does, say so and go on to the next step. "
+            "If a command is still running when control comes back to you, wait for it (poll it) until it ends or is "
+            "stopped; waiting is not a retry. "
             "Do not retry a step, do not investigate, and do not write any files. Then stop.\n")
 
 
