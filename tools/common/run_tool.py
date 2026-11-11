@@ -3,7 +3,7 @@
 Every kit wrapper ends in ``exec python3 -I run_tool.py --name <tool> --timeout <s> -- <argv>``.
 This script runs ``argv`` in the caller's process group (so whoever kills that group, the framework's
 recorder or the attempt's end, reaches every process the tool started), kills the tool and all its
-descendants at the deadline, prints at
+descendants at the deadline, passes on (as it comes) at
 most ``--cap`` bytes of the combined output (the rest goes to a file whose path is printed),
 and appends one JSON line per call to ``$SAPPER_TOOL_LOG`` when that variable is set:
 
@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -60,6 +61,18 @@ def kill_tree(pid: int) -> None:
             pass
 
 
+def emit(data: bytes) -> bool:
+    """Write to stdout; False once the reader has gone (e.g. `| head`): the tool still runs to its end."""
+    try:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+        return True
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())  # no second error when Python flushes stdout at exit
+        return False
+
+
 def log_call(record: dict) -> None:
     target = os.environ.get("SAPPER_TOOL_LOG")
     if not target:
@@ -88,13 +101,34 @@ def main(argv: list[str]) -> int:
     try:
         with os.fdopen(fd, "wb") as out:
             try:
-                proc = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        stdin=subprocess.DEVNULL)
             except OSError as error:
                 record["error"] = f"could not start: {error}"
                 print(f"{args.name}: {record['error']}", file=sys.stderr)
                 return 127
+            # Output is passed on as it comes (up to the cap), so a slow tool shows progress at once; all of it
+            # also goes to the file.
+            deadline = time.monotonic() + args.timeout
+            shown, last, reader_gone = 0, b"", False
             try:
-                code = proc.wait(timeout=args.timeout)
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise subprocess.TimeoutExpired(command, args.timeout)
+                    ready, _, _ = select.select([proc.stdout], [], [], min(left, 1.0))
+                    if not ready:
+                        continue
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    if shown < args.cap and not reader_gone:
+                        part = chunk[: args.cap - shown]
+                        reader_gone = not emit(part)
+                        shown += len(part)
+                        last = part[-1:]
+                code = proc.wait(timeout=max(0.1, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 record["timed_out"] = True
                 kill_tree(proc.pid)
@@ -109,19 +143,18 @@ def main(argv: list[str]) -> int:
                 if proc.poll() is None:
                     kill_tree(proc.pid)
                     proc.wait()
+                proc.stdout.close()
         data = Path(out_name).read_bytes()
         record["out_bytes"] = len(data)
-        shown = data[: args.cap]
-        sys.stdout.buffer.write(shown)
-        if shown and not shown.endswith(b"\n"):
-            sys.stdout.buffer.write(b"\n")
+        if shown and last != b"\n":
+            emit(b"\n")
         if len(data) > args.cap:
             record["truncated"] = True
-            print(f"[{args.name}: output cut at {args.cap} of {len(data)} bytes; full output: {out_name}]")
+            emit(f"[{args.name}: output cut at {args.cap} of {len(data)} bytes; full output: {out_name}]\n".encode())
         else:
             os.unlink(out_name)
         if record["timed_out"]:
-            print(f"[{args.name}: stopped after {args.timeout:g} s (timeout)]")
+            emit(f"[{args.name}: stopped after {args.timeout:g} s (timeout)]\n".encode())
         if code and not record["error"]:
             record["error"] = "timeout" if record["timed_out"] else f"exit {code}"
         return code

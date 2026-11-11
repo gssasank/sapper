@@ -68,6 +68,9 @@ class Session:
 
     def __enter__(self):
         warnings.filterwarnings("ignore")
+        if not (self.folder / "p.gpr").exists() and not any(self.folder.glob("p/*.gpr")):
+            print(f"[analysing {self.binary.name} with Ghidra; later calls reuse the analysis]", file=sys.stderr,
+                  flush=True)
         import pyghidra
         from pyghidra.launcher import HeadlessPyGhidraLauncher
         if not HeadlessPyGhidraLauncher.has_launched():
@@ -88,7 +91,6 @@ class Session:
         from ghidra.program.util import GhidraProgramUtilities
         self.fresh = GhidraProgramUtilities.shouldAskToAnalyze(self.program)
         if self.fresh:
-            print(f"[analysing {self.binary.name} with Ghidra; later calls reuse the analysis]", file=sys.stderr)
             tx = self.program.startTransaction("options")
             try:
                 options = self.program.getOptions("Analyzers")
