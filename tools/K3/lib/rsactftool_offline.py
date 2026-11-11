@@ -16,7 +16,6 @@ from rsa_try import MULTI, ONLINE, OWN_SESSION, SINGLE  # noqa: E402
 
 OFFLINE = SINGLE + MULTI
 REAL = os.environ.get("SAPPER_RSACTFTOOL_REAL", "/usr/local/bin/RsaCtfTool")
-NO_ATTACK_MODES = {"--createpub", "--dumpkey", "--isroca", "--convert_idrsa_pub", "-h", "--help"}
 # Options whose abbreviations (argparse accepts any unique prefix) would slip past the checks below.
 GUARDED = ("--attack", "--sendtofdb", "--tests")
 
@@ -47,7 +46,7 @@ def filtered(argv: list[str]) -> list[str]:
             continue
         in_attack = False
         out.append(arg)
-    if not seen_attack and not NO_ATTACK_MODES & set(argv):
+    if not seen_attack:  # always: modes that exit early ignore it, and every other mode would default to "all"
         out += ["--attack", *OFFLINE]
     return out
 
