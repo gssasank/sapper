@@ -10,6 +10,10 @@ The runner calls it, for example: `uv run sapper run --challenge <name> --agent 
   harness data to DeepSeek with each model request (the session-log upload and the plugin list).
 - The live JSON-RPC notifications are written to `transcript.jsonl` one line per event, flushed.
   dsh's own session log (flushed before every tool runs) is read afterwards to fill any gap.
+- A tool-study kit's MCP server (sapper's recording proxy in front of it) reaches dsh through a
+  second profile patch that inserts one `@deepseek-ai/dsh-mcp-client` row (stdio), the loader's
+  documented way to add an MCP server. Its tools appear as `mcp__<server>__<tool>`; dsh starts the
+  proxy with the shell's scrubbed environment plus the kit's `env` (the attempt marker included).
 """
 from __future__ import annotations
 
@@ -48,6 +52,8 @@ NO_UPLOAD_PATCH = """\
     enabled: false
 """
 
+MCP_CLIENT = "@deepseek-ai/dsh-mcp-client"  # dsh's bundled MCP client plugin, one row per server
+
 KILL_GRACE_S = 5.0  # SIGTERM, then SIGKILL this long after
 DRAIN_S = 2.0  # how long to wait for the SDK to drain after a kill
 POLL_S = 0.1
@@ -76,10 +82,10 @@ class DeepSeekAdapter:
         log_dir.mkdir(parents=True, exist_ok=True)
         transcript_path = log_dir / "transcript.jsonl"
         notes = {"model": model, "effort": effort, "dsh_profile": PROFILE}
-        if spec.kit:  # wrappers reach dsh through PATH; dsh has no MCP option, so a kit's server is not started
+        if spec.kit:  # wrappers reach dsh through PATH; the kit's MCP server through mcp.patch.yml
             notes["kit"] = spec.kit.name
             if spec.kit.mcp:
-                notes["mcp_server"] = "not started: DeepSeek Harness takes no MCP servers (wrappers only)"
+                notes["mcp_server"] = spec.kit.mcp["name"]
 
         def failed(message: str) -> AttemptResult:
             return AttemptResult("error", started_at, time.time(), None, [], error=message,
@@ -101,6 +107,11 @@ class DeepSeekAdapter:
         dsh_home = log_dir / "dsh-home"
         patch = log_dir / "no-upload.patch.yml"
         patch.write_text(NO_UPLOAD_PATCH)
+        patches = [str(patch)]
+        if spec.kit and spec.kit.mcp:
+            mcp_patch = log_dir / "mcp.patch.yml"
+            mcp_patch.write_text(mcp_patch_text(spec.kit.mcp, spec.workdir))
+            patches.append(str(mcp_patch))
         pid_file = log_dir / "dsh.pid"
         dsh_command = self._dsh_command
         if dsh_command is None:
@@ -123,7 +134,7 @@ class DeepSeekAdapter:
                 with DeepSeekHarness(
                     provider=PROVIDER, model=model, reasoning_effort=effort,
                     cwd=str(spec.workdir), dsh_home=str(dsh_home), profile=PROFILE,
-                    patches=(str(patch),), dsh_bin=str(launcher), env=env,
+                    patches=tuple(patches), dsh_bin=str(launcher), env=env,
                     initialize_timeout_seconds=60.0,
                 ) as harness:
                     box["result"] = harness.run(
@@ -182,6 +193,18 @@ class DeepSeekAdapter:
             **prices.usage_fields(by_model, usage_complete and capture_complete,
                                   "sum of assistant/message usage (each is that request's final count)"),
         )
+
+
+def mcp_patch_text(mcp: dict, workdir: Path) -> str:
+    """A dsh profile patch that adds the kit's MCP server (``KitSpec.mcp``: sapper's proxy) as one
+    ``@deepseek-ai/dsh-mcp-client`` stdio row. ``failOnStartupError``: a server that does not start
+    stops dsh at start-up (the attempt is an error), never a silent run without the kit's tools."""
+    row = {"id": f"sapper-mcp-{mcp['name']}", "name": MCP_CLIENT, "config": {
+        "transport": "stdio", "serverName": mcp["name"], "command": mcp["command"], "args": list(mcp["args"]),
+        "env": {k: str(v) for k, v in mcp["env"].items()}, "cwd": str(workdir),
+        "toolCallTimeoutMs": int((mcp["call_timeout_s"] + 15) * 1000), "failOnStartupError": True}}
+    return "# Sapper: the tool study kit's MCP server, through sapper's recording proxy.\n" \
+           f"- insert:\n    - {json.dumps(row, ensure_ascii=False)}\n"
 
 
 def _end_reason(cut: EndReason | None, rec: _Recorder, box: dict[str, Any]) -> tuple[EndReason, str | None]:

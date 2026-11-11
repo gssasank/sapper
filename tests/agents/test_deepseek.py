@@ -409,3 +409,63 @@ def test_stop_before_launch_leaves_nothing_running(tmp_path, fake, monkeypatch):
     time.sleep(5)  # the delayed launch has happened by now
     assert deepseek._live_targets(None, spec.attempt_id) == set()
     assert not (spec.log_dir / "dsh-home" / "argv.json").exists()  # dsh never started
+
+
+# ---------------------------------------------------------------- a kit's MCP server (Plan 006)
+
+KIT_MCP = {"name": "toy", "command": "/usr/bin/python3", "args": ["-I", "/opt/proxy.py", "--", "/opt/server"],
+           "env": {"SAPPER_ATTEMPT_ID": "m-1"}, "startup_timeout_s": 20.0, "call_timeout_s": 60.0,
+           "output_cap_bytes": 20000}
+
+
+def _mcp_row(text: str) -> dict:
+    assert text.splitlines()[1] == "- insert:"
+    return json.loads(text.splitlines()[2].strip()[2:])
+
+
+def test_mcp_patch_inserts_one_stdio_mcp_client_row(tmp_path):
+    row = _mcp_row(deepseek.mcp_patch_text(KIT_MCP, tmp_path))
+    assert row["id"] == "sapper-mcp-toy" and row["name"] == "@deepseek-ai/dsh-mcp-client"
+    assert row["config"] == {"transport": "stdio", "serverName": "toy", "command": "/usr/bin/python3",
+                             "args": KIT_MCP["args"], "env": {"SAPPER_ATTEMPT_ID": "m-1"}, "cwd": str(tmp_path),
+                             "toolCallTimeoutMs": 75000, "failOnStartupError": True}
+
+
+def test_real_dsh_composes_the_mcp_patch(tmp_path):
+    """The bundled dsh accepts the patch: the row appears in the composed sdk-minimal profile."""
+    try:
+        from deepseek_harness_runtime import resolve_bundled_launch_args
+        dsh = list(resolve_bundled_launch_args())
+    except Exception:  # noqa: BLE001
+        pytest.skip("DeepSeek Harness runtime not installed")
+    (tmp_path / "no-upload.yml").write_text(deepseek.NO_UPLOAD_PATCH)
+    (tmp_path / "mcp.yml").write_text(deepseek.mcp_patch_text(KIT_MCP, tmp_path))
+    done = subprocess.run([*dsh, "--profile", deepseek.PROFILE, "--patch", str(tmp_path / "no-upload.yml"),
+                           "--patch", str(tmp_path / "mcp.yml"), "--dump-config"],
+                          capture_output=True, text=True, timeout=60, env={**os.environ, "DSH_HOME": str(tmp_path / "h")})
+    assert done.returncode == 0, done.stderr[-2000:]
+    out = done.stdout
+    assert "id: sapper-mcp-toy" in out and "name: '@deepseek-ai/dsh-mcp-client'" in out
+    assert "serverName: toy" in out and "failOnStartupError: true" in out and "toolCallTimeoutMs: 75000" in out
+
+
+def test_run_with_a_kit_mcp_server_adds_the_patch(tmp_path, fake):
+    from sapper.agents.base import KitSpec
+    spec = _spec(tmp_path, "finish")
+    spec = AttemptSpec(**{**spec.__dict__, "kit": KitSpec(name="toy", mcp=KIT_MCP)})
+    result = fake.run(spec, threading.Event())
+    assert result.end_reason == "finished", result.error
+    assert result.notes["kit"] == "toy" and result.notes["mcp_server"] == "toy"
+    argv = json.loads((spec.log_dir / "dsh-home" / "argv.json").read_text())
+    assert argv[1:] == ["--profile", "sdk-minimal", "--patch", str(spec.log_dir / "no-upload.patch.yml"),
+                        "--patch", str(spec.log_dir / "mcp.patch.yml")]
+    assert _mcp_row((spec.log_dir / "mcp.patch.yml").read_text())["config"]["cwd"] == str(spec.workdir)
+
+
+def test_mcp_tool_calls_reach_commands_for_the_audit(tmp_path):
+    rec = _recorder(tmp_path)
+    _feed(rec, [_call(1, "c1", "mcp__toy__echo", {"text": "hello"}), _result(2, "c1")])
+    assert rec.commands() == ['mcp__toy__echo {"text": "hello"}']
+    from sapper import audit
+    assert audit.kit_mcp_call(rec.commands()[0], {"toy": ("echo",)})
+    assert not audit.kit_mcp_call(rec.commands()[0], {"other": None})

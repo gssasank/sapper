@@ -101,7 +101,7 @@ model = "claude-opus-5-5"
 effort = "high"
 kit = "K3"
 
-# Pilot step 3: DeepSeek flash at max effort (wrappers only: DeepSeek Harness takes no MCP servers).
+# Pilot step 3: DeepSeek flash at max effort (wrappers, and the kit's MCP server through a dsh profile patch).
 [[lane]]
 name = "flash-max-K0"
 agent = "deepseek"

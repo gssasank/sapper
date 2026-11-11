@@ -16,7 +16,7 @@ are not on PATH and the MCP server is not started ("card, raw tools").
     card = '''...'''                 # the tool card, appended to the prompt
     card_raw = '''...'''             # optional: the card for card_only lanes (default: card)
 
-    [mcp]                            # optional: one MCP server (Claude and Codex; DeepSeek Harness has no MCP)
+    [mcp]                            # optional: one MCP server (all three harnesses)
     name = "toy"
     command = "/usr/bin/python3"     # absolute; "{kit}" in command, args or env is this folder
     args = ["{kit}/mcp/toy_server.py"]
