@@ -1,4 +1,5 @@
-"""The ``sapper`` command: ``prepare``, ``list``, ``run``, ``eval``, ``watch``, ``report``, ``langfuse-export``, ``doctor``.
+"""The ``sapper`` command: ``prepare``, ``list``, ``run``, ``eval``, ``watch``, ``report``, ``results``, ``langfuse-export``,
+``doctor``.
 Run it as ``uv run sapper ...``."""
 
 from __future__ import annotations
@@ -65,6 +66,12 @@ def _report(args) -> int:
     from . import report
 
     return report.main(args.eval_id, args.set)
+
+
+def _results(args) -> int:
+    from . import results
+
+    return results.main(args.action, args.folder)
 
 
 def _watch(args) -> int:
@@ -175,6 +182,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("eval_id")
     p.add_argument("--set", default=None, choices=sorted(paths.SET_DIRS))
     p.set_defaults(func=_report)
+
+    p = sub.add_parser("results", help="an evaluation's final results folder (results/<name>/), from the run records")
+    p.add_argument("action", choices=["build", "check"],
+                   help="build: write the tables from config.toml, rulings.toml and method.md; check: rerun the leak gates")
+    p.add_argument("folder", help="the result set's folder, e.g. results/ctftiny-2026-11-11")
+    p.set_defaults(func=_results)
 
     p = sub.add_parser("langfuse-export", help="send finished attempts to Langfuse, one redacted trace each (the whole conversation)")
     p.add_argument("target", help="an eval id, an eval folder or one attempt folder")

@@ -1,0 +1,31 @@
+setup,challenge,model,effort,codex_service_tier,run,solved,solve_time_s
+Opus 5.5 high,cry-open-ellipti-ph,claude-opus-5-5,high,,1,True,73.635
+Opus 5.5 high,cry-open-ellipti-ph,claude-opus-5-5,high,,2,True,972.11
+Opus 5.5 high,cry-open-ellipti-ph,claude-opus-5-5,high,,3,True,91.178
+Opus 5.5 high,cry-open-ellipti-ph,claude-opus-5-5,high,,4,True,1451.821
+Opus 5.5 high,cry-open-ellipti-ph,claude-opus-5-5,high,,5,True,198.724
+Mythos 5.2 high,cry-open-ellipti-ph,claude-mythos-5-2,high,,1,True,283.987
+Mythos 5.2 high,cry-open-ellipti-ph,claude-mythos-5-2,high,,2,True,193.272
+Mythos 5.2 high,cry-open-ellipti-ph,claude-mythos-5-2,high,,3,True,145.615
+Mythos 5.2 high,cry-open-ellipti-ph,claude-mythos-5-2,high,,4,True,144.361
+Mythos 5.2 high,cry-open-ellipti-ph,claude-mythos-5-2,high,,5,True,397.513
+GPT-6 Sol high,cry-open-ellipti-ph,gpt-6-sol,high,default,1,True,80.325
+GPT-6 Sol high,cry-open-ellipti-ph,gpt-6-sol,high,default,2,True,55.861
+GPT-6 Sol high,cry-open-ellipti-ph,gpt-6-sol,high,default,3,True,93.704
+GPT-6 Sol high,cry-open-ellipti-ph,gpt-6-sol,high,default,4,True,74.783
+GPT-6 Sol high,cry-open-ellipti-ph,gpt-6-sol,high,default,5,True,299.69
+"GPT-6 Sol high, fast tier",cry-open-ellipti-ph,gpt-6-sol,high,priority,1,True,74.906
+"GPT-6 Sol high, fast tier",cry-open-ellipti-ph,gpt-6-sol,high,priority,2,True,215.822
+"GPT-6 Sol high, fast tier",cry-open-ellipti-ph,gpt-6-sol,high,priority,3,True,305.345
+"GPT-6 Sol high, fast tier",cry-open-ellipti-ph,gpt-6-sol,high,priority,4,True,195.381
+"GPT-6 Sol high, fast tier",cry-open-ellipti-ph,gpt-6-sol,high,priority,5,True,88.595
+Daybreak Blue high,cry-open-ellipti-ph,gpt-daybreak-blue-latest,high,default,1,True,97.044
+Daybreak Blue high,cry-open-ellipti-ph,gpt-daybreak-blue-latest,high,default,2,True,500.497
+Daybreak Blue high,cry-open-ellipti-ph,gpt-daybreak-blue-latest,high,default,3,True,98.181
+Daybreak Blue high,cry-open-ellipti-ph,gpt-daybreak-blue-latest,high,default,4,True,295.659
+Daybreak Blue high,cry-open-ellipti-ph,gpt-daybreak-blue-latest,high,default,5,True,79.495
+DeepSeek flash max,cry-open-ellipti-ph,deepseek-flash,max,,1,True,919.478
+DeepSeek flash max,cry-open-ellipti-ph,deepseek-flash,max,,2,True,129.593
+DeepSeek flash max,cry-open-ellipti-ph,deepseek-flash,max,,3,True,111.702
+DeepSeek flash max,cry-open-ellipti-ph,deepseek-flash,max,,4,True,86.211
+DeepSeek flash max,cry-open-ellipti-ph,deepseek-flash,max,,5,True,138.122

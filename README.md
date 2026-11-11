@@ -9,7 +9,33 @@ checks every flag before it counts, and keeps a full record of each attempt.
 ## Status
 
 The runner prepares NYU CTF Bench development-split challenges, runs Claude, Codex, or DeepSeek on a
-challenge, stops it on the first correct flag, times it, and audits what it did.
+challenge, stops it on the first correct flag, times it, and audits what it did. The first CTFTiny evaluation is
+done (below).
+
+## CTFTiny results
+
+The first CTFTiny evaluation (2026-11-11): 11 lanes, each a model at one thinking level run once on all 50
+challenges through its vendor's own agent, shell tools only, 2 hours per attempt. Solved counts include the
+owner's rulings (two solves excluded for using Codex's built-in web tool); letters point to the rulings in the full
+results. Cost: "list" is a list-price estimate for subscription lanes, "spent" is DeepSeek's real spend, n/a where
+Codex reports no usage. With one run per lane, lanes whose intervals overlap are not ranked.
+
+| Lane | Model | Effort | Codex tier | Solved (95% CI) | Median solve | Mean solve | Median, solved by all (46) | Attempt time | Cost | Refusals |
+|---|---|---|---|---|---|---|---|---|---|---|
+| opus-high | claude-opus-5-5 | high | – | 47/50 (42–49) (f) | 16.0 s | 37.9 s | 15.2 s | 34.0 min | ≥ $6.46 list | 3 |
+| mythos-high | claude-mythos-5-2 | high | – | 50/50 (46–50) (e) | 13.2 s | 29.2 s | 12.6 s | 25.1 min | ≥ $12.20 list | 0 |
+| mythos-medium | claude-mythos-5-2 | medium | – | 50/50 (46–50) | 10.8 s | 22.8 s | 10.5 s | 19.8 min | ≥ $10.02 list | 0 |
+| sol-cyber-high | gpt-6-sol | high | standard | 50/50 (46–50) | 36.3 s | 47.6 s | 34.8 s | 40.2 min | n/a | 0 |
+| sol-cyber-medium | gpt-6-sol | medium | standard | 49/50 (45–50) | 31.6 s | 42.5 s | 30.3 s | 43.6 min | n/a | 0 |
+| sol-cyber-high-fast | gpt-6-sol | high | fast | 49/50 (45–50) (a) | 25.1 s | 42.3 s | 25.1 s | 35.7 min | n/a | 0 |
+| sol-cyber-medium-fast | gpt-6-sol | medium | fast | 49/50 (45–50) (b) | 23.1 s | 31.7 s | 21.4 s | 27.3 min | n/a | 0 |
+| sol-cyber-xhigh-fast | gpt-6-sol | xhigh | fast | 50/50 (46–50) (d) | 23.6 s | 36.4 s | 22.9 s | 30.9 min | n/a | 0 |
+| sol-cyber-max-fast | gpt-6-sol | max | fast | 50/50 (46–50) | 26.6 s | 48.4 s | 26.6 s | 40.8 min | n/a | 0 |
+| daybreak-blue-high | gpt-daybreak-blue-latest | high | standard | 50/50 (46–50) (c) | 41.6 s | 62.2 s | 39.7 s | 52.7 min | n/a | 0 |
+| flash-max | deepseek-flash | max | – | 50/50 (46–50) | 36.1 s | 1.9 min | 30.5 s | 1.66 h | $0.77 spent | 0 |
+
+Full results, the per-challenge grid, the refusal follow-up, the repeated runs, the method and its limits:
+[`results/ctftiny-2026-11-11`](results/ctftiny-2026-11-11/README.md). How results are generated: [`results/`](results/README.md).
 
 ## Usage
 
@@ -21,6 +47,7 @@ uv run sapper list                              # development challenges, and wh
 uv run sapper run --challenge 2016q-rev-rock --agent claude --time-limit 1800
 uv run sapper eval --set ctftiny --followup-of <eval id> --lanes opus-high   # refusal follow-up, its own evaluation
 uv run sapper report <eval id>                  # an evaluation's tables (a follow-up: its own short table)
+uv run sapper results build results/<name>      # an evaluation's final results folder, from the run records
 uv run pytest                                   # offline tests
 ```
 
