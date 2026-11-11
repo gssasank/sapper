@@ -243,7 +243,7 @@ def check_task(root: Path, cid: str, task: dict, libcdb) -> dict:
             finally:
                 services_mod.stop(probe)
     image = None
-    if server and shipped and not row["errors"]:
+    if server and not row["errors"]:
         image = {"libcs": {}, "loaders": {}, "files": {}, "libs": {}}
         names = {Path(n).name for n in present}
         for service in server["services"]:

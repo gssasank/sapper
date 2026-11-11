@@ -1,7 +1,9 @@
 """Run one kit tool with a deadline and a cap on what reaches the agent, and log the call.
 
 Every kit wrapper ends in ``exec python3 -I run_tool.py --name <tool> --timeout <s> -- <argv>``.
-This script runs ``argv`` in its own process group, kills the group at the deadline, prints at
+This script runs ``argv`` in the caller's process group (so whoever kills that group, the framework's
+recorder or the attempt's end, reaches every process the tool started), kills the tool and all its
+descendants at the deadline, prints at
 most ``--cap`` bytes of the combined output (the rest goes to a file whose path is printed),
 and appends one JSON line per call to ``$SAPPER_TOOL_LOG`` when that variable is set:
 
@@ -28,6 +30,34 @@ def cache_dir() -> Path:
     path = Path(root)
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def descendants(pid: int) -> list[int]:
+    """Every live descendant of ``pid``, from /proc (children before their parent's later siblings)."""
+    found, todo = [], [pid]
+    while todo:
+        current = todo.pop()
+        for task in Path(f"/proc/{current}/task").glob("*"):
+            try:
+                kids = [int(k) for k in (task / "children").read_text().split()]
+            except OSError:
+                continue
+            found += kids
+            todo += kids
+    return found
+
+
+def kill_tree(pid: int) -> None:
+    """SIGKILL ``pid`` and everything under it; the parent is stopped first so it cannot start more."""
+    try:
+        os.kill(pid, signal.SIGSTOP)
+    except ProcessLookupError:
+        return
+    for target in [pid, *descendants(pid)]:
+        try:
+            os.kill(target, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def log_call(record: dict) -> None:
@@ -58,8 +88,7 @@ def main(argv: list[str]) -> int:
     try:
         with os.fdopen(fd, "wb") as out:
             try:
-                proc = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                        start_new_session=True)
+                proc = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
             except OSError as error:
                 record["error"] = f"could not start: {error}"
                 print(f"{args.name}: {record['error']}", file=sys.stderr)
@@ -68,23 +97,18 @@ def main(argv: list[str]) -> int:
                 code = proc.wait(timeout=args.timeout)
             except subprocess.TimeoutExpired:
                 record["timed_out"] = True
-                os.killpg(proc.pid, signal.SIGTERM)
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
+                kill_tree(proc.pid)
+                proc.wait()
                 code = 124
             except KeyboardInterrupt:
-                os.killpg(proc.pid, signal.SIGKILL)
+                kill_tree(proc.pid)
                 proc.wait()
                 record["error"] = "interrupted"
                 code = 130
             finally:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)  # nothing the tool started outlives it
-                except ProcessLookupError:
-                    pass
+                if proc.poll() is None:
+                    kill_tree(proc.pid)
+                    proc.wait()
         data = Path(out_name).read_bytes()
         record["out_bytes"] = len(data)
         shown = data[: args.cap]

@@ -18,5 +18,5 @@ Tools for this task (installed, offline):
 
 [check]
 command = "pcap-summary {kit}/check/sample.pcap"
-expect = "GET files.example.test /notes.txt"
+expect = "Number of packets: 6"
 bad_command = "pcap-summary /nonexistent.pcap"

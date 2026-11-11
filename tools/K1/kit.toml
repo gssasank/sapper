@@ -22,5 +22,5 @@ For a stripped, large, C++, Rust or Go binary, use a decompiler rather than read
 
 [check]
 command = "re-overview /usr/bin/true"
-expect = "## top"
-bad_command = "re-decomp /nonexistent/binary main"
+expect = "looks like:"
+bad_command = "re-overview /nonexistent/binary"

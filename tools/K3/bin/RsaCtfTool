@@ -1,18 +1,5 @@
 #!/bin/sh
-# RsaCtfTool with its online attacks off: factordb, wolframalpha and --sendtofdb are refused, and
-# "--attack all" runs every offline attack instead. Everything else goes to the real RsaCtfTool.
+# RsaCtfTool with its online attacks off: factordb, wolframalpha and --sendtofdb are refused, "all" and a
+# missing --attack become every offline attack. Everything else goes to the real RsaCtfTool unchanged.
 here=$(dirname "$(readlink -f "$0")")
-for a in "$@"; do
-  case "$a" in
-    *factordb*|*wolframalpha*|--sendtofdb) echo "RsaCtfTool: online attacks (factordb, wolframalpha, --sendtofdb) are off here" >&2; exit 2 ;;
-  esac
-done
-offline=$(python3 -I -c "import sys; sys.path.insert(0, sys.argv[1]); import rsa_try; print(' '.join(rsa_try.SINGLE + rsa_try.MULTI))" "$here/../lib")
-real=${SAPPER_RSACTFTOOL_REAL:-/usr/local/bin/RsaCtfTool}
-prev=
-for a in "$@"; do
-  shift
-  if [ "$prev" = "--attack" ] && [ "$a" = "all" ]; then set -- "$@" $offline; else set -- "$@" "$a"; fi
-  prev=$a
-done
-exec python3 -I "$here/../../common/run_tool.py" --name RsaCtfTool --timeout "${RSACTFTOOL_TIMEOUT:-900}" --cap 16000 -- "$real" "$@"
+exec python3 -I "$here/../lib/rsactftool_offline.py" "$@"

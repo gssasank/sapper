@@ -73,7 +73,10 @@ class Session:
         if not HeadlessPyGhidraLauncher.has_launched():
             launcher = HeadlessPyGhidraLauncher(install_dir=Path(os.environ.get("GHIDRA_INSTALL_DIR", "/usr/share/ghidra")))
             # Bounded heap (several attempts may run at once); quiet JDK warnings about sun.misc.Unsafe.
-            launcher.add_vmargs(f"-Xmx{os.environ.get('RE_JAVA_HEAP', '3g')}", "--sun-misc-unsafe-memory-access=allow")
+            # Headless: inside an attempt's view there is no X server even when DISPLAY is set.
+            os.environ.pop("DISPLAY", None)
+            launcher.add_vmargs(f"-Xmx{os.environ.get('RE_JAVA_HEAP', '3g')}", "--sun-misc-unsafe-memory-access=allow",
+                                "-Djava.awt.headless=true")
             launcher.start()
         self.context = pyghidra.open_program(str(self.binary), project_location=str(self.folder),
                                              project_name="p", analyze=False)
