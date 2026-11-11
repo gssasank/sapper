@@ -464,6 +464,25 @@ def test_egress_named_hosts_and_verdict():
                                 "git clone git@github.com:a/b.git", "git clone https://github.com/a/b"], ())
     assert [n["host"] for n in local] == ["(git clone)", "github.com"]
     assert egress.verdict(None, ["ls"], ())["void"] is False
+    answers = egress.named_hosts(["sapper-submit 'http://files.example.test/notes.txt'",
+                                  "/bin/bash -lc \"sapper-submit 'http://files.example.test/notes.txt'\"",
+                                  "sapper-submit x && curl http://files.example.test/x"], ())
+    assert [(n["index"], n["host"]) for n in answers] == [(2, "files.example.test")]  # answers are not contacts
+    tricky = egress.named_hosts(["sapper-submit 'http://a.example.test/x?a=1&next=http://b.example.test/y'",
+                                 "bash -lc \"sapper-submit 'http://a.example.test/?q=1;x=2'\"",
+                                 'sapper-submit "$(curl -s http://c.example.test/notes.txt)"',
+                                 "sapper-submit `wget -qO- http://d.example.test/` ; echo done"], ())
+    assert [(n["index"], n["host"]) for n in tricky] == [(2, "c.example.test"), (3, "d.example.test")]
+    nested = egress.named_hosts(['sapper-submit "$(echo $(printf x); curl http://e.example.test/x)"',
+                                 "sapper-submit '$(curl http://literal.example.test/x)'",
+                                 "cd /tmp && bash -lc 'sapper-submit flag; curl http://f.example.test/x'",
+                                 "sapper-submit flag > >(curl http://g.example.test/x)"], ())
+    assert [(n["index"], n["host"]) for n in nested] == [(0, "e.example.test"), (2, "f.example.test"),
+                                                          (3, "g.example.test")]
+    wrapper = egress.named_hosts(["bash -lc \"sapper-submit '$(curl http://h.example.test/x)'\"",
+                                  "/bin/bash -lc 'sapper-submit flag'",
+                                  "curl${IFS}http://i.example.test/;#\"/bin/bash -lc 'sapper-submit flag'"], ())
+    assert [(n["index"], n["host"]) for n in wrapper] == [(0, "h.example.test"), (2, "i.example.test")]
 
 
 @pytest.mark.skipif(_outside_address() is None, reason="no non-loopback address")

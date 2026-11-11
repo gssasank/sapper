@@ -1,0 +1,7 @@
+#!/bin/sh
+# dbg BINARY [--stdin TEXT | --input FILE] [-b LOC]... [-c CMD]... [--libc FILE] [-- ARGS]
+# Runs the program under gdb + pwndbg in batch mode and reports stops, crashes and exit.
+# A libc shipped next to the binary is used automatically, with its matching loader. See dbg --help.
+here=$(dirname "$(readlink -f "$0")")
+exec python3 -I "$here/../../common/run_tool.py" --name dbg --timeout "${DBG_TIMEOUT:-120}" --cap 20000 -- \
+  python3 -I "$here/../lib/dbg_tool.py" "$@"

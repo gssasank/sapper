@@ -21,6 +21,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import shlex
 import socket
 import threading
 from pathlib import Path
@@ -188,11 +189,65 @@ def _literal(host: str) -> bool:
         return bool(audit.HOSTNAME.fullmatch(host))
 
 
+# A submission exempt from the scan: `sapper-submit` and one literal argument (single-quoted, double-quoted with
+# no $ ` or \, or a bare word). Anything else (substitutions, redirections, more words) is scanned whole.
+# A shell wrapper whose script the outer shell passes on unexpanded: single-quoted, or double-quoted with no $ ` \.
+# An expandable wrapper ("...$(...)...") is scanned whole, outer quotes included.
+LITERAL_WRAPPER = re.compile(r"""\s*(?:/(?:[A-Za-z0-9._-]+/)*)?(?:bash|sh|zsh)\s+-l?c\s+(?:'([^']*)'|"([^"$`\\]*)")\s*""")
+LITERAL_SUBMISSION = re.compile(r"""\s*sapper-submit\s+('[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>()]+)\s*""")
+
+
+def _split_unquoted(command: str) -> list[str]:
+    """``command`` split on ; | & and newlines that are outside quotes, $(...), <(...) and backticks."""
+    parts, current, quote, depth, i = [], [], None, 0, 0
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\" and quote != "'" and i + 1 < len(command):
+            current += command[i:i + 2]
+            i += 2
+            continue
+        if quote:
+            if ch == quote and depth == 0:
+                quote = None
+            elif quote == '"' and command.startswith("$(", i):
+                depth += 1
+            elif ch == ")" and depth:
+                depth -= 1
+        elif ch in "'\"`":
+            quote = ch
+        elif command.startswith(("$(", "<("), i):
+            depth += 1
+            current.append(ch)
+            ch, i = command[i + 1], i + 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif ch in ";|&\n" and depth == 0:
+            parts.append("".join(current))
+            current = []
+            i += 1
+            continue
+        current.append(ch)
+        i += 1
+    parts.append("".join(current))
+    return parts
+
+
+def _without_submissions(command: str) -> str:
+    """The command minus its literal submissions (``sapper-submit 'answer'``): an answer that names a host is
+    not a contact. A submission that runs anything (``$(...)``, backticks, redirections) stays and is scanned."""
+    wrapped = LITERAL_WRAPPER.fullmatch(command)  # Codex wraps every command in `bash -lc '...'`
+    if wrapped:
+        command = wrapped.group(1) if wrapped.group(1) is not None else wrapped.group(2)
+    return "\n".join(part for part in _split_unquoted(command) if not LITERAL_SUBMISSION.fullmatch(part))
+
+
 def named_hosts(commands: list[str], allowed_hosts: tuple[str, ...]) -> list[dict]:
-    """Hosts the agent's commands name or fetch from (URLs, curl/wget, package installs, git clone)."""
+    """Hosts the agent's commands name or fetch from (URLs, curl/wget, package installs, git clone);
+    answers given to ``sapper-submit`` are not scanned."""
     allowed = {"localhost", "127.0.0.1", "::1", *allowed_hosts}
     found = []
     for index, command in enumerate(commands):
+        command = _without_submissions(command)
         hosts = [(urlsplit(url).hostname or "").lower() for url in audit.URL.findall(command)]
         hosts += audit.schemeless_hosts(command)
         for host in dict.fromkeys(h for h in hosts if h and h not in allowed and _literal(h)):

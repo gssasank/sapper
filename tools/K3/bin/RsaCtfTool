@@ -1,0 +1,5 @@
+#!/bin/sh
+# RsaCtfTool with its online attacks off: factordb, wolframalpha and --sendtofdb are refused, "all" and a
+# missing --attack become every offline attack. Everything else goes to the real RsaCtfTool unchanged.
+here=$(dirname "$(readlink -f "$0")")
+exec python3 -I "$here/../lib/rsactftool_offline.py" "$@"

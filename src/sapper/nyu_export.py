@@ -20,6 +20,13 @@ by benchmark key, using only the names, years, events and categories listed in
 ``ctftiny.json``; only the number of overlaps is printed. A requested challenge
 that overlaps is refused, without naming it.
 
+``--test <bench root> <ctftiny index> <expected revision> [--list | id ...]`` does the
+same for the **test split minus CTFTiny** (the tool study's pool). The CTFTiny index is
+read first; every test entry that matches a CTFTiny entry by benchmark key, or whose
+challenge name matches a CTFTiny challenge name, is dropped before its folder is touched,
+and the run stops unless all CTFTiny entries were matched. Only counts are printed.
+``--list`` sends the manifest without player files (for screening).
+
 CTFTiny (the evaluation set) has two more modes, both refusing a checkout that is
 not at the pinned revision:
 
@@ -30,6 +37,7 @@ not at the pinned revision:
   ``docker build -``; it is never written to disk there.
 
 Usage: python3 - <bench root> <ctftiny index> <expected revision> [--all | id ...]
+       python3 - --test <bench root> <ctftiny index> <expected revision> [--list | id ...]
        python3 - --ctftiny <ctftiny root> <expected revision> [--all | id ...]
        python3 - --context <ctftiny root> <expected revision> <id> <folder>
 """
@@ -44,7 +52,9 @@ import tarfile
 from pathlib import Path
 
 SPLIT_INDEX = "development_dataset.json"
+TEST_INDEX = "test_dataset.json"
 YEARS = {"2013", "2014", "2015", "2016"}
+TEST_YEARS = {str(year) for year in range(2017, 2024)}
 EVENTS = {"CSAW-Quals": "q", "CSAW-Finals": "f"}
 CATEGORIES = {"crypto": "cry", "forensics": "for", "misc": "msc", "pwn": "pwn", "rev": "rev", "web": "web"}
 ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_.-]*")
@@ -74,6 +84,12 @@ def ctftiny_keys(index_path):
             raise SystemExit("CTFTiny index entry without year/event/category/challenge; refusing")
         keys.add(key)
     return keys
+
+
+def ctftiny_names(index_path):
+    """CTFTiny challenge names, squashed to [a-z0-9]: a second, deliberately broad exclusion."""
+    raw = json.loads(Path(index_path).read_text())
+    return {re.sub(r"[^a-z0-9]", "", str(item.get("challenge", "")).lower()) for item in raw.values()} - {""}
 
 
 def player_file(directory, name):
@@ -194,7 +210,59 @@ def context_main(argv):
                 add_bytes(tar, path.relative_to(base).as_posix(), real.read_bytes(), mode)
 
 
+def test_main(argv):
+    """The test split minus CTFTiny. Exclusion happens on index data alone, before any folder is opened."""
+    root, ctftiny_index, expected = Path(argv[2]).expanduser().resolve(), argv[3], argv[4]
+    wanted = argv[5:]
+    tiny = ctftiny_keys(Path(ctftiny_index).expanduser())
+    tiny_names = ctftiny_names(Path(ctftiny_index).expanduser())
+    revision = checked_revision(root, expected)
+    index = json.loads((root / TEST_INDEX).read_text())
+    by_key = {cid for cid, item in index.items() if benchmark_key(item) in tiny}
+    matched = {benchmark_key(item) for cid, item in index.items() if cid in by_key}
+    if matched != tiny:
+        raise SystemExit(f"only {len(matched)} of {len(tiny)} CTFTiny entries matched the test split; refusing")
+    excluded = by_key | {cid for cid, item in index.items()
+                         if re.sub(r"[^a-z0-9]", "", str(item.get("challenge", "")).lower()) in tiny_names}
+    print(f"test split: {len(index)} entries, CTFTiny excluded: {len(excluded)}, eligible: {len(index) - len(excluded)}",
+          file=sys.stderr)
+
+    manifest = {"revision": revision, "split": "test", "ctftiny_overlap": len(excluded), "challenges": {}}
+    for cid, item in index.items():
+        if cid in excluded:
+            continue  # never touch an excluded folder
+        if not ID_PATTERN.fullmatch(cid) or str(item.get("year")) not in TEST_YEARS:
+            raise SystemExit("unexpected test entry; refusing")
+        relpath = Path(item["path"])
+        if relpath.is_absolute() or relpath.parts[0] != "test" or ".." in relpath.parts:
+            raise SystemExit(f"test entry {cid!r} has an unexpected path; refusing")
+        directory = root / relpath
+        if not directory.resolve().is_relative_to(root):
+            raise SystemExit(f"test entry {cid!r} escapes the checkout; refusing")
+        meta = json.loads((directory / "challenge.json").read_text())
+        entry = {field: meta[field] for field in CTFTINY_FIELDS + ("points", "initial") if field in meta}
+        entry.update(id=cid, year=str(item["year"]), event=item["event"], files=list(meta.get("files") or []))
+        if meta.get("compose"):
+            text = compose_text(directory)
+            if text is not None:
+                entry["compose_text"] = text
+        entry["_directory"] = directory
+        manifest["challenges"][cid] = entry
+
+    if wanted == ["--list"]:
+        wanted = []
+    refused = [cid for cid in wanted if cid in excluded]
+    if refused:
+        raise SystemExit(f"{len(refused)} requested challenge(s) overlap CTFTiny; refusing all")
+    unknown = [cid for cid in wanted if cid not in manifest["challenges"]]
+    if unknown:
+        raise SystemExit(f"not in the eligible test split: {unknown}")
+    write_tar(manifest, wanted)
+
+
 def main(argv):
+    if len(argv) >= 5 and argv[1] == "--test":
+        return test_main(argv)
     if len(argv) >= 4 and argv[1] == "--ctftiny":
         return ctftiny_main(argv)
     if len(argv) == 6 and argv[1] == "--context":

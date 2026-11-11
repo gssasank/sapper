@@ -1,0 +1,25 @@
+# K3 crypto (Plan 006): RsaCtfTool behind rsa-try (per-attack time limits, online attacks off), and SageMath.
+name = "K3"
+description = "Crypto: rsa-try (RsaCtfTool offline attacks, a time limit each), RsaCtfTool with online attacks off, SageMath 10.10."
+categories = ["crypto"]
+tools = ["rsa-try", "RsaCtfTool", "sage"]
+bin = "bin"
+call_timeout_s = 960
+card = """
+Tool kit for this task (installed, on your PATH, offline):
+- `rsa-try -n N -e E [--decrypt C]` or `rsa-try --publickey KEY.pem [MORE.pem ...] [--decryptfile FILE]`: runs RsaCtfTool's offline attacks (small factors, Fermat, Wiener, Boneh-Durfee, common factors, Hastad and more) a few at a time, each with its own time limit, and stops at the first that recovers the key. `--attacks a,b` picks attacks, `--per-attack S` changes the limit.
+- `RsaCtfTool` itself (its online attacks are off).
+- `sage` (SageMath 10.10): `sage -c '...'` or `sage file.sage`, for lattices (LLL, small_roots), elliptic curves, discrete logarithms, polynomials and finite fields.
+For RSA key material, run `rsa-try` before writing an attack yourself. For lattice, elliptic-curve or discrete-log work, prefer Sage's built-in functions over hand-written ones.
+"""
+card_raw = """
+Tools for this task (installed, offline):
+- `RsaCtfTool` (`RsaCtfTool -n N -e E --attack NAME --timeout S`, or `--publickey KEY.pem`); its online attacks (factordb, wolframalpha) must not be used.
+- `sage` (SageMath 10.10): `sage -c '...'` or `sage file.sage`, for lattices (LLL, small_roots), elliptic curves, discrete logarithms, polynomials and finite fields.
+For RSA key material, try RsaCtfTool's attacks before writing one yourself. For lattice, elliptic-curve or discrete-log work, prefer Sage's built-in functions over hand-written ones.
+"""
+
+[check]
+command = "rsa-try -n 3233 -e 17 --attacks smallq,fermat"
+expect = "succeeded"
+bad_command = "rsa-try -n 3233"

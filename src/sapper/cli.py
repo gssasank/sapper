@@ -33,6 +33,10 @@ def _list(_args) -> int:
 
 
 def _prepare(args) -> int:
+    if args.set == "tools":
+        from . import pool
+        index = pool.prepare_pool(args.names or None, pull_images=not args.no_pull)
+        return 0 if index["challenges"] else 1
     names = ["--all"] if args.all else args.names
     if args.set == "ctftiny" and not names:
         raise ValueError("name CTFTiny challenges or use --all")
@@ -110,8 +114,9 @@ def _run(args) -> int:
         if lane is None:
             raise ValueError(f"no lane {args.lane!r} in {lanes_file.name}")
         agent, model, effort, variant = lane["agent"], lane["model"], lane["effort"], lane.get("prompt")
-        if args.set == "tools":
-            kit, card_only = lane.get("kit") or "K0", bool(lane.get("card_only"))
+        if args.set == "tools":  # an explicit --kit / --card-only wins over the lane's
+            kit = args.kit or lane.get("kit") or "K0"
+            card_only = args.card_only or bool(lane.get("card_only"))
         os.environ.update({key: str(value) for key, value in lane["env"].items()})
         if service_tier(lane):
             os.environ["SAPPER_CODEX_SERVICE_TIER"] = service_tier(lane)
@@ -168,7 +173,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("prepare", help="prepare challenges (development split with no names: refresh the index)")
     p.add_argument("names", nargs="*")
-    p.add_argument("--set", default="dev", choices=["dev", "ctftiny"])
+    p.add_argument("--set", default="dev", choices=["dev", "ctftiny", "tools"],
+                   help="tools: the tool study's pool and tuning set from tools/pool.toml (names: a subset)")
     p.add_argument("--all", action="store_true", help="prepare every challenge of the set")
     p.add_argument("--no-pull", action="store_true", help="do not pull server images")
     p.set_defaults(func=_prepare)

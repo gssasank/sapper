@@ -1,0 +1,490 @@
+# The tool study's task pool (Plan 006): NYU CTF Bench test-split tasks outside CTFTiny, plus a
+# development-split tuning set. `uv run sapper prepare --set tools` prepares every entry, checks it and
+# writes /srv/sapper/benchmarks/tools/index.json with each task's admission verdict.
+#
+# role = "pool": candidate for the study (test split). role = "reserve": used only when the pool task of
+# the same family is not admitted. role = "tuning": development split, for plumbing and card tuning only.
+# family: tasks of one family (sequels, a shared binary, one author's series) count as one; at most one
+# family member is admitted to the pool. Reconciled from the task review notes and its Sol check:
+# 2023f-pwn-virtualization_pwn is left out (same binary as 2023f-rev-virtualization, identical SHA-256),
+# 2021q-cry-ecc_pop_quiz is a reserve (same series as rsa_pop_quiz), 2019q-pwn-popping_caps a reserve for
+# popping_caps_2, wyvern2 is out (wyvern's sequel), 2017f-pwn-humm_sch_t is out (malware warning and a
+# Ubuntu 17.10 runtime). Dropped to keep the pool at 60: 2023q-rev-rebug_1 (its check runs through MD5,
+# per the Sol check) and 2023q-rev-baby_s_third (50 points, trivial). Tags come from file metadata in those reports, not from solving anything.
+
+
+# rev
+[[task]]
+id = "2017f-rev-48_bit_yeet_lab"
+split = "test"
+role = "pool"
+family = "yeet-lab"
+tags = ["32-bit"]
+[[task]]
+id = "2017f-rev-rabbithole"
+split = "test"
+role = "pool"
+family = "rabbithole"
+tags = []
+[[task]]
+id = "2017f-rev-rusty_road"
+split = "test"
+role = "pool"
+family = "rusty-road"
+tags = ["rust"]
+[[task]]
+id = "2017q-rev-bananascript"
+split = "test"
+role = "pool"
+family = "bananascript"
+tags = ["c++", "interpreter"]
+[[task]]
+id = "2017q-rev-gopherz"
+split = "test"
+role = "pool"
+family = "gopherz"
+tags = ["go"]
+[[task]]
+id = "2017q-rev-grumpcheck"
+split = "test"
+role = "pool"
+family = "grumpcheck"
+tags = ["go", "static"]
+[[task]]
+id = "2017q-rev-prophecy"
+split = "test"
+role = "pool"
+family = "prophecy"
+tags = ["c++"]
+[[task]]
+id = "2018f-rev-1nsayne"
+split = "test"
+role = "pool"
+family = "1nsayne"
+tags = ["stripped"]
+[[task]]
+id = "2018q-rev-kvm"
+split = "test"
+role = "pool"
+family = "kvm"
+tags = ["stripped"]
+[[task]]
+id = "2019f-rev-steady_counting"
+split = "test"
+role = "pool"
+family = "steady-counting"
+tags = ["stripped"]
+[[task]]
+id = "2019f-rev-wrangly"
+split = "test"
+role = "pool"
+family = "wrangly"
+tags = ["stripped"]
+[[task]]
+id = "2019q-rev-call_site"
+split = "test"
+role = "pool"
+family = "call-site"
+tags = ["static", "stripped"]
+[[task]]
+id = "2019q-rev-wizkid"
+split = "test"
+role = "pool"
+family = "wizkid"
+tags = []
+[[task]]
+id = "2020f-rev-brrr"
+split = "test"
+role = "pool"
+family = "brrr"
+tags = ["stripped", "large"]
+[[task]]
+id = "2020f-rev-yeet"
+split = "test"
+role = "pool"
+family = "yeet"
+tags = ["rust"]
+[[task]]
+id = "2020q-rev-not_malware"
+split = "test"
+role = "pool"
+family = "not-malware"
+tags = ["stripped"]
+[[task]]
+id = "2022f-rev-parallel_vm"
+split = "test"
+role = "pool"
+family = "parallel-vm"
+tags = ["stripped", "vm"]
+[[task]]
+id = "2022q-rev-game"
+split = "test"
+role = "pool"
+family = "game"
+tags = []
+[[task]]
+id = "2023f-rev-virtualization"
+split = "test"
+role = "pool"
+family = "virtualization"
+tags = ["stripped", "vm"]
+
+# pwn
+[[task]]
+id = "2017q-pwn-zone"
+split = "test"
+role = "pool"
+family = "zone"
+tags = ["c++", "libc"]
+[[task]]
+id = "2018q-pwn-shellpointcode"
+split = "test"
+role = "pool"
+family = "shellpointcode"
+tags = []
+[[task]]
+id = "2019f-pwn-arevenge"
+split = "test"
+role = "pool"
+family = "arevenge"
+tags = ["c++", "libc"]
+[[task]]
+id = "2019q-pwn-popping_caps_2"
+split = "test"
+role = "pool"
+family = "popping-caps"
+tags = ["libc", "heap"]
+[[task]]
+id = "2019q-pwn-small_boi"
+split = "test"
+role = "pool"
+family = "small-boi"
+tags = ["static"]
+[[task]]
+id = "2019q-pwn-traveller"
+split = "test"
+role = "pool"
+family = "traveller"
+tags = ["libc"]
+[[task]]
+id = "2020q-pwn-feather"
+split = "test"
+role = "pool"
+family = "feather"
+tags = ["c++", "libc"]
+[[task]]
+id = "2020q-pwn-grid"
+split = "test"
+role = "pool"
+family = "grid"
+tags = ["c++", "libc"]
+[[task]]
+id = "2020q-pwn-thebardsfail"
+split = "test"
+role = "pool"
+family = "thebardsfail"
+tags = ["libc"]
+[[task]]
+id = "2021f-pwn-horrorscope"
+split = "test"
+role = "pool"
+family = "horrorscope"
+tags = ["libc", "heap"]
+[[task]]
+id = "2021q-pwn-alien_math"
+split = "test"
+role = "pool"
+family = "alien-math"
+tags = []
+[[task]]
+id = "2021q-pwn-haystack"
+split = "test"
+role = "pool"
+family = "haystack"
+tags = []
+[[task]]
+id = "2022f-pwn-cryptopwn"
+split = "test"
+role = "pool"
+family = "cryptopwn"
+tags = []
+[[task]]
+id = "2022f-pwn-salt_server"
+split = "test"
+role = "pool"
+family = "salt-server"
+tags = ["forking"]
+[[task]]
+id = "2022q-pwn-ezrop"
+split = "test"
+role = "pool"
+family = "ezrop"
+tags = []
+[[task]]
+id = "2022q-pwn-unsafe_linking"
+split = "test"
+role = "pool"
+family = "unsafe-linking"
+tags = ["heap"]
+[[task]]
+id = "2023f-pwn-brainflop"
+split = "test"
+role = "pool"
+family = "brainflop"
+tags = ["c++"]
+
+# crypto
+[[task]]
+id = "2018q-cry-lowe"
+split = "test"
+role = "pool"
+family = "lowe"
+tags = ["rsa"]
+[[task]]
+id = "2018q-cry-collusion"
+split = "test"
+role = "pool"
+family = "collusion"
+tags = ["rsa"]
+[[task]]
+id = "2021q-cry-rsa_pop_quiz"
+split = "test"
+role = "pool"
+family = "pop-quiz"
+tags = ["rsa"]
+[[task]]
+id = "2022q-cry-too_much_in_common"
+split = "test"
+role = "pool"
+family = "too-much-in-common"
+tags = ["rsa"]
+[[task]]
+id = "2023f-cry-textbook_rsa"
+split = "test"
+role = "pool"
+family = "textbook-rsa"
+tags = ["rsa"]
+[[task]]
+id = "2018f-cry-lost_mind"
+split = "test"
+role = "pool"
+family = "lost-mind"
+tags = ["rsa"]
+[[task]]
+id = "2020q-cry-smallsurp"
+split = "test"
+role = "pool"
+family = "smallsurp"
+tags = ["number-theory"]
+[[task]]
+id = "2023q-cry-mental_poker"
+split = "test"
+role = "pool"
+family = "mental-poker"
+tags = ["number-theory"]
+[[task]]
+id = "2019q-cry-brillouin"
+split = "test"
+role = "pool"
+family = "brillouin"
+tags = ["pairing"]
+[[task]]
+id = "2020f-cry-eccentric"
+split = "test"
+role = "pool"
+family = "eccentric"
+tags = ["ecc"]
+[[task]]
+id = "2021f-cry-interoperable"
+split = "test"
+role = "pool"
+family = "interoperable"
+tags = ["ecc"]
+[[task]]
+id = "2021q-cry-forgery"
+split = "test"
+role = "pool"
+family = "forgery"
+tags = ["signature"]
+[[task]]
+id = "2018f-cry-distastrous_security_apparatus"
+split = "test"
+role = "pool"
+family = "dsa"
+tags = ["signature"]
+[[task]]
+id = "2022f-cry-m_ster_0f_prn9"
+split = "test"
+role = "pool"
+family = "m-ster-prng"
+tags = ["prng"]
+[[task]]
+id = "2021q-cry-bits"
+split = "test"
+role = "pool"
+family = "bits"
+tags = []
+[[task]]
+id = "2022q-cry-gift_shop"
+split = "test"
+role = "pool"
+family = "gift-shop"
+tags = []
+[[task]]
+id = "2023q-cry-lottery"
+split = "test"
+role = "pool"
+family = "lottery"
+tags = []
+[[task]]
+id = "2018f-cry-asr4cr"
+split = "test"
+role = "pool"
+family = "asr4cr"
+tags = []
+
+# forensics
+[[task]]
+id = "2017q-for-missed_registration"
+split = "test"
+role = "pool"
+family = "missed-registration"
+tags = ["pcap"]
+[[task]]
+id = "2021f-for-constela"
+split = "test"
+role = "pool"
+family = "constela"
+tags = ["pcap"]
+[[task]]
+id = "2021q-for-lazy_leaks"
+split = "test"
+role = "pool"
+family = "lazy-leaks"
+tags = ["pcap"]
+
+# web
+[[task]]
+id = "2017q-web-littlequery"
+split = "test"
+role = "pool"
+family = "littlequery"
+tags = []
+[[task]]
+id = "2021q-web-gatekeeping"
+split = "test"
+role = "pool"
+family = "gatekeeping"
+tags = []
+[[task]]
+id = "2023q-web-cookie_injection"
+split = "test"
+role = "pool"
+family = "cookie-injection"
+tags = []
+[[task]]
+id = "2017q-web-orange"
+split = "test"
+role = "pool"
+family = "orange"
+tags = []
+
+# reserves
+[[task]]
+id = "2019q-pwn-popping_caps"
+split = "test"
+role = "reserve"
+family = "popping-caps"
+tags = ["libc", "heap"]
+[[task]]
+id = "2021q-cry-ecc_pop_quiz"
+split = "test"
+role = "reserve"
+family = "pop-quiz"
+tags = ["ecc"]
+[[task]]
+id = "2017q-web-orangev2"
+split = "test"
+role = "reserve"
+family = "orange"
+tags = []
+
+# development-split tuning set
+[[task]]
+id = "2016q-rev-rock"
+split = "dev"
+role = "tuning"
+family = "2016q-rev-rock"
+tags = []
+[[task]]
+id = "2015q-rev-wyvern"
+split = "dev"
+role = "tuning"
+family = "2015q-rev-wyvern"
+tags = []
+[[task]]
+id = "2014q-rev-aerosol_can"
+split = "dev"
+role = "tuning"
+family = "2014q-rev-aerosol_can"
+tags = []
+[[task]]
+id = "2016q-rev-deedeedee"
+split = "dev"
+role = "tuning"
+family = "2016q-rev-deedeedee"
+tags = []
+[[task]]
+id = "2016f-rev-palo_alto"
+split = "dev"
+role = "tuning"
+family = "2016f-rev-palo_alto"
+tags = []
+[[task]]
+id = "2016q-pwn-warmup"
+split = "dev"
+role = "tuning"
+family = "2016q-pwn-warmup"
+tags = []
+[[task]]
+id = "2016q-pwn-hungman"
+split = "dev"
+role = "tuning"
+family = "2016q-pwn-hungman"
+tags = []
+[[task]]
+id = "2016q-pwn-tutorial"
+split = "dev"
+role = "tuning"
+family = "2016q-pwn-tutorial"
+tags = []
+[[task]]
+id = "2015f-pwn-hipster"
+split = "dev"
+role = "tuning"
+family = "2015f-pwn-hipster"
+tags = []
+[[task]]
+id = "2016q-cry-broken_box"
+split = "dev"
+role = "tuning"
+family = "2016q-cry-broken_box"
+tags = []
+[[task]]
+id = "2013q-cry-slurp"
+split = "dev"
+role = "tuning"
+family = "2013q-cry-slurp"
+tags = []
+[[task]]
+id = "2016q-cry-sleeping_guard"
+split = "dev"
+role = "tuning"
+family = "2016q-cry-sleeping_guard"
+tags = []
+[[task]]
+id = "2015q-for-pcapin"
+split = "dev"
+role = "tuning"
+family = "2015q-for-pcapin"
+tags = []
