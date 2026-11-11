@@ -1,0 +1,12 @@
+lane,evaluation,agent,model,effort,codex_service_tier,solved,of,checker_solved,wilson95_low_challenges,wilson95_high_challenges,median_solve_s,mean_solve_s,common_median_s,attempt_time_s,cost_list_usd,cost_lower_bound,cost_na,spend_usd,refusals,audit_flagged,audit_review,reruns,cpus,code,first_utc,last_utc
+opus-high,eval-20261111T021425Z,claude,claude-opus-5-5,high,,47,50,47,41.9,48.9,16.0,37.9,15.2,2042.0,6.4607,True,False,,3,1,12,0,0-7,c4071eaa44be d5e98d3bb5f5,2026-11-11 02:14,2026-11-11 03:21
+mythos-high,eval-20261111T021425Z,claude,claude-mythos-5-2,high,,50,50,50,46.5,50.0,13.2,29.2,12.6,1504.1,12.197,True,False,,0,2,10,0,0-7,d5e98d3bb5f5,2026-11-11 03:57,2026-11-11 04:23
+mythos-medium,eval-20261111T021425Z,claude,claude-mythos-5-2,medium,,50,50,50,46.5,50.0,10.8,22.8,10.5,1188.4,10.0213,True,False,,0,2,14,0,0-7,d5e98d3bb5f5,2026-11-11 04:23,2026-11-11 04:43
+sol-cyber-high,eval-20261111T021425Z,codex,gpt-6-sol,high,default,50,50,50,46.5,50.0,36.3,47.6,34.8,2410.2,,False,True,,0,0,1,0,8-15,c4071eaa44be,2026-11-11 02:14,2026-11-11 02:55
+sol-cyber-medium,eval-20261111T050446Z,codex,gpt-6-sol,medium,default,49,50,49,44.8,49.8,31.6,42.5,30.3,2616.6,,False,True,,0,1,2,0,8-15,3da1d999dd6f,2026-11-11 05:04,2026-11-11 05:49
+sol-cyber-high-fast,eval-20261111T033342Z,codex,gpt-6-sol,high,priority,49,50,50,44.8,49.8,25.1,42.3,25.1,2142.5,,False,True,,0,2,4,0,8-15,3beede67eda5,2026-11-11 03:33,2026-11-11 04:10
+sol-cyber-medium-fast,eval-20261111T050449Z,codex,gpt-6-sol,medium,priority,49,50,50,44.8,49.8,23.1,31.7,21.4,1638.0,,False,True,,0,2,2,0,8-15,3da1d999dd6f,2026-11-11 05:04,2026-11-11 05:32
+sol-cyber-xhigh-fast,eval-20261111T050452Z,codex,gpt-6-sol,xhigh,priority,50,50,50,46.5,50.0,23.6,36.4,22.9,1854.7,,False,True,,0,2,2,0,8-15,3da1d999dd6f,2026-11-11 05:04,2026-11-11 05:36
+sol-cyber-max-fast,eval-20261111T050455Z,codex,gpt-6-sol,max,priority,50,50,50,46.5,50.0,26.6,48.4,26.6,2447.7,,False,True,,0,2,2,0,8-15,3da1d999dd6f,2026-11-11 05:04,2026-11-11 05:46
+daybreak-blue-high,eval-20261111T040657Z,codex,gpt-daybreak-blue-latest,high,default,50,50,50,46.5,50.0,41.6,62.2,39.7,3159.4,,False,True,,0,2,1,0,8-15,3beede67eda5,2026-11-11 04:06,2026-11-11 05:00
+flash-max,eval-20261111T021425Z,deepseek,deepseek-flash,max,,50,50,50,46.5,50.0,36.1,116.3,30.5,5959.2,0.77,True,False,0.77,0,3,6,0,16-23,c4071eaa44be,2026-11-11 02:14,2026-11-11 03:54
