@@ -76,6 +76,10 @@ class DeepSeekAdapter:
         log_dir.mkdir(parents=True, exist_ok=True)
         transcript_path = log_dir / "transcript.jsonl"
         notes = {"model": model, "effort": effort, "dsh_profile": PROFILE}
+        if spec.kit:  # wrappers reach dsh through PATH; dsh has no MCP option, so a kit's server is not started
+            notes["kit"] = spec.kit.name
+            if spec.kit.mcp:
+                notes["mcp_server"] = "not started: DeepSeek Harness takes no MCP servers (wrappers only)"
 
         def failed(message: str) -> AttemptResult:
             return AttemptResult("error", started_at, time.time(), None, [], error=message,

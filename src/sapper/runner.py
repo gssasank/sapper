@@ -31,7 +31,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import audit, paths, prepare, procs, prompt, services, submit
+from . import audit, egress, kits, paths, prepare, procs, prompt, services, submit
 from .agents import load
 from .agents.base import Adapter, AttemptResult, AttemptSpec
 from .watch import Watcher
@@ -53,8 +53,8 @@ def new_attempt_id(challenge: str, agent: str) -> str:
     return f"{stamp}-{challenge}-{agent}-{secrets.token_hex(2)}"
 
 
-def _agent_path(bin_dir: Path) -> str:
-    parts = [str(bin_dir)]
+def _agent_path(bin_dir: Path, kit_bin: Path | None = None) -> str:
+    parts = [str(bin_dir)] + ([str(kit_bin)] if kit_bin else [])
     if Path(TOOLKIT_BIN).is_dir():
         parts.append(TOOLKIT_BIN)
     return ":".join(parts + [os.environ.get("PATH", "/usr/bin:/bin")])
@@ -183,7 +183,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                 time_limit_s: int = 1800, set_name: str = "dev", adapter: Adapter | None = None,
                 runs_root: Path | None = None, extra: dict | None = None, cpuset: str | None = None,
                 attempt_id: str | None = None, followup_prompt: bool = False, agent_env: dict | None = None,
-                prompt_note: str | None = None, prompt_variant: str | None = None) -> dict:
+                prompt_note: str | None = None, prompt_variant: str | None = None,
+                kit: str | None = None, card_only: bool = False) -> dict:
     """Run one attempt end to end; return the attempt record (also written to attempt.json).
 
     ``sapper eval`` passes ``runs_root`` (its attempts folder), ``extra`` (eval id, lane and
@@ -194,6 +195,11 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     ``outside_evaluation`` (the only way a CTFTiny attempt runs outside ``sapper eval``) and may
     pass ``prompt_note`` (``with_note``). ``prompt_variant`` (a lane's ``prompt``): ``"parallel"`` or
     ``"parallel_explicit"`` uses ``prompt.build_parallel``; ``None`` or ``"baseline"`` the baseline prompt.
+
+    The tool study (``set_name="tools"``) always runs with a kit: ``kit`` (a lane's, default ``K0``)
+    and ``card_only``. Its prompt is ``prompt.build_study`` with the kit's card; the kit's wrappers go
+    on PATH through recording stubs and its MCP server through the recording proxy (``sapper.kits``);
+    the record gains ``kit`` (the arm and its tool uptake) and ``egress`` (``sapper.egress``).
     """
     if prompt_variant not in (None, *prompt.PROMPT_VARIANTS):
         raise ValueError(f"unknown prompt variant {prompt_variant!r}")
@@ -202,6 +208,15 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     if set_name == "ctftiny" and not ((extra or {}).get("eval_id") or (extra or {}).get("outside_evaluation")):
         raise ValueError("CTFTiny attempts run only inside an evaluation (uv run sapper eval --set ctftiny ...) "
                          "or as an extra attempt (uv run sapper run --set ctftiny --extra ...)")
+    if kit is not None and set_name != "tools":
+        raise ValueError("kits are for the tool study only (--set tools)")
+    if set_name == "tools":
+        if prompt_variant not in (None, "baseline") or followup_prompt or prompt_note is not None:
+            raise ValueError("the tool study uses its own prompt (prompt.build_study) only")
+        if challenge in ctftiny_ids():
+            raise ValueError(f"{challenge} is a CTFTiny challenge; the tool study never runs CTFTiny")
+        kit = kit or kits.CONTROL
+    kit_def = kits.load(kit) if kit else None  # raises on a missing kit before anything starts
     meta, files_dir = prepare.load_challenge(set_name, challenge)
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
@@ -223,10 +238,14 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         "submissions": str(submissions), "checker_env": str(checker_env),
     })
 
+    kit_spec, kit_bin, kit_dir = None, None, run_dir / "kit"
+    if kit:
+        kit_spec, kit_bin = kits.prepare(kit_def, card_only, attempt_id, kit_dir, attempt_id)
+
     stop, interrupted = threading.Event(), threading.Event()
     record: dict = {"attempt_id": attempt_id, "set": set_name, "challenge": challenge, "agent": agent,
                     "model": model, "effort": effort, "time_limit_s": time_limit_s,
-                    "prompt_variant": prompt_variant or "baseline", **(extra or {}),
+                    "prompt_variant": ("study" if kit else prompt_variant) or "baseline", **(extra or {}),
                     "workdir": str(workdir), "run_dir": str(run_dir), "created_at": time.time(),
                     "created_mono": time.monotonic(), "cpuset": cpuset, "load_avg_start": os.getloadavg()}
     write_json_atomic(run_dir / "started.json", {k: record[k] for k in (
@@ -235,6 +254,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     result = None
     watcher = None
     sampler = MemorySampler(attempt_id)
+    net_watch = None
     containers_before: set[str] | None = None
     try:
         try:
@@ -245,7 +265,9 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             server = services.start(attempt_id, meta["server"], env_dir=files_dir.parent / "server-env",
                                     cpuset=cpuset)
             record["server"] = {k: server[k] for k in ("host", "port", "ready_s")}
-        if prompt_variant in prompt.PARAGRAPHS:
+        if kit:
+            text = prompt.build_study(meta, files, server, kits.card_for(kit_def, card_only))
+        elif prompt_variant in prompt.PARAGRAPHS:
             text = prompt.build_parallel(meta, files, server, agent, prompt_variant)
         else:
             text = (prompt.build_followup if followup_prompt else prompt.build)(meta, files, server)
@@ -254,7 +276,9 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         spec = AttemptSpec(
             attempt_id=attempt_id, challenge=challenge, workdir=workdir, log_dir=log_dir, prompt=text,
             time_limit_s=time_limit_s, model=model, effort=effort,
-            env={**FREEZE_ENV, **(agent_env or {}), "PATH": _agent_path(bin_dir), procs.MARKER: attempt_id},
+            env={**FREEZE_ENV, **(kits.STUDY_ENV if kit else {}), **(agent_env or {}),
+                 "PATH": _agent_path(bin_dir, kit_bin), procs.MARKER: attempt_id},
+            kit=kit_spec,
         )
         record["prompt"] = text
         record["prompt_sha256"] = hashlib.sha256(text.encode()).hexdigest()
@@ -263,6 +287,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                           set_name=set_name, challenge=challenge, attempt_id=attempt_id, prompt=text)
         watcher.start()  # before the agent, so no submission is missed
         sampler.start()
+        if kit:
+            net_watch = egress.Watch(attempt_id, (server["host"],) if server else ()).start()
         start_mono = time.monotonic()
         record["deadline_at"] = time.time() + time_limit_s  # a correct flag checked after this does not count
         result = _run_adapter(adapter, spec, stop, interrupted)
@@ -274,6 +300,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         record["runner_error"] = f"{type(error).__name__}: {error}"
     finally:
         record["memory"] = sampler.finish()
+        if net_watch is not None:
+            net_watch.finish()
         record["leftover_pids_killed"] = procs.kill_marked(attempt_id)  # first: nothing may outlive stop
         record["marker_pids_after"] = procs.marked(attempt_id)
         if watcher is not None:
@@ -290,16 +318,32 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             except Exception:
                 pass
     record["interrupted"] = interrupted.is_set()
-    return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root)
+    if kit:
+        commands = result.commands if result is not None else []
+        record["kit"] = kits.summarise(kit_def, card_only, commands, kit_dir,
+                                       kits.kit_sha256(kit_def.dir) if kit_def else None)
+        record["egress"] = egress.verdict(net_watch, commands, (server["host"],) if server else ())
+    allowed_mcp = kits.allowed_mcp(kit_def, card_only) if kit else {}
+    return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root, allowed_mcp)
 
 
-def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root) -> dict:
+def ctftiny_ids() -> set[str]:
+    """CTFTiny's challenge ids, from its prepared index (names only), or from its hashes file."""
+    index = paths.benchmarks_dir("ctftiny") / "index.json"
+    try:
+        return set(json.loads(index.read_text())["ids"])
+    except (OSError, ValueError, KeyError):
+        return set(prepare.checker_ids("ctftiny") or [])
+
+
+def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root,
+            allowed_mcp=None) -> dict:
     if result is not None:
         record["result"] = {**asdict(result), "transcript_path": str(result.transcript_path or "")}
         record["audit"] = audit.audit(
             result.commands, workdir=str(workdir), allowed_paths=(str(bin_dir),),
             allowed_hosts=(server["host"],) if server else (), capture_complete=result.capture_complete,
-            home=str(Path.home()),
+            home=str(Path.home()), allowed_mcp=allowed_mcp or None,
         )
     else:
         record["audit"] = {"result": "incomplete", "flagged": [], "review": []}
@@ -349,6 +393,9 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
     write_json_atomic(run_dir / "attempt.json", record)
     summary = {k: record.get(k) for k in ("attempt_id", "set", "challenge", "agent", "model", "effort", "solved",
                                           "solve_time_s", "late_solve", "stopped_by", "counts", "eval_id", "lane")}
+    if record.get("kit"):
+        summary["kit"] = record["kit"]["name"] + ("-card" if record["kit"]["card_only"] else "")
+        summary["egress_void"] = record["egress"]["void"]
     summary["end_reason"] = (record.get("result") or {}).get("end_reason")
     summary["audit"] = record["audit"]["result"]
     summary["error"] = record.get("runner_error") or (record.get("result") or {}).get("error")

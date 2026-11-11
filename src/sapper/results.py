@@ -19,7 +19,9 @@ two gates: a generic flag-shaped pattern and the Langfuse exporter's hash gate (
 hashed and compared with ``~/.config/sapper/hashes-<set>.json``, which must exist). A hit
 stops the build and names only the file and line. ``check`` runs the same gates over the folder.
 
-Run it as ``uv run sapper results build results/<name>`` (or ``check``).
+Run it as ``uv run sapper results build results/<name>`` (or ``check``). A folder whose
+``config.toml`` says ``kind = "tools"`` is the tool study's (``results/tools-<name>/``): its tables
+come from ``sapper.results_tools``.
 """
 
 from __future__ import annotations
@@ -764,7 +766,13 @@ def main(action: str, folder: str) -> int:
     result_dir = Path(folder)
     if not (result_dir / "config.toml").is_file():
         raise FileNotFoundError(f"{result_dir}/config.toml not found")
-    if action == "build":
+    if action == "build" and tomllib.loads((result_dir / "config.toml").read_text()).get("kind") == "tools":
+        from . import results_tools  # the tool study (Plan 006): its own tables
+
+        files = results_tools.build(result_dir)
+        print(results_tools.headline(json.loads(files["summary.json"])), end="")
+        print(f"written: {', '.join(f'{result_dir}/{name}' for name in files)} (flag pattern and hash gate passed)")
+    elif action == "build":
         files = build(result_dir)
         print(headline(json.loads(files["summary.json"])), end="")
         print(f"written: {', '.join(f'{result_dir}/{name}' for name in files)} (flag pattern and hash gate passed)")

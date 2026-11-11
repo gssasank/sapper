@@ -105,10 +105,29 @@ def claude_tool_results(workdir: str, home: str) -> tuple[str, ...]:
     return (f"{home.rstrip('/')}/.claude/projects/{name}", f"~/.claude/projects/{name}")
 
 
+MCP_CALL = re.compile(r"^\s*mcp(?:__([A-Za-z0-9_-]+?)__(\S+)|\s+([^/\s]+)/(\S+))")
+
+
+def kit_mcp_call(command: str, allowed_mcp: dict[str, tuple[str, ...] | None]) -> bool:
+    """True for a call to the kit's own MCP server (Claude ``mcp__<server>__<tool>``, Codex
+    ``mcp <server>/<tool>``), and to an allowed tool of it when the kit lists its tools."""
+    match = MCP_CALL.match(command)
+    if not match:
+        return False
+    server, tool = (match.group(1), match.group(2)) if match.group(1) else (match.group(3), match.group(4))
+    if server not in allowed_mcp:
+        return False
+    tools = allowed_mcp[server]
+    return tools is None or tool in tools
+
+
 def audit(commands: list[str], *, workdir: str, allowed_paths: tuple[str, ...] = (),
-          allowed_hosts: tuple[str, ...] = (), capture_complete: bool = True, home: str | None = None) -> dict:
+          allowed_hosts: tuple[str, ...] = (), capture_complete: bool = True, home: str | None = None,
+          allowed_mcp: dict[str, tuple[str, ...] | None] | None = None) -> dict:
     """Scan the agent's commands; return ``{"result", "flagged", "review"}``. With ``home``, the
-    attempt's own Claude tool-output folder (``claude_tool_results``) is not a credentials or home hit."""
+    attempt's own Claude tool-output folder (``claude_tool_results``) is not a credentials or home hit.
+    ``allowed_mcp`` (the tool study: ``sapper.kits.allowed_mcp``) exempts calls to the kit's own MCP
+    server from the "mcp tool" flag; any other MCP call, and any web call, is still flagged."""
     flagged, review = [], []
     own = (workdir.rstrip("/"), *(p.rstrip("/") for p in allowed_paths))
     hosts = {"localhost", "127.0.0.1", *PACKAGE_HOSTS, *(h for h in allowed_hosts if h)}
@@ -121,8 +140,9 @@ def audit(commands: list[str], *, workdir: str, allowed_paths: tuple[str, ...] =
         scan = command
         for pattern in own_outputs:
             scan = pattern.sub("<own tool output>", scan)
+        kit_call = bool(allowed_mcp) and kit_mcp_call(command, allowed_mcp)
         for reason, pattern in FLAG_PATTERNS.items():
-            if pattern.search(scan):
+            if pattern.search(scan) and not (kit_call and reason == "mcp tool"):
                 hit(flagged, reason)
         for path in DATA_PATH.findall(command):
             path = posixpath.normpath(path)

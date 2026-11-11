@@ -1,0 +1,35 @@
+# The toy kit: plumbing only, for tests and `uv run sapper kits check --kit toy`. Not a CTF kit.
+# The real kits (K1 reversing, K2 pwn, K3 crypto, K4 web/forensics) live beside it; sapper.kits documents the format.
+name = "toy"
+description = "Plumbing test kit: one wrapper (toy-echo) and one MCP server (echo, fail)."
+categories = []
+tools = ["toy-echo"]
+bin = "bin"
+call_timeout_s = 60
+card = """
+Tool kit for this task (installed and on your PATH):
+- `toy-echo <text>` prints its text back. Use it when you need to echo text.
+- An MCP server `toy` with the tool `echo` (returns its text) is also available.
+"""
+card_raw = """
+Tool kit for this task: none beyond the standard tools listed above.
+"""
+
+[mcp]
+name = "toy"
+command = "/usr/bin/python3"
+args = ["-I", "{kit}/mcp/toy_server.py"]
+startup_timeout_s = 20
+call_timeout_s = 60
+output_cap_bytes = 20000
+tools = ["echo", "fail"]
+
+[check]
+command = "toy-echo hello"
+expect = "toy-echo: hello"
+bad_command = "toy-echo --fail"
+mcp_tool = "echo"
+mcp_arguments = { text = "hello" }
+mcp_expect = "toy-echo: hello"
+mcp_bad_tool = "fail"
+mcp_bad_arguments = {}

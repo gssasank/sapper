@@ -1,0 +1,8 @@
+#!/bin/sh
+# The toy kit's wrapper, for tests and `sapper kits check`: prints its arguments.
+# toy-echo --fail exits 3 with a message on stderr. Not a CTF tool.
+if [ "$1" = "--fail" ]; then
+    echo "toy-echo: failed as asked" >&2
+    exit 3
+fi
+echo "toy-echo: $*"
