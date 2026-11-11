@@ -149,3 +149,29 @@ def test_an_unknown_verdict_stops_the_build_without_asking_the_checker(result_se
         results.build(result_set)
     assert not (run_dir / "verdict.json").exists() and len(checker.log) == asked
     assert not (result_set / "README.md").exists()
+
+
+def test_categories_rank_most_solved_then_lower_median_and_ties_share_a_place():
+    def row(lane, outcomes, times):
+        return {"lane": lane, "outcomes": outcomes, "solve_times": times}
+
+    solved = {"c1": "solved", "c2": "solved"}
+    rows = [row("slow-all", solved, {"c1": 30.0, "c2": 50.0}),           # 2/2, median 40
+            row("fast-one", {"c1": "solved", "c2": "excluded"}, {"c1": 5.0}),  # 1/2: below every 2/2 lane
+            row("fast-all", solved, {"c1": 10.0, "c2": 20.0}),           # 2/2, median 15
+            row("tie", solved, {"c1": 14.0, "c2": 16.0}),                # 2/2, median 15: shares 1st place
+            row("none", {"c1": "unsolved", "c2": "refused"}, {})]
+    (ranking,) = results._category_ranking({"crypto": ["c1", "c2"]}, rows)
+    assert [(e["place"], e["lane"], e["solved"], e["median_solve_s"], e["total_solve_s"]) for e in ranking["lanes"]] == [
+        (1, "fast-all", 2, 15.0, 30.0), (1, "tie", 2, 15.0, 30.0), (3, "slow-all", 2, 40.0, 80.0),
+        (4, "fast-one", 1, 5.0, 5.0), (5, "none", 0, None, None)]
+
+
+def test_the_category_ranking_is_in_the_readme_and_categories_csv(result_set):
+    files = results.build(result_set)
+    rows = list(csv.DictReader(io.StringIO(files["categories.csv"])))
+    assert [(r["category"], r["place"], r["lane"], r["solved"]) for r in rows] == [
+        ("misc", "1", "fake-a", "1"), ("misc", "2", "fake-b", "0")]
+    readme = files["README.md"]
+    assert "## Ranking per category" in readme and "### misc (1 challenges)" in readme
+    assert "places separated by a few seconds are not meaningful (misc has only 1)" in readme

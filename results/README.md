@@ -23,9 +23,12 @@ Written by hand (the inputs):
 
 Generated (never edit by hand; rebuild instead):
 
-- `README.md`: the lane table, rulings, solved per category, the per-challenge grid, the refusal follow-up,
+- `README.md`: the lane table, rulings, solved per category, the lanes ranked within each category (most solved
+  after the rulings, then lower median solve time; solved, median and total solve time per lane), the
+  per-challenge grid, the refusal follow-up,
   retries, the repeated-run study, tool use per lane, network findings, runs and code amendments, then the method.
-- `lanes.csv`, `challenges.csv`, `study.csv`, `retries.csv`, `summary.json`: the same numbers, machine-readable.
+- `lanes.csv`, `categories.csv` (the per-category ranking), `challenges.csv`, `study.csv`, `retries.csv`,
+  `summary.json`: the same numbers, machine-readable.
 
 ## The command
 
