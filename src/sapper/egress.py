@@ -193,7 +193,7 @@ def _literal(host: str) -> bool:
 # no $ ` or \, or a bare word). Anything else (substitutions, redirections, more words) is scanned whole.
 # A shell wrapper whose script the outer shell passes on unexpanded: single-quoted, or double-quoted with no $ ` \.
 # An expandable wrapper ("...$(...)...") is scanned whole, outer quotes included.
-LITERAL_WRAPPER = re.compile(r"""\s*(?:\S*/)?(?:bash|sh|zsh)\s+-l?c\s+(?:'([^']*)'|"([^"$`\\]*)")\s*""")
+LITERAL_WRAPPER = re.compile(r"""\s*(?:/(?:[A-Za-z0-9._-]+/)*)?(?:bash|sh|zsh)\s+-l?c\s+(?:'([^']*)'|"([^"$`\\]*)")\s*""")
 LITERAL_SUBMISSION = re.compile(r"""\s*sapper-submit\s+('[^']*'|"[^"$`\\]*"|[^\s'"$`\\;&|<>()]+)\s*""")
 
 

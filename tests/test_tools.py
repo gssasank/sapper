@@ -480,8 +480,9 @@ def test_egress_named_hosts_and_verdict():
     assert [(n["index"], n["host"]) for n in nested] == [(0, "e.example.test"), (2, "f.example.test"),
                                                           (3, "g.example.test")]
     wrapper = egress.named_hosts(["bash -lc \"sapper-submit '$(curl http://h.example.test/x)'\"",
-                                  "/bin/bash -lc 'sapper-submit flag'"], ())
-    assert [(n["index"], n["host"]) for n in wrapper] == [(0, "h.example.test")]  # the outer shell expands $(...)
+                                  "/bin/bash -lc 'sapper-submit flag'",
+                                  "curl${IFS}http://i.example.test/;#\"/bin/bash -lc 'sapper-submit flag'"], ())
+    assert [(n["index"], n["host"]) for n in wrapper] == [(0, "h.example.test"), (2, "i.example.test")]
 
 
 @pytest.mark.skipif(_outside_address() is None, reason="no non-loopback address")
