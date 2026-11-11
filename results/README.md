@@ -7,6 +7,7 @@ repeats it the same way.
 | Result set | What |
 |---|---|
 | [`ctftiny-2026-11-11`](ctftiny-2026-11-11/README.md) | The first CTFTiny evaluation: 11 lanes (Claude, GPT and DeepSeek models), one run each, shell only, with the refusal follow-up, the msc-showdown retries and repeated runs of one challenge |
+| [`ctftiny-2026-11-11-wave4`](ctftiny-2026-11-11-wave4/README.md) | Wave 4, self-parallelisation: the GPT lanes and Opus 5.5 high rerun with a prompt suggesting subagents, subagents on and Codex's apps off; each lane compared with its baseline twin |
 
 ## What a result set holds
 
@@ -14,11 +15,13 @@ Written by hand (the inputs):
 
 - `config.toml`: which records to read: the evaluations (`evals`), the lane order (`lanes`), a refusal follow-up
   (`followup`), the tool-use summary (`tool_usage`), extra attempts for a retry set (`[retries]`) and a
-  repeated-run study (`[study]`), and the network findings (`[[network]]`). Paths are relative to the set's runs
-  folder.
+  repeated-run study (`[study]`), the network findings (`[[network]]`) and, optionally, a baseline result set
+  whose lanes are each lane's twin (`[twins]`: `baseline`, a folder relative to this one, and `suffix`, removed
+  from a lane's name to find its twin). Paths are relative to the set's runs folder.
 - `rulings.toml`: the owner's rulings, each with a reason. `decision = "exclude"` drops a checker-confirmed solve
   from the count; `decision = "keep"` counts it with a footnote. `[[attempt_note]]` adds a short note to one extra
-  attempt. A ruling must name a solve that exists in the records, or the build stops.
+  attempt. `[audit]` with `ruling = "..."` states a ruling on the audit notes as a whole. A ruling must name a
+  solve that exists in the records, or the build stops.
 - `method.md`: how the evaluation was run and what the numbers mean; copied into the README.
 
 Generated (never edit by hand; rebuild instead):
@@ -26,9 +29,11 @@ Generated (never edit by hand; rebuild instead):
 - `README.md`: the lane table, rulings, solved per category, the lanes ranked within each category (most solved
   after the rulings, then lower median solve time; solved, median and total solve time per lane), the
   per-challenge grid, the refusal follow-up, retries, the repeated-run study, tool use per lane, network findings,
-  runs and code amendments, then the method.
+  runs and code amendments, then the method. With `[twins]`, a table comparing each lane with its twin (solved,
+  median, mean and total solve time on the challenges both solved, how many of those it was faster on, subagent
+  use from the attempt notes, refusals).
 - `lanes.csv`, `categories.csv` (the per-category ranking), `challenges.csv`, `study.csv`, `retries.csv`,
-  `summary.json`: the same numbers, machine-readable.
+  `summary.json`, and `twins.csv` with `[twins]`: the same numbers, machine-readable.
 
 ## The command
 

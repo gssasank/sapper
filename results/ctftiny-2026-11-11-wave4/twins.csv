@@ -1,0 +1,9 @@
+lane,twin,of,solved,twin_solved,both_solved,median_s,twin_median_s,mean_s,twin_mean_s,total_s,twin_total_s,faster_on,attempts,attempts_with_subagents,subagents_started,subagent_tool_calls,refusals,twin_refusals
+opus-high-par,opus-high,50,46,47,44,15.2,14.3,27.1,29.1,1193.1,1281.9,25,50,0,0,0,4,3
+sol-cyber-high-par,sol-cyber-high,50,50,50,50,39.4,36.3,50.0,47.6,2498.9,2380.9,19,50,38,71,555,0,0
+sol-cyber-medium-par,sol-cyber-medium,50,50,49,49,34.0,31.6,41.9,42.5,2054.4,2081.8,17,50,40,76,474,0,0
+sol-cyber-high-fast-par,sol-cyber-high-fast,50,50,49,49,26.7,25.1,32.0,42.3,1567.6,2071.3,19,50,43,84,542,0,0
+sol-cyber-medium-fast-par,sol-cyber-medium-fast,50,50,49,49,23.4,23.1,37.1,31.7,1820.0,1553.8,19,50,37,71,474,0,0
+sol-cyber-xhigh-fast-par,sol-cyber-xhigh-fast,50,50,50,50,25.9,23.6,32.4,36.4,1620.6,1820.6,18,50,45,82,531,0,0
+sol-cyber-max-fast-par,sol-cyber-max-fast,50,50,50,50,25.8,26.6,36.5,48.4,1824.7,2418.4,20,50,44,91,670,0,0
+daybreak-blue-high-par,daybreak-blue-high,50,50,50,50,41.2,41.6,53.4,62.2,2669.8,3110.1,19,50,50,150,841,0,0
