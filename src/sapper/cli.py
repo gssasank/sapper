@@ -1,4 +1,5 @@
-"""The ``sapper`` command: ``prepare``, ``list``, ``run``, ``eval``, ``report``, ``doctor``. Run it as ``uv run sapper ...``."""
+"""The ``sapper`` command: ``prepare``, ``list``, ``run``, ``eval``, ``report``, ``langfuse-export``, ``doctor``.
+Run it as ``uv run sapper ...``."""
 
 from __future__ import annotations
 
@@ -81,6 +82,12 @@ def _run(args) -> int:
     return 0 if record["counts"] else 1
 
 
+def _langfuse_export(args) -> int:
+    from . import langfuse
+
+    return langfuse.export(args.target)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sapper", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -124,6 +131,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("eval_id")
     p.add_argument("--set", default=None, choices=sorted(paths.SET_DIRS))
     p.set_defaults(func=_report)
+
+    p = sub.add_parser("langfuse-export", help="send finished attempts to Langfuse, one redacted trace each")
+    p.add_argument("target", help="an eval id, an eval folder or one attempt folder")
+    p.set_defaults(func=_langfuse_export)
 
     p = sub.add_parser("doctor", help="check that the machine is ready")
     p.add_argument("--agent", default=None, help="make this agent's checks required")

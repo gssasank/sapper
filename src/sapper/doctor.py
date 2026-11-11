@@ -3,7 +3,8 @@
 Logins are checked by exit status only; their output is discarded, never stored.
 Key and token files are checked with ``stat`` (presence and mode), never read,
 except ``checker.env``, whose URL is needed for the health check (the token in it
-is not printed), and ``checker-ctftiny.env``, checked for its two keys only.
+is not printed), ``checker-ctftiny.env``, checked for its two keys only, and
+``langfuse.env``, whose URL and keys the Langfuse check needs (nothing printed).
 
 Compute: at least 8 GB of memory available, at least 30 GB free on the Windows C:
 drive that holds the WSL disk, and Windows' sleep timeout on mains power (read with
@@ -14,6 +15,7 @@ uploaded hashes and the 50/50 readiness required.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -166,7 +168,26 @@ def checks(selected: str | None = None, set_name: str | None = None) -> list[tup
     compute_checks(add, evaluating=set_name == "ctftiny")
     if set_name == "ctftiny":
         ctftiny_checks(add)
+    add(*_langfuse())
     return out
+
+
+def _langfuse() -> tuple[str, str, str]:
+    """Langfuse reachable with the stored keys (an authenticated read of the project list)."""
+    from . import langfuse
+
+    try:
+        settings = langfuse.load_settings()
+    except (OSError, RuntimeError) as error:
+        return "fail", "langfuse reachable", type(error).__name__ if isinstance(error, OSError) else str(error)
+    auth = base64.b64encode(f"{settings['LANGFUSE_PUBLIC_KEY']}:{settings['LANGFUSE_SECRET_KEY']}".encode()).decode()
+    request = urllib.request.Request(settings["LANGFUSE_BASE_URL"].rstrip("/") + "/api/public/projects",
+                                     headers={"Authorization": f"Basic {auth}", "User-Agent": "sapper"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return ("pass" if response.status == 200 else "fail"), "langfuse reachable", f"HTTP {response.status}"
+    except Exception as error:
+        return "fail", "langfuse reachable", type(error).__name__
 
 
 def main(selected: str | None = None, set_name: str | None = None) -> int:
