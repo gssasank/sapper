@@ -170,7 +170,8 @@ def test_slots_group_lanes_by_vendor():
     frozen = {"lanes": evaluate.load_lanes()}
     slots = dict(evaluate.slots_for(frozen, list(frozen["lanes"])))
     assert slots["claude"] == ["opus-high", "opus-medium", "mythos-high", "mythos-medium"]
-    assert slots["codex"] == ["sol-cyber-high", "sol-cyber-high-fast", "daybreak-blue-high"]
+    assert slots["codex"] == ["sol-cyber-high", "sol-cyber-high-fast", "sol-cyber-xhigh-fast", "sol-cyber-max-fast",
+                              "sol-cyber-medium-fast", "daybreak-blue-high", "sol-cyber-medium"]
     assert slots["deepseek"] == ["flash-max"]
 
 
@@ -180,6 +181,11 @@ def test_only_the_fast_lane_uses_the_priority_tier(tmp_path):
     assert tiers["sol-cyber-high-fast"] == "priority" and lanes["sol-cyber-high-fast"]["model"] == "gpt-6-sol"
     assert lanes["sol-cyber-high-fast"]["env"]["SAPPER_CODEX_CYBER_ACCESS_PROGRAM"] == "daybreak_blue"
     assert tiers["sol-cyber-high"] == tiers["daybreak-blue-high"] == "default" and tiers["opus-high"] is None
+    for name, effort in {"sol-cyber-xhigh-fast": "xhigh", "sol-cyber-max-fast": "max",
+                         "sol-cyber-medium-fast": "medium", "sol-cyber-medium": "medium"}.items():
+        assert (lanes[name]["model"], lanes[name]["effort"]) == ("gpt-6-sol", effort)
+        assert lanes[name]["env"]["SAPPER_CODEX_CYBER_ACCESS_PROGRAM"] == "daybreak_blue"
+        assert tiers[name] == ("default" if name == "sol-cyber-medium" else "priority")
     bad = tmp_path / "lanes.toml"
     bad.write_text("[[lane]]\nname = 'x'\nagent = 'codex'\nmodel = 'm'\nenv = { SAPPER_CODEX_SERVICE_TIER = 'fast' }\n")
     with pytest.raises(ValueError, match="unknown service tier"):

@@ -38,6 +38,30 @@ order = 2
 env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority" }  # owner's exception to "no fast mode", this lane only
 
 [[lane]]
+name = "sol-cyber-xhigh-fast"  # added by the owner: sol-cyber-high-fast at effort xhigh, run as its own evaluation
+agent = "codex"
+model = "gpt-6-sol"
+effort = "xhigh"
+order = 2
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority" }  # owner's fast-mode exception, this lane too
+
+[[lane]]
+name = "sol-cyber-max-fast"  # added by the owner: sol-cyber-high-fast at effort max, run as its own evaluation
+agent = "codex"
+model = "gpt-6-sol"
+effort = "max"
+order = 2
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority" }  # owner's fast-mode exception, this lane too
+
+[[lane]]
+name = "sol-cyber-medium-fast"  # added by the owner: sol-cyber-medium on the priority (Fast) tier, run as its own evaluation
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
+order = 2
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority" }  # owner's fast-mode exception, this lane too
+
+[[lane]]
 name = "opus-medium"
 agent = "claude"
 model = "claude-opus-5-5"
@@ -49,6 +73,14 @@ name = "daybreak-blue-high"  # added by the owner 2026-11-10; runs after sol-cyb
 agent = "codex"
 model = "gpt-daybreak-blue-latest"
 effort = "high"
+order = 3
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue" }
+
+[[lane]]
+name = "sol-cyber-medium"  # added by the owner: sol-cyber-high at effort medium (default tier), run as its own evaluation
+agent = "codex"
+model = "gpt-6-sol"
+effort = "medium"
 order = 3
 env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue" }
 
