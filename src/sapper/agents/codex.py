@@ -44,7 +44,7 @@ REFUSAL_RE = re.compile(r"cyber (safety|polic)|safety polic|usage polic|content 
 
 
 HOOKS_DIR = "codex-hooks"  # in the attempt's agent/ folder
-PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.M)
+PATCH_FILE_RE = re.compile(r"^\*\*\* (Add|Update|Delete) File: (.+)$", re.M)
 
 
 def codex_home() -> Path:
@@ -202,7 +202,9 @@ def add_hook_calls(tools: ToolLog, folder: Path, cwd: str) -> dict[str, str]:
             started += 1
             args = {k: v for k, v in args.items() if k != "message"} if isinstance(args, dict) else args  # encrypted
         if name == "apply_patch" and isinstance(args, dict) and isinstance(args.get("command"), str):
-            lines = [f"apply_patch {path}" for path in PATCH_FILE_RE.findall(args["command"])] or ["apply_patch"]
+            # kept as the stream's file_change list ([{kind, path}]), which the Langfuse export reads
+            args = [{"kind": kind.lower(), "path": path} for kind, path in PATCH_FILE_RE.findall(args["command"])]
+            lines = [f"apply_patch {c['path']}" for c in args] or ["apply_patch"]
         else:
             lines = [format_tool(name, args)]
         tools.start(f"hook-{rec.get('tool_use_id') or at}", name, args, str(rec.get("cwd") or cwd), lines,
@@ -291,6 +293,7 @@ class CodexAdapter:
         # As for Claude: Codex emits item.started before running a command, so a killed
         # run keeps every command; only a lost stream or an exit mid-turn loses records.
         complete = outcome.drained and (outcome.reason != "exited" or stream.turn_ended)
+        complete = complete and "hook_records_unreadable" not in notes  # a subagent call may be missing
         # `codex exec --json` reports usage only in turn.completed: a stopped, timed-out or failed
         # turn has none (checked with codex-cli 0.167.0), and ~/.codex is never read for it.
         # It does not report the model either, so usage is filed under the requested model.

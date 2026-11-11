@@ -215,6 +215,8 @@ def test_codex_subagent_calls_join_the_records_in_time_order(tmp_path):
     assert notes == {"subagents_started": "1", "subagent_tool_calls": "3", "hook_records": "5",
                      "hook_records_unreadable": "1"}
     assert s.tools.calls["hook-e1"].parent == "agent-1" and s.tools.calls["hook-e1"].started_at == 200.0
+    from sapper.langfuse import _command
+    assert _command(s.tools.calls["hook-e2"].__dict__) == ("apply_patch", "apply_patch add s.py")
     flagged = audit(s.tools.commands, workdir="/w")["flagged"]
     assert [h["reason"] for h in flagged] == ["web search", "mcp tool"]
 
@@ -227,8 +229,11 @@ def test_codex_run_reads_the_hook_records(tmp_path):
     write_hooks(sp.log_dir / HOOKS_DIR, [(1, {"tool_name": "Bash", "tool_input": {"command": "id"}, "agent_id": "a",
                                               "tool_use_id": "e1"})])
     r = CodexAdapter(make_fake(tmp_path), subagents=True, apps=False).run(sp, threading.Event())
-    assert r.commands[0] == "id" and r.notes["subagent_tool_calls"] == "1"
+    assert r.commands[0] == "id" and r.notes["subagent_tool_calls"] == "1" and r.capture_complete
     assert r.notes["subagents"] == "on" and r.notes["codex_apps"] == "off"
+    (sp.log_dir / HOOKS_DIR / "2-1.json").write_text("{")  # a torn record: a subagent call may be missing
+    r = CodexAdapter(make_fake(tmp_path), subagents=True, apps=False).run(sp, threading.Event())
+    assert not r.capture_complete
     r = CodexAdapter(make_fake(tmp_path)).run(make_spec(tmp_path, RECORDED), threading.Event())
     assert r.notes["subagents"] == "off" and r.notes["codex_apps"] == "on" and "hook_records" not in r.notes
 
