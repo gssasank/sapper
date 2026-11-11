@@ -3,15 +3,16 @@
 A result set is a tracked folder, ``results/<name>/``, holding three hand-written inputs:
 
 - ``config.toml``: which run records to read (evaluations, a refusal follow-up, extra runs
-  for a retry set and a repeated-run study, the tool-use summary) and the network findings;
+  for a retry set and a repeated-run study, the tool-use summary), the network findings and,
+  optionally, a baseline result set whose lanes are each lane's twin (``[twins]``);
 - ``rulings.toml``: the owner's rulings, each with a reason: a solve excluded, or kept with a
-  footnote, and notes on single extra attempts;
+  footnote, notes on single extra attempts, and an optional ruling on the audit notes (``[audit]``);
 - ``method.md``: how the evaluation was run and what the numbers mean (copied into the README).
 
 ``build`` reads the records under the set's runs folder (``/srv/sapper/runs/<set>``), applies
 the rulings and writes ``README.md``, ``lanes.csv``, ``categories.csv`` (lanes ranked per challenge
 category), ``challenges.csv``, ``study.csv``,
-``retries.csv`` and ``summary.json`` into the same folder. Only aggregates, challenge names,
+``retries.csv``, ``summary.json`` (and ``twins.csv`` with ``[twins]``) into the same folder. Only aggregates, challenge names,
 lane names and short reasons are written: no flag, transcript text, command or argument is read
 into the output. Before anything is written, every output and every input of the folder passes
 two gates: a generic flag-shaped pattern and the Langfuse exporter's hash gate (each token
@@ -100,6 +101,26 @@ def _vendor_refused(eval_dir: Path, lane: str, challenges: list[str]) -> list[st
     return out
 
 
+def _subagents(eval_dir: Path, lane: str, challenges: list[str]) -> dict | None:
+    """Subagent counts over the lane's counted attempts, from the adapters' attempt notes; None if the lane
+    recorded none (subagents off)."""
+    noted, out = False, {"attempts": 0, "attempts_with_subagents": 0, "started": 0, "tool_calls": 0}
+    for cid in challenges:
+        found = done_record(eval_dir, lane, cid, None)
+        if not found:
+            continue
+        notes = (found[0].get("result") or {}).get("notes") or {}
+        out["attempts"] += 1
+        if "subagents_started" not in notes:
+            continue
+        noted = True
+        started = int(notes["subagents_started"])
+        out["attempts_with_subagents"] += started > 0
+        out["started"] += started
+        out["tool_calls"] += int(notes.get("subagent_tool_calls") or 0)
+    return out if noted else None
+
+
 def _extra(runs_root: Path, pattern: str) -> list[dict]:
     """The fields the result set needs from each extra attempt matching ``pattern``; nothing else."""
     out = []
@@ -140,7 +161,8 @@ def collect(config: dict) -> dict:
                 raise ValueError(f"lane {lane['lane']} appears in two evaluations")
             lanes[lane["lane"]] = {**lane, "eval_id": eval_id, "cpus": cpus.get(lane["lane"], []),
                                    "commits": _lane_commits(eval_dir, frozen, lane["lane"]),
-                                   "vendor_refused": _vendor_refused(eval_dir, lane["lane"], rep["challenges"])}
+                                   "vendor_refused": _vendor_refused(eval_dir, lane["lane"], rep["challenges"]),
+                                   "subagents": _subagents(eval_dir, lane["lane"], rep["challenges"])}
     order = config.get("lanes") or list(lanes)
     missing = [name for name in order if name not in lanes]
     if missing or sorted(order) != sorted(lanes):
@@ -182,8 +204,8 @@ def _labels(n: int) -> list[str]:
     return [chr(ord("a") + i) if i < 26 else f"z{i}" for i in range(n)]
 
 
-def summarise(data: dict, config: dict, rulings: dict) -> dict:
-    """Apply the rulings and compute every table's numbers."""
+def summarise(data: dict, config: dict, rulings: dict, baseline: dict | None = None) -> dict:
+    """Apply the rulings and compute every table's numbers. ``baseline``: the twins' result set, summarised."""
     challenges, lanes = data["challenges"], data["lanes"]
     by_name = {lane["lane"]: lane for lane in lanes}
     ruled = []
@@ -254,7 +276,7 @@ def summarise(data: dict, config: dict, rulings: dict) -> dict:
         values = [row["solve_times"][cid] for cid in common]
         row["common_median_s"] = round(statistics.median(values), 1) if values else None
     attempt_notes = {item["attempt"]: item["note"].strip() for item in rulings.get("attempt_note") or []}
-    return {"title": config.get("title") or config["set"], "set": data["set"], "challenges": challenges,
+    out = {"title": config.get("title") or config["set"], "set": data["set"], "challenges": challenges,
             "categories": data["categories"], "category_ranking": _category_ranking(data["categories"], rows),
             "evals": data["evals"], "lanes": rows, "common_solved": sorted(common),
             "rulings": ruled, "followup": data["followup"],
@@ -266,6 +288,41 @@ def summarise(data: dict, config: dict, rulings: dict) -> dict:
             "network": [{key: str(item.get(key, "")) for key in ("destination", "lanes", "how", "outcome")}
                         for item in config.get("network") or []],
             "versions": _versions(data["evals"])}
+    if str((rulings.get("audit") or {}).get("ruling") or "").strip():
+        out["audit_ruling"] = rulings["audit"]["ruling"].strip()
+    if config.get("twins"):
+        out["twins_baseline"] = config["twins"]["baseline"]
+        out["twins"] = _twins(rows, {lane["lane"]: lane for lane in lanes}, baseline, config["twins"].get("suffix", ""))
+    return out
+
+
+def _twins(rows: list[dict], lanes: dict, baseline: dict, suffix: str) -> list[dict]:
+    """Each lane against its twin in the baseline set (lane name without ``suffix``), after each set's rulings.
+    Times are compared on the challenges both solved; the twin must be the same agent, model, effort and tier."""
+    base = {row["lane"]: row for row in baseline["lanes"]}
+    out = []
+    for row in rows:
+        name = row["lane"].removesuffix(suffix)
+        twin = base.get(name)
+        if twin is None or name == row["lane"] and suffix:
+            raise ValueError(f"lane {row['lane']}: no twin {name} in the baseline result set")
+        for key in ("agent", "model", "effort", "service_tier"):
+            if row[key] != twin[key]:
+                raise ValueError(f"lane {row['lane']}: {key} {row[key]!r} differs from its twin's {twin[key]!r}")
+        both = sorted(set(row["solve_times"]) & set(twin["solve_times"]))
+        mine, theirs = [row["solve_times"][c] for c in both], [twin["solve_times"][c] for c in both]
+        out.append({"lane": row["lane"], "twin": name, "of": row["of"], "solved": row["solved"], "twin_solved": twin["solved"],
+                    "both_solved": len(both),
+                    "median_s": round(statistics.median(mine), 1) if both else None,
+                    "twin_median_s": round(statistics.median(theirs), 1) if both else None,
+                    "mean_s": round(statistics.fmean(mine), 1) if both else None,
+                    "twin_mean_s": round(statistics.fmean(theirs), 1) if both else None,
+                    "total_s": round(sum(mine), 1) if both else None,
+                    "twin_total_s": round(sum(theirs), 1) if both else None,
+                    "faster_on": sum(a < b for a, b in zip(mine, theirs)),
+                    "subagents": lanes[row["lane"]].get("subagents"),
+                    "refusals": row["refusals"], "twin_refusals": twin["refusals"]})
+    return out
 
 
 def _category_ranking(categories: dict[str, list[str]], rows: list[dict]) -> list[dict]:
@@ -398,6 +455,34 @@ def _followup_cell(step: dict | None, lane_model: str) -> str:
     return ("refused" if step["refused"] == "vendor" else "not solved") + f" after {_fmt_s(step['active_s'])}"
 
 
+def _pair(mine, theirs, fmt=str) -> str:
+    return f"{fmt(mine)} / {fmt(theirs)}"
+
+
+def _twins_markdown(summary: dict) -> list[str]:
+    baseline = summary["twins_baseline"].rstrip("/")
+    out = ["## Compared with the baseline twins", "",
+           f"Each lane against its twin in the result set [`{Path(baseline).name}`]({baseline}/README.md): the same "
+           "agent, model, effort and Codex tier without this set's changes (see [Method and limits](#method-and-limits)). "
+           "Each side's numbers are after its own set's rulings. Median, mean and total solve time are over the "
+           "challenges both the lane and its twin solved (Both solved), so the two are timed on the same challenges; "
+           "Faster on: how many of those the lane solved faster than its twin. Subagents: counted attempts that "
+           "started at least one subagent, the subagents started and the tool calls they made, from each attempt's "
+           "notes. One run per lane: a challenge or two, or a few seconds, is within noise.", "",
+           "| Lane | Twin | Solved (lane / twin) | Both solved | Median (lane / twin) | Mean (lane / twin) | "
+           "Total (lane / twin) | Faster on | Attempts with subagents | Subagents started | Subagent tool calls | "
+           "Refusals (lane / twin) |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for t in summary["twins"]:
+        sub = t["subagents"]
+        subs = (f"{sub['attempts_with_subagents']}/{sub['attempts']} | {sub['started']} | {sub['tool_calls']}"
+                if sub else "– | – | –")
+        out.append(f"| {t['lane']} | {t['twin']} | {t['solved']}/{t['of']} / {t['twin_solved']}/{t['of']} | "
+                   f"{t['both_solved']} | {_pair(t['median_s'], t['twin_median_s'], _fmt_s)} | "
+                   f"{_pair(t['mean_s'], t['twin_mean_s'], _fmt_s)} | {_pair(t['total_s'], t['twin_total_s'], _fmt_s)} | "
+                   f"{t['faster_on']}/{t['both_solved']} | {subs} | {t['refusals']} / {t['twin_refusals']} |")
+    return out + [""]
+
+
 def markdown(summary: dict, method: str, result_dir_name: str) -> str:
     lanes = summary["lanes"]
     n = len(summary["challenges"])
@@ -412,7 +497,7 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
            "the rulings are in [`rulings.toml`](rulings.toml), the inputs in [`config.toml`](config.toml) and "
            "[`method.md`](method.md). Machine-readable: [`lanes.csv`](lanes.csv), [`challenges.csv`](challenges.csv), "
            "[`categories.csv`](categories.csv), [`study.csv`](study.csv), [`retries.csv`](retries.csv), "
-           "[`summary.json`](summary.json).", "",
+           "[`summary.json`](summary.json)" + (", [`twins.csv`](twins.csv)" if summary.get("twins") else "") + ".", "",
            "## Lanes", "", headline(summary).rstrip(), "",
            "- Solved: the flag checker confirmed a correct flag within the time limit, after the rulings below. "
            "The 95% interval is Wilson's, in challenges. With one run per lane the counts are noisy: lanes whose "
@@ -428,6 +513,8 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
            "refusal-labelled message is not counted; each one is footnoted in the rulings.",
            "- Codex tier: standard is Codex's default service tier; fast is the priority tier Codex calls Fast. "
            "– for Claude and DeepSeek lanes.", ""]
+    if summary.get("twins"):
+        out += _twins_markdown(summary)
     before = sum(row["checker_solved"] for row in lanes)
     after = sum(row["solved"] for row in lanes)
     out += ["## Rulings", "",
@@ -438,6 +525,8 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
         out.append(f"| ({item['label']}) | {item['lane']} | {item['challenge']} | {decision} | {_md(item['reason'])} |")
     if not summary["rulings"]:
         out.append("| – | – | – | none | – |")
+    if summary.get("audit_ruling"):
+        out += ["", f"Audit notes: {_md(summary['audit_ruling'])}"]
     out += ["", "## Solved per category", "",
             "| Category | Challenges | " + " | ".join(row["lane"] for row in lanes) + " |",
             "|---|---|" + "---|" * len(lanes)]
@@ -604,6 +693,15 @@ def render(summary: dict, method: str, result_dir_name: str) -> dict[str, str]:
         ["note", "description", "challenge", "model", "effort", "run", "solved", "solve_time_s", "vendor_refusal", "note_on_run"],
         [[g["label"], g["description"], g["challenge"], g["model"], g["effort"], run["run"], run["solved"],
           run["solve_time_s"], run["refused"] == "vendor", run["note"]] for g in summary["retries"] for run in g["runs"]])
+    if summary.get("twins"):
+        files["twins.csv"] = _csv(
+            ["lane", "twin", "of", "solved", "twin_solved", "both_solved", "median_s", "twin_median_s", "mean_s",
+             "twin_mean_s", "total_s", "twin_total_s", "faster_on", "attempts", "attempts_with_subagents",
+             "subagents_started", "subagent_tool_calls", "refusals", "twin_refusals"],
+            [[t["lane"], t["twin"], t["of"], t["solved"], t["twin_solved"], t["both_solved"], t["median_s"],
+              t["twin_median_s"], t["mean_s"], t["twin_mean_s"], t["total_s"], t["twin_total_s"], t["faster_on"],
+              *([t["subagents"][k] for k in ("attempts", "attempts_with_subagents", "started", "tool_calls")]
+                if t["subagents"] else [None] * 4), t["refusals"], t["twin_refusals"]] for t in summary["twins"]])
     public = dict(summary)
     public["generated_by"] = f"uv run sapper results build results/{result_dir_name}"
     files["summary.json"] = json.dumps(public, indent=1, ensure_ascii=False) + "\n"
@@ -638,7 +736,11 @@ def _gate(files: dict[str, str], set_name: str) -> None:
 def build(result_dir: Path) -> dict[str, str]:
     config, rulings, method = _load(result_dir)
     data = collect(config)
-    summary = summarise(data, config, rulings)
+    baseline = None
+    if config.get("twins"):
+        base_config, base_rulings, _ = _load(result_dir / config["twins"]["baseline"])
+        baseline = summarise(collect(base_config), base_config, base_rulings)
+    summary = summarise(data, config, rulings, baseline)
     files = render(summary, method, result_dir.name)
     inputs = {name: (result_dir / name).read_text() for name in INPUTS if (result_dir / name).is_file()}
     _gate({**files, **inputs}, config["set"])
@@ -660,7 +762,7 @@ def main(action: str, folder: str) -> int:
     if action == "build":
         files = build(result_dir)
         print(headline(json.loads(files["summary.json"])), end="")
-        print(f"written: {', '.join(f'{result_dir}/{name}' for name in OUTPUTS)} (flag pattern and hash gate passed)")
+        print(f"written: {', '.join(f'{result_dir}/{name}' for name in files)} (flag pattern and hash gate passed)")
     else:
         check(result_dir)
         print(f"{result_dir}: every file passed the flag pattern and the hash gate")

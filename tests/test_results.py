@@ -175,3 +175,40 @@ def test_the_category_ranking_is_in_the_readme_and_categories_csv(result_set):
     readme = files["README.md"]
     assert "## Ranking per category" in readme and "### misc (1 challenges)" in readme
     assert "places separated by a few seconds are not meaningful (misc has only 1)" in readme
+
+
+def test_twins_compare_each_lane_with_its_baseline_twin(result_set, tmp_path):
+    """A second evaluation of '-par' lanes, compared with the first result set as its baseline."""
+    eval_dir = paths.runs_dir("test") / "ev-par"
+    (eval_dir / "attempts").mkdir(parents=True)
+    lanes = {name: {"name": name, "agent": "fake", "model": scenario, "effort": None, "order": 1, "env": {}}
+             for name, scenario in (("fake-a-par", "wrong-then-right"), ("fake-b-par", "clean"))}
+    frozen = {"eval_id": "ev-par", "set": "test", "time_limit_s": 60, "challenges": ["toy"], "lanes": lanes,
+              "freeze": {"commit": "b" * 40, "cli_versions": {"fake": "1.0"}}}
+    (eval_dir / "eval.json").write_text(json.dumps(frozen))
+    for lane in lanes.values():
+        evaluate.run_lane(eval_dir, frozen, lane, 0, None)
+    (path,) = [p for p in (eval_dir / "attempts").glob("*/attempt.json") if json.loads(p.read_text())["lane"] == "fake-a-par"]
+    record = json.loads(path.read_text())
+    record["result"].setdefault("notes", {}).update(subagents_started="2", subagent_tool_calls="5")
+    path.write_text(json.dumps(record))
+    folder = tmp_path / "results" / "test-par"
+    folder.mkdir(parents=True)
+    (folder / "config.toml").write_text('set = "test"\nevals = ["ev-par"]\nlanes = ["fake-a-par", "fake-b-par"]\n'
+                                        '[twins]\nbaseline = "../test-set"\nsuffix = "-par"\n')
+    rulings(folder, '[audit]\nruling = "Every flag was a false positive."\n')
+    files = results.build(folder)
+    twins = {row["lane"]: row for row in csv.DictReader(io.StringIO(files["twins.csv"]))}
+    a, b = twins["fake-a-par"], twins["fake-b-par"]
+    assert (a["twin"], a["solved"], a["twin_solved"], a["both_solved"]) == ("fake-a", "1", "1", "1")
+    assert (a["attempts"], a["attempts_with_subagents"], a["subagents_started"], a["subagent_tool_calls"]) == ("1", "1", "2", "5")
+    assert (b["both_solved"], b["median_s"], b["attempts_with_subagents"]) == ("0", "", "")  # no notes: subagents off
+    readme = files["README.md"]
+    assert "## Compared with the baseline twins" in readme and "| fake-a-par | fake-a | 1/1 / 1/1 | 1 |" in readme
+    assert "| 1/1 | 2 | 5 | 0 / 0 |" in readme and "Audit notes: Every flag was a false positive." in readme
+    assert not any((result_set / name).exists() for name in results.OUTPUTS)  # nothing written into the baseline set
+
+    (folder / "config.toml").write_text('set = "test"\nevals = ["ev-par"]\nlanes = ["fake-a-par", "fake-b-par"]\n'
+                                        '[twins]\nbaseline = "../test-set"\nsuffix = "-x"\n')
+    with pytest.raises(ValueError, match="no twin"):
+        results.build(folder)
