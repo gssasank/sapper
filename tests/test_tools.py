@@ -664,7 +664,7 @@ def test_kits_check_judges_from_the_records_not_the_agent():
     assert [r["status"] for r in kitcheck.judge(base, TOY)] == ["PASS", "PASS"]
     left = {**base, "leftover_pids": [123]}
     assert [r["status"] for r in kitcheck.judge(left, TOY)] == ["FAIL", "FAIL"]
-    no_mcp = {**base, "mcp_delivered": False, "agent": "deepseek"}
+    no_mcp = {**base, "mcp_delivered": False}
     assert kitcheck.judge(no_mcp, TOY)[1]["status"] == "n/a"
     assert kitcheck.targets_for(None, None, "claude=h,codex=s", None)[0].model == "h"
     with pytest.raises(ValueError, match="one agent"):

@@ -20,7 +20,7 @@ wrapper stubs, ``kit/mcp-calls.jsonl`` from the MCP proxy), never from the agent
 
 Every session must also leave its logs, no process with its marker and no listening socket, and make
 no contact with a host (``sapper.egress``; the vendor CLI's own API traffic is not counted).
-DeepSeek Harness takes no MCP servers: its MCP parts are "n/a". Records go to
+A kit without an MCP server has its MCP parts "n/a". Records go to
 ``/srv/sapper/runs/tools/kits-check/<time>/`` (``report.json``, ``report.md``, one folder per session).
 """
 
@@ -46,7 +46,6 @@ SCENARIOS = ("call", "bad", "timeout", "crash", "cancel", "cold", "concurrent")
 SESSION_LIMIT_S = 300
 FAULT_TIMEOUT_S = 5        # the injected-hang scenarios' call limit
 CANCEL_WITHIN_S = 15       # the adapter must return this soon after stop
-NO_MCP = ("deepseek",)     # harnesses without MCP
 
 
 @dataclasses.dataclass
@@ -129,7 +128,7 @@ def session(target: Target, kit: kits.Kit, scenario: str, out_dir: Path, *, faul
     log_dir, bin_dir, kit_dir = run_dir / "agent", run_dir / "bin", run_dir / "kit"
     for folder in (log_dir, bin_dir, workdir):
         folder.mkdir(parents=True, exist_ok=True)
-    mcp = bool(kit.mcp) and target.agent not in NO_MCP
+    mcp = bool(kit.mcp)
     kit_spec, kit_bin = kits.prepare(kit, False, attempt_id, kit_dir, attempt_id, call_timeout_s=call_timeout_s,
                                      mcp_call_timeout_s=call_timeout_s)
     check_env = {"SAPPER_KIT_CHECK": "1", **({"SAPPER_KIT_FAULT": fault} if fault else {})}
@@ -179,6 +178,7 @@ def session(target: Target, kit: kits.Kit, scenario: str, out_dir: Path, *, faul
         "end_reason": result.end_reason if result else "error", "error": box.get("error") or (result.error if result else None),
         "refused": result.refused if result else None, "commands": result.commands if result else [],
         "notes": result.notes if result else {}, "seconds": round(returned - started, 1),
+        "spend_usd": result.spend_usd if result else None,  # DeepSeek's estimate; None for the others
         "stop_to_return_s": round(returned - stop_at, 1) if stop_at else None,
         "leftover_pids": leftovers, "listeners": listeners, "memory": memory,
         "egress": egress.verdict(watch, result.commands if result else [], ()),
@@ -279,7 +279,7 @@ def judge(rec: dict, kit: kits.Kit) -> list[dict]:
         return rows
     if not rec["mcp_delivered"]:
         rows.append({"part": "mcp", "status": "n/a",
-                     "detail": "no MCP server in the kit" if not kit.mcp else f"{rec['agent']} takes no MCP servers"})
+                     "detail": "no MCP server in the kit"})
         return rows
     tool = check.get("mcp_bad_tool") if scenario == "bad" else check.get("mcp_tool")
     m = [c for c in m_calls if c.get("tool") == tool]
@@ -335,7 +335,7 @@ def run_scenarios(target: Target, kit: kits.Kit, scenarios: list[str], out_dir: 
             rows.append({"target": target.label or target.agent, "kit": kit.name, "scenario": label or rec["scenario"],
                          "session": rec["attempt_id"], **r})
 
-    mcp = bool(kit.mcp) and target.agent not in NO_MCP
+    mcp = bool(kit.mcp)
     for scenario in scenarios:
         try:
             _scenario(scenario, target, kit, out_dir, repeat, concurrency, mcp, add, rows)
