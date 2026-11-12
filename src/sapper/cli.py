@@ -35,8 +35,18 @@ def _list(_args) -> int:
 def _prepare(args) -> int:
     if args.set == "tools":
         from . import pool
-        index = pool.prepare_pool(args.names or None, pull_images=not args.no_pull)
+        if args.install_staged:
+            if args.names or args.stage:
+                raise ValueError("--install-staged takes no names and no --stage")
+            pool.install_staged(Path(args.install_staged))
+            return 0
+        stage = Path(args.stage) if args.stage else None
+        if stage:
+            stage.mkdir(parents=True, exist_ok=True)
+        index = pool.prepare_pool(args.names or None, pull_images=not args.no_pull, root=stage)
         return 0 if index["challenges"] else 1
+    if args.stage or args.install_staged:
+        raise ValueError("--stage and --install-staged are for --set tools")
     names = ["--all"] if args.all else args.names
     if args.set == "ctftiny" and not names:
         raise ValueError("name CTFTiny challenges or use --all")
@@ -177,6 +187,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="tools: the tool study's pool and tuning set from tools/pool.toml (names: a subset)")
     p.add_argument("--all", action="store_true", help="prepare every challenge of the set")
     p.add_argument("--no-pull", action="store_true", help="do not pull server images")
+    p.add_argument("--stage", metavar="DIR", help="tools: prepare into this staging folder, not the pool folder")
+    p.add_argument("--install-staged", metavar="DIR",
+                   help="tools: copy the admitted tough tasks staged in DIR into the pool and its index.json")
     p.set_defaults(func=_prepare)
 
     p = sub.add_parser("list", help="list development challenges and prepared ones")

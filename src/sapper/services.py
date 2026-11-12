@@ -9,6 +9,8 @@ Every service is reachable on that network by its Compose service name, its
 ``hostname``, its ``container_name`` and its listed aliases, as under Compose.
 Services start in ``depends_on`` order. Environment values come from a file
 (``--env-file``), never from the command line. Nothing from the host is mounted.
+A server marked ``"internal": true`` (the outside tough tasks) gets an internal network: the host still
+reaches the containers, but they have no route to the internet.
 """
 
 from __future__ import annotations
@@ -72,7 +74,7 @@ def start(attempt_id: str, server: dict, *, env_dir=None, cpuset: str | None = N
     """
     network = f"sapper-{attempt_id}"
     label = f"{LABEL}={attempt_id}"
-    _docker("network", "create", "--label", label, network)
+    _docker("network", "create", "--label", label, *(["--internal"] if server.get("internal") else []), network)
     containers, main = [], None
     for service in start_order(server["services"]):
         args = ["run", "-d", "--name", f"{network}-{service['name']}", "--label", label, "--network", network,

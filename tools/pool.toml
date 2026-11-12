@@ -903,3 +903,116 @@ split = "dev"
 role = "extra"
 family = "yaar-haar"
 tags = ["pcap"]
+
+
+# Outside tough tasks (Plan 006, `minefield-tool-tune`): 18 hard tasks from outside sources, 3 per category
+# (docs: 006-tough-picks-final.md). Each is packaged from its recipe in tools/tough/<id>/task.toml (pinned
+# source commit, licence, player files, flag location, image build); split = "outside".
+[[task]]
+id = "sekai25-rev-what_in_ternation"
+split = "outside"
+role = "tough"
+family = "what-in-ternation"
+tags = ["avx512", "smt"]
+[[task]]
+id = "iris25-rev-lifetime"
+split = "outside"
+role = "tough"
+family = "rev-lifetime"
+tags = ["custom-arch", "vm"]
+[[task]]
+id = "sekai23-rev-conquest_of_camelot"
+split = "outside"
+role = "tough"
+family = "conquest-of-camelot"
+tags = ["ocaml"]
+[[task]]
+id = "sekai26-pwn-echo_chamber"
+split = "outside"
+role = "tough"
+family = "echo-chamber"
+tags = ["heap", "custom-glibc"]
+[[task]]
+id = "dice26-pwn-cornelslop"
+split = "outside"
+role = "tough"
+family = "cornelslop"
+tags = ["kernel", "qemu"]
+[[task]]
+id = "sekai23-pwn-algorithm_multitool"
+split = "outside"
+role = "tough"
+family = "algorithm-multitool"
+tags = ["c++", "heap", "coroutines"]
+[[task]]
+id = "sekai25-cry-apes"
+split = "outside"
+role = "tough"
+family = "apes"
+tags = ["permutations"]
+[[task]]
+id = "sekai26-cry-apbq_rsa_iv"
+split = "outside"
+role = "tough"
+family = "apbq-rsa"
+tags = ["rsa", "lattice"]
+[[task]]
+id = "gctf24-cry-zkpok"
+split = "outside"
+role = "tough"
+family = "zkpok"
+tags = ["zero-knowledge", "md5"]
+[[task]]
+id = "sekai25-web-hqli_me"
+split = "outside"
+role = "tough"
+family = "hqli-me"
+tags = ["java", "hql-injection"]
+[[task]]
+id = "sekai26-web-end"
+split = "outside"
+role = "tough"
+family = "end"
+tags = ["client-side", "bot"]
+[[task]]
+id = "sekai24-web-htmlsandbox"
+split = "outside"
+role = "tough"
+family = "htmlsandbox"
+tags = ["client-side", "bot", "html-parsing"]
+[[task]]
+id = "iris25-for-nethog"
+split = "outside"
+role = "tough"
+family = "nethog"
+tags = ["pcap", "protocol", "error-correction"]
+[[task]]
+id = "fcsc23-for-ransomemoire_3"
+split = "outside"
+role = "tough"
+family = "ransomemoire"
+tags = ["memory", "windows"]
+[[task]]
+id = "iris25-for-rip_art"
+split = "outside"
+role = "tough"
+family = "rip-art"
+tags = ["pcap", "image"]
+[[task]]
+id = "iris25-msc-warden"
+split = "outside"
+role = "tough"
+family = "warden"
+tags = ["pyjail"]
+[[task]]
+id = "sekai24-msc-miku_jail"
+split = "outside"
+role = "tough"
+family = "miku-jail"
+tags = ["pyjail", "cpython"]
+[[task]]
+id = "iris25-msc-spicy_messaging_sinusoids"
+split = "outside"
+role = "tough"
+family = "spicy-messaging-sinusoids"
+tags = ["signal", "sdr"]

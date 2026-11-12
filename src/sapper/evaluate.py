@@ -212,6 +212,22 @@ def global_freeze(code: Path, set_name: str) -> dict:
     }
 
 
+def freeze_drift(frozen: dict, now: dict, *, skip: tuple[str, ...] = ()) -> list[str]:
+    """The keys of ``global_freeze`` that changed since ``frozen``. The checker's ids may grow (tasks added
+    for later evaluations); they count as changed only when a frozen id is gone or the list is unreadable."""
+    changed = []
+    for key, value in now.items():
+        if key in skip:
+            continue
+        old = frozen.get(key)
+        if key == "checker_ids" and isinstance(old, list) and isinstance(value, list):
+            if not set(old) <= set(value):
+                changed.append(key)
+        elif old != value:
+            changed.append(key)
+    return changed
+
+
 def code_dir(eval_dir: Path, frozen: dict) -> Path:
     """The worktree the slots run from: the frozen one, or the last accepted code change's."""
     amendments = frozen.get("amendments") or []
@@ -223,8 +239,7 @@ def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> None:
     code = code_dir(eval_dir, frozen)
     if git(code, "status", "--porcelain"):
         raise FreezeMismatch("the frozen worktree has local changes")
-    now = global_freeze(code, frozen["set"])
-    changed = [key for key, value in now.items() if frozen["freeze"].get(key) != value]
+    changed = freeze_drift(frozen["freeze"], global_freeze(code, frozen["set"]))
     if sha256_file(Path(frozen["freeze"]["lanes_file"])) != frozen["freeze"]["lanes_file_sha256"]:
         changed.append("the lanes file")
     version = cli_version(lane["agent"])
@@ -727,8 +742,7 @@ def accept_code_change(eval_dir: Path, frozen: dict, reason: str, repo: Path = R
     if not code.exists():
         git(repo, "worktree", "add", "--detach", str(code), new)
     sync_venv(code)
-    drift = [key for key, value in global_freeze(code, frozen["set"]).items()
-             if key != "commit" and frozen["freeze"].get(key) != value]
+    drift = freeze_drift(frozen["freeze"], global_freeze(code, frozen["set"]), skip=("commit",))
     if drift:
         raise RuntimeError("--accept-code-change refused, changed since the freeze: " + ", ".join(drift))
     frozen.setdefault("amendments", []).append({"at": time.time(), "old_commit": old, "new_commit": new,

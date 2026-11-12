@@ -23,7 +23,11 @@ key, id and challenge name before any flag field is read. Before anything is upl
 prepared folder (challenge.json and files/, with the members of zip and tar archives there: what
 players see) is searched for its flag text; matches are printed as task ids and file names. A match
 in an extra task refuses the upload; the frozen pool and the tuning set predate the search and are
-only reported. The four toys get public dummy flags. After the upload the hashes are also written to ~/.config/sapper/hashes-tools.json
+only reported. Tough tasks (role ``tough``: outside sources, packaged by ``sapper.tough``) take their flag
+from their recipe (tools/tough/<id>/task.toml): a file in the source checkout under
+/srv/sapper/work/tough-outside/src (clean, at the recipe's commit), a generated or derived flag in
+/srv/sapper/work/tough-outside/flags (mode 0600), or a published SHA-256; the flag search gates them too
+(a task known only by its hash cannot be searched and is reported so). The four toys get public dummy flags. After the upload the hashes are also written to ~/.config/sapper/hashes-tools.json
 (mode 0600) for the results' hash gate.
 
 The CTFTiny set is uploaded by the owner only; it needs --i-am-the-owner. Its checkout must
@@ -67,6 +71,8 @@ DEV_YEARS = {"2013", "2014", "2015", "2016"}
 # Test-split folder names hold spaces, !, ', ? and @; the read is pinned and stays inside the checkout.
 TEST_PATH_RE = re.compile(r"^test/(2017|2018|2019|2020|2021|2022|2023)/[^\x00]+$")
 TOOLS_INDEX = Path("/srv/sapper/benchmarks/tools/index.json")
+TOUGH_RECIPES = Path(__file__).resolve().parents[1] / "tools" / "tough"
+TOUGH_WORK = Path("/srv/sapper/work/tough-outside")
 SCAN_LIMIT = 1_000_000_000  # bytes read per task (files plus archive members) when searching for a flag
 
 # The test set: a toy challenge whose dummy flag is not a secret. The runner's
@@ -274,6 +280,8 @@ def tools_chosen(pool: dict, test: dict, dev: dict, tiny: dict) -> tuple[dict[st
     overlaps = 0
     for item in pool.get("challenges", []):
         cid, role = item.get("id", ""), item.get("role")
+        if role == "tough":
+            continue  # outside sources: hashed from their recipes (tough_hashes)
         split = {"pool": "test", "tuning": "dev"}.get(role, item.get("split") if role == "extra" else None)
         source, years, path_re = {"test": (test, None, TEST_PATH_RE), "dev": (dev, DEV_YEARS, DEV_PATH_RE)}.get(
             split, (None, None, None))
@@ -291,8 +299,78 @@ def tools_chosen(pool: dict, test: dict, dev: dict, tiny: dict) -> tuple[dict[st
     return chosen, kinds, overlaps
 
 
-def tools_hashes() -> tuple[dict[str, str], str]:
-    pool = json.loads(TOOLS_INDEX.read_text())
+def _inside(base: Path, rel: str) -> Path:
+    target = (base / rel).resolve()
+    if target != base.resolve() and base.resolve() not in target.parents:
+        sys.exit(f"refusing: {rel!r} leads outside {base}")
+    return target
+
+
+def tough_flag(cid: str, recipes: Path | None = None, work: Path | None = None) -> tuple[str, str | None]:
+    """(hash, flag or None) for a tough task, from its recipe. The flag is never printed."""
+    import tomllib
+    recipes, work = recipes or TOUGH_RECIPES, work or TOUGH_WORK
+    if not NAME_RE.match(cid):
+        sys.exit(f"refusing: bad tough task id {cid!r}")
+    recipe = tomllib.loads((recipes / cid / "task.toml").read_text())
+    spec, source = recipe["flag"], recipe["source"]
+    if "sha256" in spec:
+        if not re.fullmatch(r"[0-9a-f]{64}", spec["sha256"]):
+            sys.exit(f"refusing: {cid}: bad published sha256")
+        return spec["sha256"], None
+    if "generate" in spec or spec.get("stored"):
+        path = work / "flags" / cid
+        if not path.is_file():
+            sys.exit(f"refusing: {cid}: no stored flag (prepare the task first)")
+        flag = path.read_text().strip()
+    else:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*", source["name"]):
+            sys.exit(f"refusing: {cid}: bad source name")
+        checkout = work / "src" / source["name"]
+        git = ["git", "-C", str(checkout), "-c", "core.hooksPath=/dev/null"]
+        head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        dirty = subprocess.run([*git, "status", "--porcelain"], capture_output=True, text=True).stdout.strip()
+        if head != source["commit"] or dirty:
+            sys.exit(f"refusing: {cid}: {checkout} is not clean at {source['commit'][:12]}")
+        folder = _inside(checkout, source["path"])
+        if "text_file" in spec:
+            flag = _inside(folder, spec["text_file"]).read_text().strip()
+        else:
+            found = set(re.findall(spec["pattern"], _inside(folder, spec["file"]).read_text(errors="replace")))
+            if len(found) != 1:
+                sys.exit(f"refusing: {cid}: the flag pattern matched {len(found)} distinct strings, not 1")
+            flag = found.pop()
+    if not flag.strip(ASCII_WHITESPACE):
+        sys.exit(f"refusing: {cid}: empty flag")
+    return flag_hash(flag), flag
+
+
+def tough_hashes(pool: dict, scan_root: Path) -> dict[str, str]:
+    """Hashes of the index's tough tasks; each prepared folder is searched for its flag text (refused on a match)."""
+    hashes, leaks, unscanned = {}, [], []
+    tough = sorted(item["id"] for item in pool.get("challenges", []) if item.get("role") == "tough")
+    for cid in tough:
+        digest, flag = tough_flag(cid)
+        hashes[cid] = digest
+        if flag is None:
+            print(f"  {cid}: not searched for its flag text (only the published hash is known)")
+            continue
+        found = flag_in_folder(scan_root / cid, flag)
+        del flag
+        if found:
+            leaks.append((cid, found))
+        elif found is None:
+            unscanned.append(cid)
+    print(f"tough tasks: {len(tough)}; flag text in prepared files: {len(leaks)}; not fully searched: {len(unscanned)}")
+    for cid, where in leaks:
+        print(f"  {cid}: in {where}")
+    if leaks or unscanned:
+        sys.exit("refusing: a tough task's prepared files hold its flag text or could not be searched")
+    return hashes
+
+
+def tools_hashes(index_path: Path = TOOLS_INDEX) -> tuple[dict[str, str], str]:
+    pool = json.loads(index_path.read_text())
     revision = pool.get("revision", "")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         sys.exit("refusing: the pool index has no benchmark revision")
@@ -304,7 +382,11 @@ def tools_hashes() -> tuple[dict[str, str], str]:
     # The flag search gates the extras; the frozen pool (minefield-lvl1-60) and the tuning set predate it and
     # are only reported.
     extras = {item.get("id") for item in pool.get("challenges", []) if item.get("role") == "extra"}
-    hashes = hash_challenges(BENCH, chosen, revision, scan_root=TOOLS_INDEX.parent, gated=extras)
+    hashes = hash_challenges(BENCH, chosen, revision, scan_root=index_path.parent, gated=extras) if chosen else {}
+    tough = tough_hashes(pool, index_path.parent)
+    for cid in tough:
+        kinds[cid] = f"tough {next(i['category'] for i in pool['challenges'] if i['id'] == cid)}"
+    hashes |= tough
     hashes |= {cid: flag_hash(flag) for cid, flag in TOOLS_TOY_FLAGS.items()}
     counts: dict[str, int] = {}
     for cid in hashes:
@@ -378,6 +460,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--set", dest="set_name", help="dev, test, tools or ctftiny")
     parser.add_argument("--dry-run", action="store_true", help="hash and count, upload nothing")
+    parser.add_argument("--tools-index", type=Path, default=TOOLS_INDEX,
+                        help="tools: the pool index to read (a staging index needs --dry-run)")
     parser.add_argument("--i-am-the-owner", action="store_true", help="required for --set ctftiny")
     parser.add_argument("--self-test", action="store_true", help="check the normalisation vectors")
     args = parser.parse_args()
@@ -396,7 +480,9 @@ def main() -> None:
     elif args.set_name == "test":
         hashes = {cid: flag_hash(flag) for cid, flag in TEST_FLAGS.items()}
     elif args.set_name == "tools":
-        hashes, revision = tools_hashes()
+        if args.tools_index != TOOLS_INDEX and not args.dry_run:
+            sys.exit("refusing: --tools-index other than the pool's own index is for --dry-run only")
+        hashes, revision = tools_hashes(args.tools_index)
     elif args.set_name == "ctftiny":
         hashes = ctftiny_hashes()
     else:
