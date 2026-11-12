@@ -45,6 +45,7 @@ RAW_GDB = ("gdb", "pwndbg", "gdb-multiarch", "gef")
 OK_EXITS = {"rsa-try": (0, 1)}  # rsa-try exits 1 when it ran and no attack worked; any other tool: 0 only
 # An MCP result that is gdb/pwndbg reporting a failure as normal text (``isError`` false), e.g. a wrong path.
 MCP_FAILURE = re.compile(r"No such file or directory|No executable file|No symbol table|No symbol \S+ in current context|"
+                         r"file format not recognized|not in executable format|There is no file loaded|"
                          r"The program is not being run|Cannot access memory|not found|^\s*error", re.I | re.M)
 # How each harness names the pwndbg MCP tools (for the directive card's `{mcp_names}`), checked 2026-11-12.
 MCP_NAMES = {
@@ -311,17 +312,19 @@ def run(out: Path, cell_texts: list[str], full_window: bool, concurrency: int = 
             with lock:
                 running[job["harness"]] -= 1
                 if line.get("end_reason") == "rate_limited" and study["harness"][job["harness"]]["agent"] == "claude":
-                    disabled.add(job["harness"])
+                    # one subscription: a usage limit stops every Claude harness (Opus and Mythos)
+                    disabled.update(h for h, spec in study["harness"].items() if spec["agent"] == "claude")
                 _append(results_path, line)
             print(f"[{datetime.now().strftime('%H:%M:%S')}] job {job['job']} {job['harness']} {job['category']} "
                   f"{job['variant']} {job['task']}: started={line.get('started')} functional={line.get('functional')} "
                   f"first={line.get('started_s')} end={line.get('end_reason')} {line.get('error') or ''}", flush=True)
 
-    threads = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, concurrency))]
-    for t in threads:
-        t.start()
-        time.sleep(1.5)  # attempt ids are per-second stamps
+    threads: list[threading.Thread] = []
     try:
+        for _ in range(max(1, concurrency)):
+            threads.append(threading.Thread(target=worker, daemon=True))
+            threads[-1].start()
+            time.sleep(1.5)  # attempt ids are per-second stamps
         while any(t.is_alive() for t in threads):
             time.sleep(0.5)
     except KeyboardInterrupt:  # stop the running attempts (each cleans up), then exit; rerun resumes

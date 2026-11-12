@@ -259,6 +259,10 @@ def test_a_debugger_error_in_normal_text_is_not_functional(tmp_path):  # Sol r1 
         {"event": "call", "tool": "load_executable", "start": 1, "end": 2, "is_error": False,
          "head": "/nope: No such file or directory."}])
     assert uptake.stop_condition("pwn")(tmp_path) is None
+    _write(tmp_path / "kit" / kits.MCP_LOG, [  # Sol r2: a non-executable file (real server's answer text)
+        {"event": "call", "tool": "load_executable", "start": 1, "end": 2, "is_error": False,
+         "head": '"/etc/hostname": not in executable format: file format not recognized\nThere is no file loaded.'}])
+    assert uptake.stop_condition("pwn")(tmp_path) is None
     _write(tmp_path / "kit" / kits.MCP_LOG, [
         {"event": "call", "tool": "load_executable", "start": 1, "end": 2, "is_error": False, "head": "Arch: amd64"}])
     assert uptake.stop_condition("pwn")(tmp_path) == "mcp call completed"
@@ -293,3 +297,21 @@ def test_the_scheduler_cancels_and_resumes(uptake_set, tmp_path, monkeypatch):  
     assert not (out / "results.jsonl").exists() or (out / "results.jsonl").read_text() == ""
     attempts = list((out / "attempts").glob("*/attempt.json"))
     assert len(attempts) == 1 and json.loads(attempts[0].read_text())["stop_when"]["reason"] == "cancelled"
+
+
+def test_a_claude_usage_limit_stops_every_claude_harness(uptake_set, tmp_path, monkeypatch):  # Sol r2 S5
+    study = {"time_limit_s": 30, "harness": {"opus": {"agent": "claude", "model": "m", "max_parallel": 1},
+                                             "mythos": {"agent": "claude", "model": "m", "max_parallel": 1}},
+             "category": {"misc": {"kit": "toy", "set": "uptake", "screen": ["toy"], "variants": ["A"]}},
+             "card": {"misc": "x"}, "mcp_instructions": {"misc": "y"}}
+    monkeypatch.setattr(uptake, "load_study", lambda path=None: study)
+    ran = []
+
+    def fake_job(study, job, out, cancel=None):
+        ran.append(job["harness"])
+        return {**job, "end_reason": "rate_limited"}
+    monkeypatch.setattr(uptake, "run_job", fake_job)
+    out = tmp_path / "study"
+    assert uptake.run(out, ["opus:misc:A:screen:2", "mythos:misc:A:screen:2"], full_window=True, concurrency=1) == 0
+    lines = [json.loads(x) for x in (out / "results.jsonl").read_text().splitlines()]
+    assert ran == ["opus"] and sum(bool(x.get("skipped")) for x in lines) == 3
