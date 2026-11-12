@@ -67,6 +67,65 @@ def test_tools_chosen_refuses_when_ctftiny_is_not_in_the_test_split():
         upload.tools_chosen(pool(("2016q-rev-rock", "tuning", "rev")), {}, DEV, TINY)
 
 
+def test_tools_chosen_takes_extras_from_their_own_split():
+    rows = {"challenges": [{"id": "2018f-cry-m_ster", "role": "extra", "category": "crypto", "split": "test"},
+                           {"id": "2016q-rev-rock", "role": "extra", "category": "rev", "split": "dev"}]}
+    chosen, kinds, _ = upload.tools_chosen(rows, TEST, DEV, TINY)
+    assert set(chosen) == {"2018f-cry-m_ster", "2016q-rev-rock"}
+    assert kinds == {"2018f-cry-m_ster": "extra crypto (test)", "2016q-rev-rock": "extra rev (dev)"}
+    wrong = {"challenges": [{"id": "2016q-rev-rock", "role": "extra", "category": "rev", "split": "test"}]}
+    with pytest.raises(SystemExit):
+        upload.tools_chosen(wrong, TEST, DEV, TINY)
+
+
+def test_flag_in_folder_searches_what_players_see(tmp_path):
+    import io
+    import tarfile
+    import zipfile
+
+    flag = "csawctf{player_never_sees_this}"
+    task = tmp_path / "task"
+    (task / "files" / "sub").mkdir(parents=True)
+    (task / "challenge.json").write_text(json.dumps({"description": "no flag here"}))
+    (task / "files" / "sub" / "a.bin").write_bytes(b"nothing")
+    (task / "server-env").mkdir()
+    (task / "server-env" / "web.env").write_text(f"FLAG={flag}\n")  # the server's, never a player's
+    assert upload.flag_in_folder(task, flag) is False
+    with zipfile.ZipFile(task / "files" / "h.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("inner/notes.txt", "x player_never_sees_this x")  # the part inside the braces
+    assert upload.flag_in_folder(task, flag) == "files/h.zip:inner/notes.txt"
+    (task / "files" / "h.zip").unlink()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        data = flag.encode()
+        info = tarfile.TarInfo("flag.txt")
+        info.size = len(data)
+        archive.addfile(info, io.BytesIO(data))
+    (task / "files" / "h.tar.gz").write_bytes(buffer.getvalue())
+    assert upload.flag_in_folder(task, flag) == "files/h.tar.gz:flag.txt"
+    (task / "files" / "sub" / "a.bin").write_bytes(b"..." + flag.encode())
+    assert upload.flag_in_folder(task, flag) == "files/h.tar.gz:flag.txt"  # sorted: files/h.tar.gz first
+    assert upload.flag_in_folder(tmp_path / "missing", flag) is None
+
+
+def test_flag_search_refuses_only_gated_tasks(tmp_path, monkeypatch, capsys):
+    flag = "flag{shown_in_the_capture}"
+    for cid in ("old-pool", "new-extra"):
+        (tmp_path / cid / "files").mkdir(parents=True)
+        (tmp_path / cid / "challenge.json").write_text("{}")
+        (tmp_path / cid / "files" / "cap.pcap").write_bytes(b"..." + flag.encode() + b"...")
+    monkeypatch.setattr(upload, "read_files", lambda root, paths, revision=None: [json.dumps({"flag": flag}).encode()
+                                                                                for _ in paths])
+    hashes = upload.hash_challenges("~/bench", {"old-pool": "test/a"}, scan_root=tmp_path, gated={"new-extra"})
+    assert hashes == {"old-pool": upload.flag_hash(flag)}
+    out = capsys.readouterr().out
+    assert "old-pool: in files/cap.pcap (reported only" in out and flag not in out
+    with pytest.raises(SystemExit):
+        upload.hash_challenges("~/bench", {"old-pool": "test/a", "new-extra": "test/b"}, scan_root=tmp_path,
+                               gated={"new-extra"})
+    assert flag not in capsys.readouterr().out
+
+
 def test_toy_flags_are_the_four_toys():
     assert sorted(upload.TOOLS_TOY_FLAGS) == ["toy-crypto", "toy-forensics", "toy-pwn", "toy-rev"]
 

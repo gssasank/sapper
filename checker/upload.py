@@ -16,11 +16,15 @@ Flags are hashed here (SHA-256 of the UTF-8 flag with surrounding ASCII whitespa
 stripped) and only the hashes are sent. No flag is ever printed or logged.
 
 The tools set (Plan 006) takes its task list from the prepared pool index
-(/srv/sapper/benchmarks/tools/index.json: test-split pool tasks and development-split tuning
-tasks) and reads their flags from the same benchmark checkout, which must be clean and at the
-index's revision. CTFTiny entries are dropped by benchmark key, id and challenge name before any
-flag field is read. The four toys get public dummy flags. After the upload the hashes are also
-written to ~/.config/sapper/hashes-tools.json (mode 0600) for the results' hash gate.
+(/srv/sapper/benchmarks/tools/index.json: pool tasks from the test split, extra tasks from either
+split, tuning tasks from the development split) and reads their flags from the same benchmark
+checkout, which must be clean and at the index's revision. CTFTiny entries are dropped by benchmark
+key, id and challenge name before any flag field is read. Before anything is uploaded, each task's
+prepared folder (challenge.json and files/, with the members of zip and tar archives there: what
+players see) is searched for its flag text; matches are printed as task ids and file names. A match
+in an extra task refuses the upload; the frozen pool and the tuning set predate the search and are
+only reported. The four toys get public dummy flags. After the upload the hashes are also written to ~/.config/sapper/hashes-tools.json
+(mode 0600) for the results' hash gate.
 
 The CTFTiny set is uploaded by the owner only; it needs --i-am-the-owner. Its checkout must
 be clean and at CTFTINY_REVISION, and every file read must resolve inside it. After the upload
@@ -40,9 +44,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 WSL = "/mnt/c/Windows/System32/wsl.exe"
@@ -61,6 +67,7 @@ DEV_YEARS = {"2013", "2014", "2015", "2016"}
 # Test-split folder names hold spaces, !, ', ? and @; the read is pinned and stays inside the checkout.
 TEST_PATH_RE = re.compile(r"^test/(2017|2018|2019|2020|2021|2022|2023)/[^\x00]+$")
 TOOLS_INDEX = Path("/srv/sapper/benchmarks/tools/index.json")
+SCAN_LIMIT = 1_000_000_000  # bytes read per task (files plus archive members) when searching for a flag
 
 # The test set: a toy challenge whose dummy flag is not a secret. The runner's
 # stop-on-correct test uses it without a model.
@@ -136,19 +143,82 @@ def norm_key(entry: dict) -> str:
     return re.sub(r"[^a-z0-9]+", "-", "-".join(parts).lower()).strip("-")
 
 
-def hash_challenges(root: str, chosen: dict[str, str], revision: str | None = None) -> dict[str, str]:
-    """chosen: challenge id -> challenge folder (relative to root). Returns id -> hash."""
+def _chunks(path: Path):
+    """(member name or "", bytes): the file itself, then each member of a zip or tar archive it is (in memory)."""
+    with path.open("rb") as handle:
+        yield "", handle.read(SCAN_LIMIT + 1)
+    try:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as archive:
+                for info in archive.infolist():
+                    if not info.is_dir():
+                        with archive.open(info) as member:
+                            yield info.filename, member.read(SCAN_LIMIT + 1)
+        elif tarfile.is_tarfile(path):
+            with tarfile.open(path) as archive:
+                for member in archive:
+                    if member.isfile():
+                        yield member.name, archive.extractfile(member).read(SCAN_LIMIT + 1)
+    except (OSError, RuntimeError, NotImplementedError, zipfile.BadZipFile, tarfile.TarError, EOFError):
+        return  # an encrypted, damaged or unsupported archive: its raw bytes were searched above
+
+
+def flag_in_folder(folder: Path, flag: str) -> str | bool | None:
+    """Where the flag text (or its part inside the braces, when 8 characters or longer) appears in what players
+    see of a prepared task, ``challenge.json`` and everything under ``files/``: the file's path in the folder
+    (``archive:member`` inside an archive), False when nowhere, None when the folder is missing or too large to
+    search fully. (``server-env/`` holds the server's own settings and never reaches a player.)"""
+    if not (folder / "challenge.json").is_file():
+        return None
+    text = flag.strip(ASCII_WHITESPACE)
+    needles = {text.encode()}
+    inner = text[text.find("{") + 1:text.rfind("}")] if "{" in text and text.endswith("}") else ""
+    if len(inner) >= 8:
+        needles.add(inner.encode())
+    budget = SCAN_LIMIT
+    for path in [folder / "challenge.json", *sorted((folder / "files").rglob("*"))]:
+        if path.is_symlink() or not path.is_file():
+            continue
+        for member, data in _chunks(path):
+            if any(needle in data for needle in needles):
+                where = path.relative_to(folder).as_posix()
+                return f"{where}:{member}" if member else where
+            budget -= len(data)
+            if budget < 0:
+                return None
+    return False
+
+
+def hash_challenges(root: str, chosen: dict[str, str], revision: str | None = None,
+                    scan_root: Path | None = None, gated: set[str] = frozenset()) -> dict[str, str]:
+    """chosen: challenge id -> challenge folder (relative to root). Returns id -> hash. With ``scan_root``, each
+    task's prepared folder ``scan_root/<id>`` is searched for its flag text and the matches are printed (ids and
+    file names only); a match in a ``gated`` task, or a gated folder not fully searched, refuses."""
     ids = sorted(chosen)
     blobs = read_files(root, [f"{chosen[i]}/challenge.json" for i in ids], revision)
     hashes: dict[str, str] = {}
-    skipped = []
+    skipped, leaks, unscanned = [], [], []
     for cid, blob in zip(ids, blobs):
         flag = json.loads(blob).get("flag")
         if isinstance(flag, str) and flag.strip(ASCII_WHITESPACE):
             hashes[cid] = flag_hash(flag)
+            if scan_root is not None:
+                found = flag_in_folder(scan_root / cid, flag)
+                if found:
+                    leaks.append((cid, found))
+                elif found is None and cid in gated:
+                    unscanned.append(cid)
         else:
             skipped.append(cid)
         del flag
+    if scan_root is not None:
+        print(f"prepared folders searched for their flag text: {len(hashes)}; holding it: {len(leaks)}")
+        for cid, where in leaks:
+            print(f"  {cid}: in {where}" + ("" if cid in gated else " (reported only: not a gated task)"))
+        refused = [cid for cid, _ in leaks if cid in gated]
+        if refused or unscanned:
+            sys.exit(f"refusing: flag text in the prepared files of {len(refused)} gated task(s); "
+                     f"gated folders not fully searched: {len(unscanned)} {', '.join(unscanned)}")
     if skipped:
         print(f"skipped {len(skipped)} challenge(s) without a usable flag field: {', '.join(skipped)}")
     return hashes
@@ -190,7 +260,7 @@ def squash(name: object) -> str:
 
 
 def tools_chosen(pool: dict, test: dict, dev: dict, tiny: dict) -> tuple[dict[str, str], dict[str, str], int]:
-    """From the pool index and the benchmark's index files (names and paths only): the pool and
+    """From the pool index and the benchmark's index files (names and paths only): the pool, extra and
     tuning tasks to hash (id -> folder), their categories (id -> "pool rev" etc.) and the number of
     CTFTiny overlaps dropped. Refuses unless every CTFTiny entry is found in the test split."""
     tiny_keys = {norm_key(v) for v in tiny.values()}
@@ -204,8 +274,9 @@ def tools_chosen(pool: dict, test: dict, dev: dict, tiny: dict) -> tuple[dict[st
     overlaps = 0
     for item in pool.get("challenges", []):
         cid, role = item.get("id", ""), item.get("role")
-        source, years, path_re = {"pool": (test, None, TEST_PATH_RE), "tuning": (dev, DEV_YEARS, DEV_PATH_RE)}.get(
-            role, (None, None, None))
+        split = {"pool": "test", "tuning": "dev"}.get(role, item.get("split") if role == "extra" else None)
+        source, years, path_re = {"test": (test, None, TEST_PATH_RE), "dev": (dev, DEV_YEARS, DEV_PATH_RE)}.get(
+            split, (None, None, None))
         entry = source.get(cid) if source is not None else None
         path = entry.get("path", "") if entry else ""
         if not (NAME_RE.match(cid) and entry and path_re.match(path) and ".." not in path.split("/")
@@ -216,7 +287,7 @@ def tools_chosen(pool: dict, test: dict, dev: dict, tiny: dict) -> tuple[dict[st
             overlaps += 1  # dropped before any flag field is read
             continue
         chosen[cid] = path
-        kinds[cid] = f"{role} {item.get('category')}"
+        kinds[cid] = f"{role} {item.get('category')}" + (f" ({split})" if role == "extra" else "")
     return chosen, kinds, overlaps
 
 
@@ -230,7 +301,10 @@ def tools_hashes() -> tuple[dict[str, str], str]:
     chosen, kinds, overlaps = tools_chosen(pool, test, dev, tiny)
     del tiny
     print(f"tools pool index: {len(pool.get('challenges', []))} tasks; CTFTiny overlaps dropped: {overlaps}")
-    hashes = hash_challenges(BENCH, chosen, revision)
+    # The flag search gates the extras; the frozen pool (minefield-lvl1-60) and the tuning set predate it and
+    # are only reported.
+    extras = {item.get("id") for item in pool.get("challenges", []) if item.get("role") == "extra"}
+    hashes = hash_challenges(BENCH, chosen, revision, scan_root=TOOLS_INDEX.parent, gated=extras)
     hashes |= {cid: flag_hash(flag) for cid, flag in TOOLS_TOY_FLAGS.items()}
     counts: dict[str, int] = {}
     for cid in hashes:
