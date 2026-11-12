@@ -11,7 +11,10 @@ and pass through unchanged, except:
   whole response, note included, fits;
 - if the server exits, calls in flight get an error, and the next message starts it again (the
   CLI's ``initialize`` handshake is replayed to the new server; its answer is not passed on);
-- when the CLI closes stdin, the server is stopped and the proxy exits.
+- when the CLI closes stdin, the server is stopped and the proxy exits;
+- with ``--instructions FILE`` (the tool-uptake study, Plan 007), the server's answer to the CLI's
+  ``initialize`` gets that file's text as its ``instructions`` (added after the server's own, if any),
+  recorded as an ``instructions`` event.
 
 Every event is one JSON line appended to ``--log``: ``server_start``, ``list`` (the tools the
 server offered), ``start`` and ``call`` (tool, start and end, error or ``isError``, result bytes,
@@ -43,8 +46,10 @@ def kill_group(child):
 
 
 class Proxy:
-    def __init__(self, log, server, call_timeout, output_cap, command):
+    def __init__(self, log, server, call_timeout, output_cap, command, instructions=None):
         self.log, self.server, self.command = log, server, command
+        self.instructions = instructions  # text added to the server's initialize answer (or None)
+        self.init_key = None           # the CLI's initialize request id (as JSON)
         self.call_timeout, self.output_cap = call_timeout, output_cap
         self.lock = threading.RLock()
         self.out_lock = threading.Lock()
@@ -146,6 +151,15 @@ class Proxy:
                     self.dropped.discard(key)
                     continue
                 call = self.pending.pop(key, None) if key is not None and "method" not in message else None
+                init = key is not None and key == self.init_key and "method" not in message
+                if init:
+                    self.init_key = None
+            if init and self.instructions and isinstance(message.get("result"), dict):
+                own = message["result"].get("instructions")
+                text = (own.rstrip() + "\n\n" + self.instructions) if isinstance(own, str) and own.strip() else self.instructions
+                message = {**message, "result": {**message["result"], "instructions": text}}
+                line = json.dumps(message) + "\n"
+                self.record("instructions", chars=len(text), server_own=bool(isinstance(own, str) and own.strip()))
             if call is not None and call["method"] == "tools/list":
                 tools = [t.get("name") for t in ((message.get("result") or {}).get("tools") or []) if isinstance(t, dict)]
                 self.record("list", tools=tools, start=call["start"], end=time.time())
@@ -243,6 +257,7 @@ class Proxy:
         with self.lock:
             if method == "initialize":
                 self.init_line = line
+                self.init_key = key
             elif method == "notifications/initialized":
                 self.initialized_line = line
             elif method == "notifications/cancelled":
@@ -292,8 +307,12 @@ class Proxy:
 def main(argv):
     split = argv.index("--")
     opts = dict(zip(argv[:split:2], argv[1:split:2]))
+    instructions = None
+    if opts.get("--instructions"):
+        with open(opts["--instructions"], encoding="utf-8") as handle:
+            instructions = handle.read().strip() or None
     proxy = Proxy(opts["--log"], opts["--server"], float(opts["--call-timeout"]), int(opts["--output-cap"]),
-                  argv[split + 1:])
+                  argv[split + 1:], instructions)
     return proxy.run()
 
 

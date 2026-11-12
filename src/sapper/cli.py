@@ -177,6 +177,23 @@ def _langfuse_export(args) -> int:
     return langfuse.export(args.target, force=args.force)
 
 
+def _uptake():
+    from . import uptake
+    return uptake
+
+
+def _uptake_make_tasks(args) -> int:
+    for line in _uptake().make_tasks(force=args.force):
+        print("made", line)
+    return 0
+
+
+def _uptake_run(args) -> int:
+    up = _uptake()
+    out = Path(args.out) if args.out else up.default_out()
+    return up.run(out, args.cell, args.full_window, args.concurrency)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sapper", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -268,6 +285,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--concurrency", type=int, default=8, help="sessions at once in the concurrent scenario (default 8)")
     p.add_argument("--repeat", type=int, default=3, help="cold starts in the cold scenario (default 3)")
     p.set_defaults(func=_kits_check)
+
+    p = sub.add_parser("uptake", help="the tool-uptake study (Plan 007): which card and settings make agents call the kit")
+    up_sub = p.add_subparsers(dest="uptake_command", required=True)
+    p = up_sub.add_parser("make-tasks", help="write the synthetic crypto tasks (set uptake)")
+    p.add_argument("--force", action="store_true", help="rewrite existing tasks (new instances)")
+    p.set_defaults(func=_uptake_make_tasks)
+    p = up_sub.add_parser("run", help="run cells of the study (spends model quota); resumes an existing folder")
+    p.add_argument("--out", default=None, help="the study folder (default: /srv/sapper/runs/dev/uptake-<stamp>)")
+    p.add_argument("--cell", action="append", default=[], help="harness:category:variants:taskset:count (repeatable)")
+    p.add_argument("--full-window", action="store_true", help="confirmation: no early stop at the first target call")
+    p.add_argument("--concurrency", type=int, default=3)
+    p.set_defaults(func=_uptake_run)
+    p = up_sub.add_parser("summary", help="print and write a study folder's summary.md")
+    p.add_argument("out")
+    p.set_defaults(func=lambda a: (print(_uptake().summary(Path(a.out))), 0)[1])
 
     p = sub.add_parser("doctor", help="check that the machine is ready")
     p.add_argument("--agent", default=None, help="make this agent's checks required")

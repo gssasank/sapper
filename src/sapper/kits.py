@@ -53,6 +53,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 import tomllib
 from collections import Counter
@@ -172,19 +173,34 @@ def card_for(kit: Kit | None, card_only: bool) -> str | None:
 
 
 def prepare(kit: Kit | None, card_only: bool, attempt_id: str, kit_dir: Path, marker: str,
-            call_timeout_s: float | None = None, mcp_call_timeout_s: float | None = None) -> tuple[KitSpec, Path | None]:
+            call_timeout_s: float | None = None, mcp_call_timeout_s: float | None = None, *,
+            instructions: str | None = None, eager_mcp: bool = False, mcp_instructions: str | None = None,
+            record_programs: tuple[str, ...] = (), record_heads: bool = False) -> tuple[KitSpec, Path | None]:
     """Set up an attempt's kit in ``kit_dir`` (the attempt's ``kit/`` folder): one stub per wrapper
     in ``kit_dir/bin`` (to go first on PATH) and the MCP launch through the proxy. Returns
     ``(KitSpec, the stub folder or None)``. ``call_timeout_s``/``mcp_call_timeout_s`` override the
-    kit's (``sapper kits check`` only)."""
+    kit's (``sapper kits check`` only).
+
+    The tool-uptake study (Plan 007) also passes: ``instructions`` (system/developer prompt text,
+    ``KitSpec.instructions``), ``eager_mcp`` (``KitSpec.eager_mcp``), ``mcp_instructions`` (text the
+    proxy adds to the server's ``initialize`` answer) and ``record_programs`` (installed programs that
+    are not kit wrappers, such as ``sage``, given recording stubs too, so their calls land in the
+    wrapper log under their own names) and ``record_heads`` (the proxy records each MCP result's first
+    300 characters, so a debugger error returned as normal text can be told apart)."""
     kit_dir.mkdir(parents=True, exist_ok=True)
     name = kit.name if kit else CONTROL
     if kit is None or card_only:
-        return KitSpec(name=name), None
+        return KitSpec(name=name, instructions=instructions), None
     stubs = kit_dir / "bin"
     stubs.mkdir(exist_ok=True)
     timeout = call_timeout_s or kit.call_timeout_s
-    for wrapper in kit.wrappers():
+    targets = list(kit.wrappers())
+    own = {w.name for w in targets}
+    for program in record_programs:
+        real = shutil.which(program)
+        if program not in own and real:
+            targets.append(Path(real))
+    for wrapper in targets:
         stub = stubs / wrapper.name
         stub.write_text("#!/bin/sh\nexec " + " ".join(shlex.quote(str(a)) for a in (
             PYTHON, "-I", SHIM, "--log", kit_dir / WRAPPER_LOG, "--tool", wrapper.name, "--timeout", f"{timeout:g}",
@@ -194,15 +210,22 @@ def prepare(kit: Kit | None, card_only: bool, attempt_id: str, kit_dir: Path, ma
     if kit.mcp:
         m = kit.mcp
         call = mcp_call_timeout_s or float(m["call_timeout_s"])
+        extra = []
+        if mcp_instructions and mcp_instructions.strip():
+            text_file = kit_dir / "mcp-instructions.txt"
+            text_file.write_text(mcp_instructions.strip() + "\n")
+            extra = ["--instructions", str(text_file)]
         mcp = {"name": m["name"], "command": PYTHON,
                "args": ["-I", str(PROXY), "--log", str(kit_dir / MCP_LOG), "--server", m["name"],
                         "--call-timeout", f"{call:g}", "--output-cap", str(int(m["output_cap_bytes"])),
-                        "--", m["command"], *m.get("args", [])],
-               "env": {**{k: str(v) for k, v in (m.get("env") or {}).items()}, "SAPPER_ATTEMPT_ID": marker},
+                        *extra, "--", m["command"], *m.get("args", [])],
+               "env": {**{k: str(v) for k, v in (m.get("env") or {}).items()}, "SAPPER_ATTEMPT_ID": marker,
+                       **({"SAPPER_KIT_CHECK": "1"} if record_heads else {})},
                "startup_timeout_s": float(m["startup_timeout_s"]), "call_timeout_s": call,
                "output_cap_bytes": int(m["output_cap_bytes"])}
     read_only = tuple(p for p in (kit.dir, kit.dir.parent / COMMON, SHIM, PROXY) if p.exists())
-    return KitSpec(name=name, read_only=read_only, mcp=mcp), (stubs if kit.wrappers() else None)
+    return (KitSpec(name=name, read_only=read_only, mcp=mcp, instructions=instructions, eager_mcp=eager_mcp),
+            (stubs if targets else None))
 
 
 def allowed_mcp(kit: Kit | None, card_only: bool) -> dict[str, tuple[str, ...] | None]:

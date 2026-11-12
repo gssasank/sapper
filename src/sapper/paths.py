@@ -5,7 +5,9 @@ from pathlib import Path
 
 # Prepared challenge sets: the name used with the checker -> folder under benchmarks/.
 # "tools": the tool study's task pool (Plan 006), prepared by the kits work; never CTFTiny.
-SET_DIRS = {"dev": "nyu-dev", "test": "test", "ctftiny": "ctftiny", "tools": "tools"}
+# "uptake": the tool-uptake study's synthetic tasks (Plan 007); no checker upload, a local submit receipt.
+SET_DIRS = {"dev": "nyu-dev", "test": "test", "ctftiny": "ctftiny", "tools": "tools", "uptake": "uptake"}
+LOCAL_RECEIPT_SETS = ("uptake",)
 
 
 def data_dir() -> Path:

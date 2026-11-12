@@ -112,6 +112,11 @@ class DeepSeekAdapter:
             mcp_patch = log_dir / "mcp.patch.yml"
             mcp_patch.write_text(mcp_patch_text(spec.kit.mcp, spec.workdir))
             patches.append(str(mcp_patch))
+        if spec.kit and spec.kit.instructions:  # Plan 007: the card in the system prompt
+            prompt_patch = log_dir / "system-prompt.patch.yml"
+            prompt_patch.write_text(system_prompt_patch_text(spec.kit.instructions))
+            patches.append(str(prompt_patch))
+            notes["system_prompt"] = "kit instructions appended"
         pid_file = log_dir / "dsh.pid"
         dsh_command = self._dsh_command
         if dsh_command is None:
@@ -193,6 +198,16 @@ class DeepSeekAdapter:
             **prices.usage_fields(by_model, usage_complete and capture_complete,
                                   "sum of assistant/message usage (each is that request's final count)"),
         )
+
+
+DSH_PERSONA = "You are a helpful software engineer assistant."  # sdk-minimal's personaPrefix default
+
+
+def system_prompt_patch_text(instructions: str) -> str:
+    """A dsh profile patch that appends ``instructions`` to the ``system-prompt`` row's persona
+    (JSON strings are valid YAML)."""
+    persona = DSH_PERSONA + "\n\n" + instructions.strip()
+    return "- id: system-prompt\n  config:\n    personaPrefix: " + json.dumps(persona) + "\n"
 
 
 def mcp_patch_text(mcp: dict, workdir: Path) -> str:

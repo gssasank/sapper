@@ -249,6 +249,10 @@ class CodexAdapter:
         if spec.kit:  # the tool study: unknown -c keys are errors, no update check, the kit's MCP server
             argv += ["--strict-config", "-c", "check_for_update_on_startup=false"]
             argv += mcp_overrides(spec.kit.mcp) if spec.kit.mcp else []
+            if spec.kit.mcp and spec.kit.eager_mcp:  # Plan 007: the server's tools direct, not deferred in ALL_TOOLS
+                argv += ["-c", f"features.code_mode.direct_only_tool_namespaces={_toml_inline(['mcp__' + spec.kit.mcp['name']])}"]
+            if spec.kit.instructions:  # Plan 007: the card in the developer instructions
+                argv += ["-c", f"developer_instructions={_toml_inline(spec.kit.instructions)}"]
         argv += ["-C", str(spec.workdir),
                  "-c", f"service_tier={json.dumps(self.service_tier)}", "-c", 'web_search="disabled"']
         if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
