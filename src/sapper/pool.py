@@ -25,6 +25,13 @@ development split. They are checked the same way and may not share a family or a
 pool or an earlier extra (``tools/pool.toml`` order). A task with ``reject = "<reason>"`` was screened
 out from its listing alone and is never exported.
 
+Tough tasks (role ``tough``, split ``outside``) are hard tasks from outside sources (SekaiCTF, IrisCTF,
+DiceCTF, Google CTF, FCSC), packaged from a recipe in ``tools/tough/<id>/`` by ``sapper.tough``: images
+built here and pinned by ID, servers on an internal network. ``--stage DIR`` prepares into a staging
+folder (its own ``index.json``); ``--install-staged DIR`` copies staged tasks into the pool folder and
+merges their rows into its ``index.json``. They are checked like the others, plus a real HTTP request for
+a web task and a search of the prepared files for the flag text.
+
 ``index.json`` lists every task with its verdict; only ``admitted`` tasks are in the pool. Only
 names, counts and verdicts are printed, never challenge content.
 """
@@ -57,7 +64,8 @@ LIBC_IN_IMAGE = re.compile(r"(^|/)libc(-2\.[0-9]+)?\.so(\.6)?$")
 LOADER = re.compile(r"ld-linux(-x86-64)?\.so\.2|ld-2\.[0-9]+\.so")
 PROBE_WAIT_S = 3.0
 SOLVER_NAME = re.compile(r"(?i)(^|[^a-z])(solve[sdr]?|solver|solution|exploit|writeup|write-up|sol)([^a-z]|$)")
-ROLES = ("pool", "reserve", "tuning", "extra")
+ROLES = ("pool", "reserve", "tuning", "extra", "tough")
+TOUGH_LIST = "minefield-tool-tune-outside.txt"
 
 
 def _libcdb():
@@ -73,8 +81,10 @@ def load_pool(path: Path = POOL_FILE) -> list[dict]:
     for task in tasks:
         if task["id"] in seen:
             raise ValueError(f"{path}: {task['id']} is listed twice")
-        if task.get("split") not in ("test", "dev") or task.get("role") not in ROLES:
-            raise ValueError(f"{path}: {task['id']} needs split test|dev and role {'|'.join(ROLES)}")
+        if task.get("role") not in ROLES or task.get("split") not in (
+                ("outside",) if task.get("role") == "tough" else ("test", "dev")):
+            raise ValueError(f"{path}: {task['id']} needs role {'|'.join(ROLES)} and split test|dev "
+                             "(outside for role tough)")
         seen.add(task["id"])
     return tasks
 
@@ -97,11 +107,13 @@ def run_test_export(names: list[str]) -> bytes:
     return prepare._wsl(["--test", prepare.BENCH_ROOT, prepare.CTFTINY_INDEX, prepare.REVISION, *names])
 
 
-def answers(host: str, port: int) -> str | None:
+def answers(host: str, port: int, probe: bytes | None = None) -> str | None:
     """How the service answered, or None: a banner, a reply to a newline, "1", "AAAA" or an HTTP request
-    (each on a new connection), or a clean close after input on a connection it held open waiting for it."""
+    (each on a new connection), or a clean close after input on a connection it held open waiting for it.
+    ``probe`` (a tough recipe's ``[server] probe``) is tried first, for a service that waits for set input."""
     held_open = False
-    for send in (None, b"\n", b"1\n", b"AAAA\n", b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n"):
+    for send in ((probe,) if probe else ()) + (None, b"\n", b"1\n", b"AAAA\n",
+                                                b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n"):
         try:
             with socket.create_connection((host, port), timeout=5) as sock:
                 sock.settimeout(PROBE_WAIT_S)
@@ -120,6 +132,21 @@ def answers(host: str, port: int) -> str | None:
                     return "closed after input"
         except (socket.timeout, ConnectionError):
             continue
+    return None
+
+
+def http_status(host: str, port: int, path: str = "/") -> int | None:
+    """The status of a real ``GET`` (redirects not followed), or None when nothing answered within ~20 s."""
+    import http.client
+    for _ in range(20):
+        try:
+            conn = http.client.HTTPConnection(host, port, timeout=10)
+            conn.request("GET", path)
+            status = conn.getresponse().status
+            conn.close()
+            return status
+        except (OSError, http.client.HTTPException):
+            time.sleep(1)
     return None
 
 
@@ -266,9 +293,14 @@ def check_task(root: Path, cid: str, task: dict, libcdb) -> dict:
             try:
                 started = services_mod.start(probe, server, env_dir=root / cid / "server-env")
                 row["ready_s"] = round(started["ready_s"], 2)
-                row["answer"] = answers(started["host"], started["port"])
+                row["answer"] = answers(started["host"], started["port"],
+                                        task["probe"].encode() if task.get("probe") else None)
                 if not row["answer"]:
                     row["errors"].append("server accepted connections but never answered")
+                if task.get("http"):
+                    row["http_status"] = http_status(started["host"], started["port"], task["http"])
+                    if row["http_status"] is None or row["http_status"] >= 500:
+                        row["errors"].append(f"GET {task['http']} answered {row['http_status']}")
             except (subprocess.SubprocessError, TimeoutError, OSError, ValueError) as error:
                 row["errors"].append(f"server did not start or answer: {type(error).__name__}")
             finally:
@@ -359,14 +391,15 @@ def check_task(root: Path, cid: str, task: dict, libcdb) -> dict:
     return row
 
 
-def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True) -> dict:
+def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True, root: Path | None = None) -> dict:
+    """Prepare the named tasks (default: all) into the pool folder, or into ``root`` (a staging folder)."""
     tasks = load_pool()
     if names:
         unknown = sorted(set(names) - {t["id"] for t in tasks})
         if unknown:
             raise ValueError(f"not in tools/pool.toml: {unknown}")
         tasks = [t for t in tasks if t["id"] in names]
-    root = paths.benchmarks_dir("tools")
+    root = root or paths.benchmarks_dir("tools")
     root.mkdir(parents=True, exist_ok=True)
     index_path = root / "index.json"
     old = json.loads(index_path.read_text()) if index_path.is_file() else {}
@@ -421,6 +454,17 @@ def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True) ->
                       f"{'ok' if not row['errors'] else 'NOT ADMITTED: ' + '; '.join(row['errors'])}")
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+    for task in [t for t in tasks if t["split"] == "outside"]:
+        from . import tough
+        row = {"category": None, "split": "outside", "role": task["role"], "family": task["family"],
+               "tags": task.get("tags", []), "errors": []}
+        try:
+            row = tough.prepare_task(root, task, libcdb)
+        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+            row["errors"].append(str(error))
+        rows[task["id"]] = row
+        print(f"{task['id']:45} {row['category'] or '':9} {task['role']:7} "
+              f"{'ok' if not row['errors'] else 'NOT ADMITTED: ' + '; '.join(row['errors'])}")
     index = finalise(rows, revision, overlap if overlap is not None else old.get("ctftiny_overlap"),
                      order={t["id"]: n for n, t in enumerate(load_pool())})
     index_path.write_text(json.dumps(index, indent=1) + "\n")
@@ -431,7 +475,7 @@ def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True) ->
 def finalise(rows: dict, revision: str, overlap, *, order: dict[str, int] | None = None) -> dict:
     """Admission: clean rows, one per family in the pool (reserves fill gaps), no shared binaries; then the
     extras, in their listed ``order``, against the same families and files."""
-    stage = {"pool": 0, "reserve": 1, "tuning": 2, "extra": 3}
+    stage = {"pool": 0, "reserve": 1, "tuning": 2, "extra": 3, "tough": 4}
     order = order or {}
     seen_hashes: dict[str, str] = {}
     families: dict[str, str] = {}
@@ -454,9 +498,11 @@ def finalise(rows: dict, revision: str, overlap, *, order: dict[str, int] | None
             for digest in own:
                 seen_hashes[digest] = cid
         row["admitted"] = True
-    role_of = {"pool": "pool", "reserve": "pool", "tuning": "tuning", "extra": "extra"}
+    role_of = {"pool": "pool", "reserve": "pool", "tuning": "tuning", "extra": "extra", "tough": "tough"}
     challenges = [{"id": cid, "category": r["category"], "server": r.get("server", False), "split": r["split"],
-                   "role": role_of[r["role"]], "family": r["family"], "tags": r["tags"]}
+                   "role": role_of[r["role"]], "family": r["family"], "tags": r["tags"],
+                   **({"event": r["event"], "original_category": r["original_category"]} if r["role"] == "tough"
+                      else {})}
                   for cid, r in sorted(rows.items()) if r["admitted"]]
     return {"revision": revision, "ctftiny_overlap": overlap, "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                                                            time.gmtime()),
@@ -472,6 +518,47 @@ def print_summary(index: dict) -> None:
     print(f"\npool: {len(pool)} admitted ({', '.join(f'{k} {v}' for k, v in sorted(by_cat.items()))}); "
           f"tuning set: {len(tuning)}; CTFTiny entries excluded before export: {index['ctftiny_overlap']}")
     print(f"extras: {sum(extra.values())} admitted ({', '.join(f'{k} {v}' for k, v in sorted(extra.items()))})")
+    tough = Counter(c["category"] for c in index["challenges"] if c["role"] == "tough")
+    if tough:
+        print(f"tough (outside): {sum(tough.values())} admitted ({', '.join(f'{k} {v}' for k, v in sorted(tough.items()))})")
     for cid, row in sorted(index["tasks"].items()):
         if row.get("excluded"):
             print(f"  {cid}: excluded ({row['excluded']})")
+
+
+def install_staged(stage: Path, root: Path | None = None) -> dict:
+    """Copy the admitted tough tasks of a staging folder into the pool folder, merge their rows into its
+    ``index.json`` (other rows untouched; admission re-run over the whole index) and write the tough list."""
+    root = root or paths.benchmarks_dir("tools")
+    staged = json.loads((stage / "index.json").read_text())
+    chosen = sorted(cid for cid, row in staged["tasks"].items() if row["role"] == "tough" and row.get("admitted"))
+    if not chosen:
+        raise ValueError(f"{stage}: no admitted tough task to install")
+    index_path = root / "index.json"
+    old = json.loads(index_path.read_text())
+    clash = sorted(cid for cid in chosen if cid in old["tasks"] and old["tasks"][cid]["role"] != "tough")
+    if clash:
+        raise ValueError(f"already in the pool index under another role: {clash}")
+    for cid in chosen:
+        temporary = root / f".install-{cid}"
+        if temporary.exists():
+            shutil.rmtree(temporary)
+        shutil.copytree(stage / cid, temporary, symlinks=True)
+        if (root / cid).exists():
+            shutil.rmtree(root / cid)
+        temporary.rename(root / cid)
+    rows = dict(old["tasks"])
+    rows.update({cid: staged["tasks"][cid] for cid in chosen})
+    index = finalise(rows, old["revision"], old.get("ctftiny_overlap"),
+                     order={t["id"]: n for n, t in enumerate(load_pool())})
+    if index["revision"] != old["revision"]:
+        raise AssertionError("the index revision must not change")
+    lost = sorted(c["id"] for c in old["challenges"] if c["id"] not in {x["id"] for x in index["challenges"]})
+    if lost:
+        raise ValueError(f"installing would drop admitted tasks: {lost}")
+    index_path.write_text(json.dumps(index, indent=1) + "\n")
+    tough = sorted(c["id"] for c in index["challenges"] if c["role"] == "tough")
+    (root / TOUGH_LIST).write_text("".join(f"{cid}\n" for cid in tough))
+    print(f"installed {len(chosen)} tough task(s); {TOUGH_LIST}: {len(tough)} ids")
+    print_summary(index)
+    return index

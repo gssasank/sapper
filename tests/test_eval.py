@@ -137,6 +137,38 @@ def test_check_freeze_sees_a_changed_worktree(data_dir, tmp_path):
         evaluate.check_freeze(tmp_path / "eval", frozen, lane("a", "clean"), "toy")
 
 
+def test_check_freeze_accepts_new_checker_ids_but_not_lost_ones(data_dir, tmp_path, monkeypatch):
+    code = tmp_path / "eval" / "code"
+    code.mkdir(parents=True)
+    (code / "lanes.toml").write_text("[[lane]]\nname = 'a'\nagent = 'fake'\nmodel = 'clean'\n")
+    subprocess.run(["git", "init", "-q", str(code)], check=True)
+    subprocess.run(["git", "-C", str(code), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(code), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], check=True)
+    ids = ["a", "b"]
+    monkeypatch.setattr(evaluate.prepare, "checker_ids", lambda _: list(ids))
+    freeze = evaluate.global_freeze(code, "test")
+    freeze.update(cli_versions={"fake": None}, challenges={"toy": evaluate.challenge_freeze("test", "toy")},
+                  lanes_file=str(code / "lanes.toml"), lanes_file_sha256=evaluate.sha256_file(code / "lanes.toml"))
+    frozen = {"set": "test", "freeze": freeze}
+    ids.append("c")  # a task added for later evaluations: every frozen id is still there
+    evaluate.check_freeze(tmp_path / "eval", frozen, lane("a", "clean"), "toy")
+    ids.remove("a")  # a frozen id is gone
+    with pytest.raises(evaluate.FreezeMismatch, match="checker_ids"):
+        evaluate.check_freeze(tmp_path / "eval", frozen, lane("a", "clean"), "toy")
+    ids[:] = []
+    monkeypatch.setattr(evaluate.prepare, "checker_ids", lambda _: None)  # no hashes file at all
+    with pytest.raises(evaluate.FreezeMismatch, match="checker_ids"):
+        evaluate.check_freeze(tmp_path / "eval", frozen, lane("a", "clean"), "toy")
+
+
+def test_freeze_drift_compares_other_keys_exactly():
+    frozen = {"commit": "x", "checker_ids": ["a"], "benchmark_revision": "r"}
+    assert evaluate.freeze_drift(frozen, {"commit": "x", "checker_ids": ["a", "b"], "benchmark_revision": "r"}) == []
+    assert evaluate.freeze_drift(frozen, {"commit": "y", "checker_ids": ["a"], "benchmark_revision": "s"}) == \
+        ["commit", "benchmark_revision"]
+    assert evaluate.freeze_drift(frozen, {"commit": "y", "checker_ids": ["b"]}, skip=("commit",)) == ["checker_ids"]
+
+
 def test_report_tables(ev):
     eval_dir, write = ev
     frozen = write(lane("fake-a", "wrong-then-right"), lane("fake-b", "clean"))
