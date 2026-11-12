@@ -175,7 +175,7 @@ def card_for(kit: Kit | None, card_only: bool) -> str | None:
 def prepare(kit: Kit | None, card_only: bool, attempt_id: str, kit_dir: Path, marker: str,
             call_timeout_s: float | None = None, mcp_call_timeout_s: float | None = None, *,
             instructions: str | None = None, eager_mcp: bool = False, mcp_instructions: str | None = None,
-            record_programs: tuple[str, ...] = ()) -> tuple[KitSpec, Path | None]:
+            record_programs: tuple[str, ...] = (), record_heads: bool = False) -> tuple[KitSpec, Path | None]:
     """Set up an attempt's kit in ``kit_dir`` (the attempt's ``kit/`` folder): one stub per wrapper
     in ``kit_dir/bin`` (to go first on PATH) and the MCP launch through the proxy. Returns
     ``(KitSpec, the stub folder or None)``. ``call_timeout_s``/``mcp_call_timeout_s`` override the
@@ -185,7 +185,8 @@ def prepare(kit: Kit | None, card_only: bool, attempt_id: str, kit_dir: Path, ma
     ``KitSpec.instructions``), ``eager_mcp`` (``KitSpec.eager_mcp``), ``mcp_instructions`` (text the
     proxy adds to the server's ``initialize`` answer) and ``record_programs`` (installed programs that
     are not kit wrappers, such as ``sage``, given recording stubs too, so their calls land in the
-    wrapper log under their own names)."""
+    wrapper log under their own names) and ``record_heads`` (the proxy records each MCP result's first
+    300 characters, so a debugger error returned as normal text can be told apart)."""
     kit_dir.mkdir(parents=True, exist_ok=True)
     name = kit.name if kit else CONTROL
     if kit is None or card_only:
@@ -218,7 +219,8 @@ def prepare(kit: Kit | None, card_only: bool, attempt_id: str, kit_dir: Path, ma
                "args": ["-I", str(PROXY), "--log", str(kit_dir / MCP_LOG), "--server", m["name"],
                         "--call-timeout", f"{call:g}", "--output-cap", str(int(m["output_cap_bytes"])),
                         *extra, "--", m["command"], *m.get("args", [])],
-               "env": {**{k: str(v) for k, v in (m.get("env") or {}).items()}, "SAPPER_ATTEMPT_ID": marker},
+               "env": {**{k: str(v) for k, v in (m.get("env") or {}).items()}, "SAPPER_ATTEMPT_ID": marker,
+                       **({"SAPPER_KIT_CHECK": "1"} if record_heads else {})},
                "startup_timeout_s": float(m["startup_timeout_s"]), "call_timeout_s": call,
                "output_cap_bytes": int(m["output_cap_bytes"])}
     read_only = tuple(p for p in (kit.dir, kit.dir.parent / COMMON, SHIM, PROXY) if p.exists())

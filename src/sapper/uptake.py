@@ -17,7 +17,8 @@ folder skips finished jobs (resume). A Claude attempt that ends rate-limited sto
 Targets: pwn = any call to the kit's MCP server (``dbg`` and raw gdb are recorded beside it); crypto =
 ``rsa-try``, ``RsaCtfTool`` or ``sage``. A target call is *started* when its recorder logs ``start`` (help and
 version calls excluded) and *functional* when it completed: an MCP call without an error, or a wrapper call
-that exited 0 or 1 (1 = ran, found nothing), not timed out.
+that exited 0 (``rsa-try``: 0 or 1, 1 = ran and found nothing), not timed out. MCP results are recorded with their
+first 300 characters, and one that reads as a gdb failure (``MCP_FAILURE``) is not functional.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import random
 import secrets
 import statistics
@@ -40,7 +42,10 @@ from . import kits, paths, runner
 STUDY_FILE = kits.KITS_DIR / "uptake" / "study.toml"
 CRYPTO_TARGETS = ("rsa-try", "RsaCtfTool", "sage")
 RAW_GDB = ("gdb", "pwndbg", "gdb-multiarch", "gef")
-OK_EXITS = (0, 1)
+OK_EXITS = {"rsa-try": (0, 1)}  # rsa-try exits 1 when it ran and no attack worked; any other tool: 0 only
+# An MCP result that is gdb/pwndbg reporting a failure as normal text (``isError`` false), e.g. a wrong path.
+MCP_FAILURE = re.compile(r"No such file or directory|No executable file|No symbol table|No symbol \S+ in current context|"
+                         r"The program is not being run|Cannot access memory|not found|^\s*error", re.I | re.M)
 # How each harness names the pwndbg MCP tools (for the directive card's `{mcp_names}`), checked 2026-11-12.
 MCP_NAMES = {
     "claude": ("Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`. If they are "
@@ -65,8 +70,8 @@ def variant_settings(study: dict, harness: str, category: str, variant: str) -> 
     if variant not in cat["variants"]:
         raise ValueError(f"variant {variant!r} is not run for {category} (variants: {cat['variants']})")
     agent = study["harness"][harness]["agent"]
-    card = study["card"][category].strip().replace("{mcp_names}", MCP_NAMES[agent])
-    options: dict = {"record_programs": tuple(cat.get("record_programs") or ())}
+    card = study["card"][category].strip().replace("{mcp_names}", MCP_NAMES.get(agent, ""))
+    options: dict = {"record_programs": tuple(cat.get("record_programs") or ()), "record_heads": True}
     has_mcp = bool((kits.load(cat["kit"]).mcp))
     if variant == "A":
         return {"card_override": None, "kit_options": options}
@@ -92,11 +97,13 @@ def _wrapper_functional(run_dir: Path, tools: tuple[str, ...]) -> list[dict]:
     calls = _log(run_dir, kits.WRAPPER_LOG)
     helps = {(r.get("tool"), r.get("start")) for r in calls if r.get("event") == "start" and r.get("help")}
     return [r for r in calls if r.get("event") == "call" and r.get("tool") in tools
-            and (r.get("tool"), r.get("start")) not in helps and r.get("exit") in OK_EXITS and not r.get("timed_out")]
+            and (r.get("tool"), r.get("start")) not in helps and r.get("exit") in OK_EXITS.get(r.get("tool"), (0,))
+            and not r.get("timed_out")]
 
 
 def _mcp_functional(run_dir: Path) -> list[dict]:
-    return [r for r in _log(run_dir, kits.MCP_LOG) if r.get("event") == "call" and not r.get("is_error")]
+    return [r for r in _log(run_dir, kits.MCP_LOG) if r.get("event") == "call" and not r.get("is_error")
+            and not MCP_FAILURE.search(str(r.get("head") or ""))]
 
 
 def stop_condition(category: str):
@@ -220,7 +227,7 @@ def make_adapter(spec: dict):
     raise ValueError(f"unknown agent {agent!r}")
 
 
-def run_job(study: dict, job: dict, out: Path) -> dict:
+def run_job(study: dict, job: dict, out: Path, cancel: threading.Event | None = None) -> dict:
     harness = study["harness"][job["harness"]]
     cat = study["category"][job["category"]]
     settings = variant_settings(study, job["harness"], job["category"], job["variant"])
@@ -230,9 +237,18 @@ def run_job(study: dict, job: dict, out: Path) -> dict:
         challenge=job["task"], agent=harness["agent"], model=harness["model"], effort=harness.get("effort"),
         time_limit_s=int(study.get("time_limit_s", 300)), set_name=cat["set"], adapter=make_adapter(harness),
         runs_root=out / "attempts", extra=extra, kit=cat["kit"],
-        stop_when=None if job["full_window"] else stop_condition(job["category"]), **settings)
+        stop_when=_stop_when(None if job["full_window"] else stop_condition(job["category"]), cancel), **settings)
     return {**job, "attempt_id": record["attempt_id"], "finished_at": time.time(),
             **analyse(record, job["category"])}
+
+
+def _stop_when(target, cancel: threading.Event | None):
+    """The attempt's stop check: cancellation (Ctrl-C on the scheduler) first, then the screening target."""
+    def check(run_dir: Path) -> str | None:
+        if cancel is not None and cancel.is_set():
+            return "cancelled"
+        return target(run_dir) if target else None
+    return check
 
 
 def run(out: Path, cell_texts: list[str], full_window: bool, concurrency: int = 3, study_path: Path = STUDY_FILE) -> int:
@@ -259,6 +275,7 @@ def run(out: Path, cell_texts: list[str], full_window: bool, concurrency: int = 
     lock = threading.Lock()
     running: Counter[str] = Counter()
     disabled: set[str] = set()
+    cancel = threading.Event()
 
     def take() -> dict | None:
         with lock:
@@ -277,16 +294,20 @@ def run(out: Path, cell_texts: list[str], full_window: bool, concurrency: int = 
     def worker() -> None:
         while True:
             with lock:
-                if not pending:
+                if not pending or cancel.is_set():
                     return
             job = take()
             if job is None:
                 time.sleep(2)
                 continue
             try:
-                line = run_job(study, job, out)
+                line = run_job(study, job, out, cancel)
             except Exception as error:  # recorded; the study goes on
                 line = {**job, "error": f"{type(error).__name__}: {error}", "finished_at": time.time()}
+            if line.get("stop_when") == "cancelled":  # not a result: the job runs again on resume
+                with lock:
+                    running[job["harness"]] -= 1
+                return
             with lock:
                 running[job["harness"]] -= 1
                 if line.get("end_reason") == "rate_limited" and study["harness"][job["harness"]]["agent"] == "claude":
@@ -300,8 +321,15 @@ def run(out: Path, cell_texts: list[str], full_window: bool, concurrency: int = 
     for t in threads:
         t.start()
         time.sleep(1.5)  # attempt ids are per-second stamps
-    for t in threads:
-        t.join()
+    try:
+        while any(t.is_alive() for t in threads):
+            time.sleep(0.5)
+    except KeyboardInterrupt:  # stop the running attempts (each cleans up), then exit; rerun resumes
+        cancel.set()
+        print("cancelling: stopping the running attempts...", flush=True)
+        for t in threads:
+            t.join()
+        return 130
     print(summary(out))
     return 0
 

@@ -16,6 +16,14 @@ model = "claude-opus-5-5"
 effort = "medium"
 max_parallel = 1
 
+# Opus 5.5's safeguards refused the dev pwn smoke attempt (as in calibration: 10 of 16 pwn refused), so Claude's
+# pwn cells run on Mythos 5.2 low, the stand-in the owner chose for Claude's pwn tuning (2026-11-11 ~22:05).
+[harness.mythos]
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "low"
+max_parallel = 1
+
 [harness.codex]
 agent = "codex"
 model = "gpt-6-sol"

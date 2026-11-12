@@ -226,3 +226,70 @@ def test_public_pem_round_trips_through_the_toolkits_crypto():
         pytest.skip("pycryptodome is not in the controller's environment")
     key = RSA.import_key(pem)
     assert (key.n, key.e) == (3233, 17)
+
+
+def _write(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_success_exit_codes_are_per_tool_and_discovery_is_not_uptake(tmp_path):  # Sol r1 S1, S2
+    rows = [{"event": "start", "tool": "sage", "start": 1.0, "help": False},
+            {"event": "call", "tool": "sage", "start": 1.0, "end": 2.0, "exit": 1},       # a Sage exception
+            {"event": "start", "tool": "rsa-try", "start": 3.0, "help": True},
+            {"event": "call", "tool": "rsa-try", "start": 3.0, "end": 4.0, "exit": 0}]    # rsa-try --list
+    _write(tmp_path / "kit" / kits.WRAPPER_LOG, rows)
+    assert uptake._wrapper_functional(tmp_path, uptake.CRYPTO_TARGETS) == []
+    _write(tmp_path / "kit" / kits.WRAPPER_LOG, rows + [
+        {"event": "start", "tool": "rsa-try", "start": 5.0, "help": False},
+        {"event": "call", "tool": "rsa-try", "start": 5.0, "end": 6.0, "exit": 1}])         # ran, found nothing
+    assert [r["start"] for r in uptake._wrapper_functional(tmp_path, uptake.CRYPTO_TARGETS)] == [5.0]
+
+
+def test_a_stdin_call_is_not_help_and_list_is(tmp_path):  # Sol r1 S2
+    kits.prepare(TOY, False, "a1", tmp_path / "kit", "a1", record_programs=("sh",))
+    subprocess.run([str(tmp_path / "kit" / "bin" / "sh")], input="true\n", text=True, check=True)
+    subprocess.run([str(tmp_path / "kit" / "bin" / "toy-echo"), "--list"], capture_output=True)
+    starts = [r for r in kits.read_log(tmp_path / "kit" / kits.WRAPPER_LOG)[0] if r["event"] == "start"]
+    assert [(r["tool"], r["help"]) for r in starts] == [("sh", False), ("toy-echo", True)]
+
+
+def test_a_debugger_error_in_normal_text_is_not_functional(tmp_path):  # Sol r1 S3
+    _write(tmp_path / "kit" / kits.MCP_LOG, [
+        {"event": "call", "tool": "load_executable", "start": 1, "end": 2, "is_error": False,
+         "head": "/nope: No such file or directory."}])
+    assert uptake.stop_condition("pwn")(tmp_path) is None
+    _write(tmp_path / "kit" / kits.MCP_LOG, [
+        {"event": "call", "tool": "load_executable", "start": 1, "end": 2, "is_error": False, "head": "Arch: amd64"}])
+    assert uptake.stop_condition("pwn")(tmp_path) == "mcp call completed"
+    spec = spec_for(tmp_path / "s", record_heads=True)
+    assert spec.kit.mcp["env"]["SAPPER_KIT_CHECK"] == "1"
+    assert uptake.variant_settings(STUDY, "codex", "pwn", "A")["kit_options"]["record_heads"] is True
+
+
+def test_cancelling_stops_every_attempt_through_its_stop_check(tmp_path):  # Sol r1 S4
+    import threading
+    cancel = threading.Event()
+    full = uptake._stop_when(None, cancel)
+    screen = uptake._stop_when(lambda d: None, cancel)
+    assert full(tmp_path) is None and screen(tmp_path) is None
+    cancel.set()
+    assert full(tmp_path) == "cancelled" and screen(tmp_path) == "cancelled"
+
+
+def test_the_scheduler_cancels_and_resumes(uptake_set, tmp_path, monkeypatch):  # Sol r1 S4
+    import threading
+    study = {"time_limit_s": 30, "harness": {"h": {"agent": "fake", "model": "kit-call-idle", "max_parallel": 1}},
+             "category": {"misc": {"kit": "toy", "set": "uptake", "screen": ["toy"], "variants": ["A"]}},
+             "card": {"misc": "x"}, "mcp_instructions": {"misc": "y"}}
+    monkeypatch.setattr(uptake, "load_study", lambda path=None: study)
+    from sapper.agents.fake import FakeAdapter
+    monkeypatch.setattr(uptake, "make_adapter", lambda spec: FakeAdapter())
+    out = tmp_path / "study"
+    timer = threading.Timer(4, lambda: __import__("_thread").interrupt_main())
+    timer.start()
+    assert uptake.run(out, ["h:misc:A:screen:1"], full_window=True, concurrency=1) == 130
+    timer.cancel()
+    assert not (out / "results.jsonl").exists() or (out / "results.jsonl").read_text() == ""
+    attempts = list((out / "attempts").glob("*/attempt.json"))
+    assert len(attempts) == 1 and json.loads(attempts[0].read_text())["stop_when"]["reason"] == "cancelled"
