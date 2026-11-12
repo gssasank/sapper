@@ -595,8 +595,10 @@ def write_mcp_config(spec: AttemptSpec) -> dict[str, str]:
     """Write the kit's MCP server as Claude Code's ``--mcp-config`` file; return the environment that sets
     Claude Code's MCP start-up and call timeouts (a little above the proxy's own) and output cap."""
     mcp = spec.kit.mcp
-    config = {"mcpServers": {mcp["name"]: {"type": "stdio", "command": mcp["command"], "args": mcp["args"],
-                                           "env": mcp["env"]}}}
+    server = {"type": "stdio", "command": mcp["command"], "args": mcp["args"], "env": mcp["env"]}
+    if spec.kit.eager_mcp:  # Plan 007: this server's tools load up front instead of behind ToolSearch
+        server["alwaysLoad"] = True
+    config = {"mcpServers": {mcp["name"]: server}}
     path = mcp_config_path(spec)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(config, indent=1) + "\n")
@@ -632,6 +634,8 @@ class ClaudeAdapter:
                 "--no-session-persistence", "--include-partial-messages", "--disallowedTools", *off]
         if spec.kit and spec.kit.mcp:
             argv += ["--mcp-config", str(mcp_config_path(spec))]
+        if spec.kit and spec.kit.instructions:  # Plan 007: the card in the system prompt
+            argv += ["--append-system-prompt", spec.kit.instructions]
         if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
             argv += ["--model", spec.model]
         if spec.effort:

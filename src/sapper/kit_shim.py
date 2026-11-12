@@ -56,7 +56,8 @@ def main(argv: list[str]) -> int:
     if fault == "hang":
         command = ["sleep", str(int(timeout) + 3600)]
     start = time.time()
-    append(log, {"event": "start", "tool": tool, "start": start, "pid": os.getpid(), "fault": fault})
+    help_call = len(command) < 2 or any(a in ("-h", "--help", "-help", "--version") for a in command[1:])
+    append(log, {"event": "start", "tool": tool, "start": start, "pid": os.getpid(), "fault": fault, "help": help_call})
     record = {"event": "call", "tool": tool, "start": start, "fault": fault, "timed_out": False}
     try:
         proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)

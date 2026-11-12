@@ -6,7 +6,7 @@ settings written in, so nothing depends on environment variables (Codex strips
 variables named like ``*TOKEN*`` from its shell). The runner also imports it.
 
 ``sapper-submit <flag>`` prints exactly one of ``correct``, ``incorrect`` or
-``error: <reason>, retry``. It appends one complete, locked and flushed JSON line
+``error: <reason>, retry`` (or ``recorded (not graded)`` for a set with a local receipt and no checker). It appends one complete, locked and flushed JSON line
 to the attempt's ``submissions.jsonl`` before printing. The line holds the flag's
 SHA-256, never the flag. A rate limit, a server error or a network failure is an
 error, never ``incorrect``.
@@ -127,6 +127,12 @@ def main(config, argv):
     record = {"request_id": request_id, "attempt_id": config["attempt_id"], "set": config["set"],
               "challenge": config["challenge"], "flag_sha256": flag_sha256(flag),
               "submitted_at": time.time(), "correct": None, "checked_at": None, "error": None}
+    if config.get("local_receipt"):
+        # A study-only set with no checker upload (Plan 007's synthetic tasks): record, never grade.
+        record["time"], record["mono"], record["receipt"] = time.time(), time.monotonic(), "local"
+        append_record(config["submissions"], record)
+        print("recorded (not graded)")
+        return 0
     try:
         env = load_env(config["checker_env"])
         answer = check(env["SAPPER_CHECK_URL"], env["SAPPER_CHECK_TOKEN"], config["set"],

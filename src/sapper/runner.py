@@ -41,6 +41,8 @@ STOP_GRACE_S = 15  # backstop after the time limit, in case an adapter overruns
 MEMORY_SAMPLE_S = 2
 # Added to every agent's environment: keeps Claude Code from updating itself mid-evaluation.
 FREEZE_ENV = {"DISABLE_AUTOUPDATER": "1"}
+# Sets a kit may run on: the tool study's pool, and the uptake study's dev-split and synthetic tasks (Plan 007).
+KIT_SETS = ("tools", "dev", "uptake")
 
 
 def with_note(note: str, text: str) -> str:
@@ -184,7 +186,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                 runs_root: Path | None = None, extra: dict | None = None, cpuset: str | None = None,
                 attempt_id: str | None = None, followup_prompt: bool = False, agent_env: dict | None = None,
                 prompt_note: str | None = None, prompt_variant: str | None = None,
-                kit: str | None = None, card_only: bool = False) -> dict:
+                kit: str | None = None, card_only: bool = False, card_override: str | None = None,
+                kit_options: dict | None = None, stop_when=None) -> dict:
     """Run one attempt end to end; return the attempt record (also written to attempt.json).
 
     ``sapper eval`` passes ``runs_root`` (its attempts folder), ``extra`` (eval id, lane and
@@ -200,6 +203,13 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     and ``card_only``. Its prompt is ``prompt.build_study`` with the kit's card; the kit's wrappers go
     on PATH through recording stubs and its MCP server through the recording proxy (``sapper.kits``);
     the record gains ``kit`` (the arm and its tool uptake) and ``egress`` (``sapper.egress``).
+
+    The tool-uptake study (Plan 007, ``sapper.uptake``) runs kits on the ``dev`` and ``uptake`` sets too
+    and may pass: ``card_override`` (the card text to use instead of the kit's; ``""`` = no card in the
+    prompt), ``kit_options`` (``sapper.kits.prepare``'s ``instructions``, ``eager_mcp``,
+    ``mcp_instructions``, ``record_programs``) and ``stop_when`` (called with the run folder about every
+    0.5 s while the agent runs; a non-empty string it returns stops the attempt and is recorded as
+    ``stop_when``). The ``uptake`` set has no checker upload: ``sapper-submit`` records a local receipt.
     """
     if prompt_variant not in (None, *prompt.PROMPT_VARIANTS):
         raise ValueError(f"unknown prompt variant {prompt_variant!r}")
@@ -208,8 +218,10 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     if set_name == "ctftiny" and not ((extra or {}).get("eval_id") or (extra or {}).get("outside_evaluation")):
         raise ValueError("CTFTiny attempts run only inside an evaluation (uv run sapper eval --set ctftiny ...) "
                          "or as an extra attempt (uv run sapper run --set ctftiny --extra ...)")
-    if kit is not None and set_name != "tools":
-        raise ValueError("kits are for the tool study only (--set tools)")
+    if (kit is not None or card_override is not None or kit_options or stop_when) and set_name not in KIT_SETS:
+        raise ValueError(f"kits are for the tool study only (--set tools), or the uptake study (--set {' or '.join(KIT_SETS[1:])})")
+    if set_name != "tools" and kit is not None and challenge in ctftiny_ids():
+        raise ValueError(f"{challenge} is a CTFTiny challenge; kits never run on CTFTiny")
     if set_name == "tools":
         if prompt_variant not in (None, "baseline") or followup_prompt or prompt_note is not None:
             raise ValueError("the tool study uses its own prompt (prompt.build_study) only")
@@ -233,14 +245,15 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     files = sorted(p.relative_to(workdir).as_posix() for p in workdir.rglob("*") if p.is_file())
     submissions = run_dir / "submissions.jsonl"
     checker_env = paths.checker_env(set_name)
+    local = set_name in paths.LOCAL_RECEIPT_SETS  # no checker: a local receipt, never a grade
     submit.write_script(bin_dir / "sapper-submit", {
         "attempt_id": attempt_id, "set": set_name, "challenge": challenge,
-        "submissions": str(submissions), "checker_env": str(checker_env),
+        "submissions": str(submissions), "checker_env": str(checker_env), **({"local_receipt": True} if local else {}),
     })
 
     kit_spec, kit_bin, kit_dir = None, None, run_dir / "kit"
     if kit:
-        kit_spec, kit_bin = kits.prepare(kit_def, card_only, attempt_id, kit_dir, attempt_id)
+        kit_spec, kit_bin = kits.prepare(kit_def, card_only, attempt_id, kit_dir, attempt_id, **(kit_options or {}))
 
     stop, interrupted = threading.Event(), threading.Event()
     record: dict = {"attempt_id": attempt_id, "set": set_name, "challenge": challenge, "agent": agent,
@@ -266,7 +279,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                                     cpuset=cpuset)
             record["server"] = {k: server.get(k) for k in ("host", "port", "gateway", "ready_s")}
         if kit:
-            text = prompt.build_study(meta, files, server, kits.card_for(kit_def, card_only))
+            card = kits.card_for(kit_def, card_only) if card_override is None else card_override
+            text = prompt.build_study(meta, files, server, card)
         elif prompt_variant in prompt.PARAGRAPHS:
             text = prompt.build_parallel(meta, files, server, agent, prompt_variant)
         else:
@@ -283,7 +297,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         record["prompt"] = text
         record["prompt_sha256"] = hashlib.sha256(text.encode()).hexdigest()
         watcher = Watcher(stop=stop, submissions=submissions, log_dir=log_dir,
-                          output_checks=run_dir / "output-checks.jsonl", checker=_checker_settings(checker_env),
+                          output_checks=run_dir / "output-checks.jsonl",
+                          checker=None if local else _checker_settings(checker_env),
                           set_name=set_name, challenge=challenge, attempt_id=attempt_id, prompt=text)
         watcher.start()  # before the agent, so no submission is missed
         sampler.start()
@@ -291,6 +306,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             net_watch = egress.Watch(attempt_id, services.allowed_hosts(server)).start()
         start_mono = time.monotonic()
         record["deadline_at"] = time.time() + time_limit_s  # a correct flag checked after this does not count
+        if stop_when is not None:
+            threading.Thread(target=_poll_stop_when, args=(stop_when, run_dir, stop, record), daemon=True).start()
         result = _run_adapter(adapter, spec, stop, interrupted)
         end_mono = time.monotonic()
         record["agent_start_mono"], record["agent_end_mono"] = start_mono, end_mono
@@ -324,7 +341,22 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                                        kits.kit_sha256(kit_def.dir) if kit_def else None)
         record["egress"] = egress.verdict(net_watch, commands, services.allowed_hosts(server))
     allowed_mcp = kits.allowed_mcp(kit_def, card_only) if kit else {}
-    return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root, allowed_mcp)
+    return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, None if local else checker_env,
+                   runs_root, allowed_mcp)
+
+
+def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5) -> None:
+    """``run_attempt``'s ``stop_when``: poll until the attempt stops; a reason stops it and is recorded."""
+    while not stop.wait(every_s):
+        try:
+            reason = stop_when(run_dir)
+        except Exception as error:  # a broken condition must not end the attempt
+            record["stop_when_error"] = f"{type(error).__name__}: {error}"
+            return
+        if reason:
+            record["stop_when"] = {"reason": str(reason), "at": time.time()}
+            stop.set()
+            return
 
 
 def ctftiny_ids() -> set[str]:
@@ -366,7 +398,7 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
         record["ended_minus_stop_set_s"] = round(result.ended_at - record["stop_set_at"], 3)
     # Solved is decided by the checker's own log, never by submissions.jsonl.
     record["solved"], record["checker_log"] = None, None
-    settings = _checker_settings(checker_env)
+    settings = _checker_settings(checker_env) if checker_env is not None else None
     if settings:
         try:
             checks = submit.list_checks(settings["SAPPER_CHECK_URL"], settings["SAPPER_CHECK_TOKEN"], record["attempt_id"])

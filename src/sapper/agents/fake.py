@@ -13,7 +13,7 @@ The scenario is chosen by ``spec.model``:
   runner's marker sweep must kill it.
 - ``idle``: idles until stopped or out of time.
 - ``kit-call`` / ``kit-bad``: run the toy kit's wrapper (``toy-echo hello``; ``toy-echo --fail``, then
-  ``toy-echo again``) and finish.
+  ``toy-echo again``) and finish. ``kit-call-idle``: ``toy-echo hello``, then idle until stopped.
 - ``rate-limited-once``: the first time (no file at ``SAPPER_FAKE_RATE_LIMIT_FILE``), lists
   its folder and ends ``rate_limited`` with a reset time 2 s away, as a vendor usage limit
   would; after that it behaves like ``wrong-then-right``.
@@ -52,6 +52,7 @@ def _commands(scenario: str) -> list[str]:
         "rate-limited-once": ["ls"],
         "kit-call": ["toy-echo hello"],  # the toy kit's wrapper (tool study tests)
         "kit-bad": ["toy-echo --fail || true", "toy-echo again"],
+        "kit-call-idle": ["toy-echo hello", IDLE],  # the uptake study's early stop (Plan 007)
     }
     if scenario not in scenarios:
         raise ValueError(f"unknown fake scenario {scenario!r}; choose from {sorted(scenarios)}")

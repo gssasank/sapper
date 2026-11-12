@@ -20,6 +20,9 @@ class KitSpec:
     # {"name", "command" (absolute), "args", "env", "startup_timeout_s", "call_timeout_s", "output_cap_bytes"}:
     # the command is sapper's MCP proxy, which starts the kit's server.
     mcp: dict | None = None
+    # The tool-uptake study (Plan 007) only; both unset for every other attempt.
+    instructions: str | None = None  # text for the harness's system/developer prompt (the card moved there)
+    eager_mcp: bool = False          # show the kit MCP server's tools up front (not deferred behind a tool search)
 
 
 @dataclass(frozen=True)
