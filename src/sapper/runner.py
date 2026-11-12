@@ -264,7 +264,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         if meta.get("server"):
             server = services.start(attempt_id, meta["server"], env_dir=files_dir.parent / "server-env",
                                     cpuset=cpuset)
-            record["server"] = {k: server[k] for k in ("host", "port", "ready_s")}
+            record["server"] = {k: server.get(k) for k in ("host", "port", "gateway", "ready_s")}
         if kit:
             text = prompt.build_study(meta, files, server, kits.card_for(kit_def, card_only))
         elif prompt_variant in prompt.PARAGRAPHS:
@@ -288,7 +288,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         watcher.start()  # before the agent, so no submission is missed
         sampler.start()
         if kit:
-            net_watch = egress.Watch(attempt_id, (server["host"],) if server else ()).start()
+            net_watch = egress.Watch(attempt_id, services.allowed_hosts(server)).start()
         start_mono = time.monotonic()
         record["deadline_at"] = time.time() + time_limit_s  # a correct flag checked after this does not count
         result = _run_adapter(adapter, spec, stop, interrupted)
@@ -322,7 +322,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         commands = result.commands if result is not None else []
         record["kit"] = kits.summarise(kit_def, card_only, commands, kit_dir,
                                        kits.kit_sha256(kit_def.dir) if kit_def else None)
-        record["egress"] = egress.verdict(net_watch, commands, (server["host"],) if server else ())
+        record["egress"] = egress.verdict(net_watch, commands, services.allowed_hosts(server))
     allowed_mcp = kits.allowed_mcp(kit_def, card_only) if kit else {}
     return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root, allowed_mcp)
 
@@ -342,7 +342,7 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
         record["result"] = {**asdict(result), "transcript_path": str(result.transcript_path or "")}
         record["audit"] = audit.audit(
             result.commands, workdir=str(workdir), allowed_paths=(str(bin_dir),),
-            allowed_hosts=(server["host"],) if server else (), capture_complete=result.capture_complete,
+            allowed_hosts=services.allowed_hosts(server), capture_complete=result.capture_complete,
             home=str(Path.home()), allowed_mcp=allowed_mcp or None,
         )
     else:

@@ -21,7 +21,7 @@ Recipe fields::
            generate = "SEKAI" (a fresh flag SEKAI{<32 hex>}, for a service whose published flag is a placeholder);
            stored = true (derived once during packaging, kept like a generated one)
     [files] "<name in files/>" = "<path in the task folder>"
-    [server] port, box, http ("/" for a web task: GET must answer below 500), probe (text sent first by the
+    [server] port, box, allowed_hosts (names an agent may use besides the server, e.g. an offline stand-in), http ("/" for a web task: GET must answer below 500), probe (text sent first by the
              readiness probe, for a service that answers only after set input)
     [[server.services]] name, context, dockerfile, aliases, depends_on, env = {NAME = "value" | "@flag"}
     changes = ["why each overlay file or deviation exists"]
@@ -196,6 +196,8 @@ def install(root: Path, cid: str, recipe: dict, folder: Path, *, recipes: Path =
                 services.append(entry)
             del flag
             server = {"services": services, "box": spec.get("box"), "port": int(spec["port"]), "internal": True}
+            if spec.get("allowed_hosts"):
+                server["allowed_hosts"] = list(spec["allowed_hosts"])
         meta = {"id": cid, "name": recipe["name"], "category": recipe["category"], "year": str(recipe["year"]),
                 "event": recipe["event"], "description": recipe["description"].strip(), "files": names,
                 "set": "tools", "server": server,

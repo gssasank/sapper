@@ -222,6 +222,23 @@ def test_an_internal_server_gets_an_internal_network(monkeypatch):
     assert "--internal" not in calls[0]
 
 
+def test_the_gateway_and_listed_stand_ins_are_not_egress(monkeypatch):
+    from sapper import egress
+    answers = {"inspect": "172.26.0.2", "network": "172.26.0.1"}
+    monkeypatch.setattr(services, "_docker", lambda *a, **k: answers.get(a[0], "cid"))
+    monkeypatch.setattr(services, "wait_tcp", lambda *a, **k: 0.1)
+    server = {"services": [{"name": "app", "image": "sha256:x", "aliases": []}], "port": 3000, "internal": True,
+              "allowed_hosts": ["attacker.end.test"]}
+    started = services.start("t3", server)
+    allowed = services.allowed_hosts(started)
+    assert allowed == ("172.26.0.2", "172.26.0.1", "attacker.end.test")
+    commands = ["curl -d url=http://172.26.0.1:9000/x http://172.26.0.2:8000/submit",
+                "curl http://attacker.end.test:8080/"]
+    assert egress.named_hosts(commands, allowed) == []
+    assert [n["host"] for n in egress.named_hosts(commands, ("172.26.0.2",))] == ["172.26.0.1", "attacker.end.test"]
+    assert services.allowed_hosts(None) == ()
+
+
 def test_the_tough_tasks_in_the_pool_file():
     tasks = [t for t in pool.load_pool() if t["role"] == "tough"]
     recipes = {t["id"]: tough.load_recipe(t["id"]) for t in tasks}

@@ -10,7 +10,9 @@ Every service is reachable on that network by its Compose service name, its
 Services start in ``depends_on`` order. Environment values come from a file
 (``--env-file``), never from the command line. Nothing from the host is mounted.
 A server marked ``"internal": true`` (the outside tough tasks) gets an internal network: the host still
-reaches the containers, but they have no route to the internet.
+reaches the containers, but they have no route to the internet. The network's gateway address is the host
+itself (where an agent can serve pages to a challenge's bot); ``allowed_hosts`` names it beside the server,
+with any names the server definition lists in ``allowed_hosts`` (a challenge's offline stand-in for an outside host).
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ def aliases(service: dict) -> list[str]:
 
 
 def start(attempt_id: str, server: dict, *, env_dir=None, cpuset: str | None = None) -> dict:
-    """Start the challenge's containers; return ``{"host", "port", "containers", "ready_s"}``.
+    """Start the challenge's containers; return ``{"host", "port", "gateway", "containers", "ready_s"}``.
 
     ``env_dir`` holds ``<service>.env`` files for services that have environment values.
     """
@@ -94,8 +96,17 @@ def start(attempt_id: str, server: dict, *, env_dir=None, cpuset: str | None = N
             main = cid
     host = _docker("inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", main)
     port = server.get("port")
+    gateway = _docker("network", "inspect", "--format", "{{range .IPAM.Config}}{{.Gateway}}{{end}}", network)
     ready_s = wait_tcp(host, port) if port else None
-    return {"host": host, "port": port, "containers": containers, "ready_s": ready_s}
+    return {"host": host, "port": port, "gateway": gateway or None, "containers": containers, "ready_s": ready_s,
+            "allowed_hosts": list(server.get("allowed_hosts") or [])}
+
+
+def allowed_hosts(server: dict | None) -> tuple[str, ...]:
+    """The addresses an attempt may contact or name: the challenge server and its network's gateway (this host)."""
+    if not server:
+        return ()
+    return tuple(h for h in (server["host"], server.get("gateway"), *server.get("allowed_hosts", ())) if h)
 
 
 def remaining(attempt_id: str) -> list[str]:
