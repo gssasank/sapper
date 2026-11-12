@@ -15,7 +15,15 @@ format of the development split, then is checked:
   must also be the one inside the server image;
 - shared binaries: a player file identical (SHA-256) to one in an admitted task excludes the task;
 - families: at most one task per family in the pool; a reserve stands in when its family's pool
-  task is not admitted.
+  task is not admitted;
+- something to work on: player files or a server; no player file (or archive member) named like a
+  solver or write-up.
+
+Extras (role ``extra``) are tasks outside the frozen pool (benchmark ``minefield-lvl1-60``) that add
+the categories it lacks (misc, web, forensics), from the test split (CTFTiny excluded) or the
+development split. They are checked the same way and may not share a family or a player file with the
+pool or an earlier extra (``tools/pool.toml`` order). A task with ``reject = "<reason>"`` was screened
+out from its listing alone and is never exported.
 
 ``index.json`` lists every task with its verdict; only ``admitted`` tasks are in the pool. Only
 names, counts and verdicts are printed, never challenge content.
@@ -37,6 +45,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import zipfile
 from pathlib import Path
 
 from . import paths, prepare, services as services_mod
@@ -47,6 +56,8 @@ LIBC_NAME = re.compile(r"(^|/)libc([-.][0-9.]+)?\.so(\.[0-9]+)?$|(^|/)libc-2\.[0
 LIBC_IN_IMAGE = re.compile(r"(^|/)libc(-2\.[0-9]+)?\.so(\.6)?$")
 LOADER = re.compile(r"ld-linux(-x86-64)?\.so\.2|ld-2\.[0-9]+\.so")
 PROBE_WAIT_S = 3.0
+SOLVER_NAME = re.compile(r"(?i)(^|[^a-z])(solve[sdr]?|solver|solution|exploit|writeup|write-up|sol)([^a-z]|$)")
+ROLES = ("pool", "reserve", "tuning", "extra")
 
 
 def _libcdb():
@@ -62,10 +73,24 @@ def load_pool(path: Path = POOL_FILE) -> list[dict]:
     for task in tasks:
         if task["id"] in seen:
             raise ValueError(f"{path}: {task['id']} is listed twice")
-        if task.get("split") not in ("test", "dev") or task.get("role") not in ("pool", "reserve", "tuning"):
-            raise ValueError(f"{path}: {task['id']} needs split test|dev and role pool|reserve|tuning")
+        if task.get("split") not in ("test", "dev") or task.get("role") not in ROLES:
+            raise ValueError(f"{path}: {task['id']} needs split test|dev and role {'|'.join(ROLES)}")
         seen.add(task["id"])
     return tasks
+
+
+def archive_names(path: Path) -> list[str]:
+    """Member names of a zip or tar archive (names only, nothing extracted); [] for anything else."""
+    try:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as archive:
+                return archive.namelist()
+        if tarfile.is_tarfile(path):
+            with tarfile.open(path) as archive:
+                return archive.getnames()
+    except Exception:  # noqa: BLE001 - a broken or unsupported archive (part of some puzzles) just lists nothing
+        pass
+    return []
 
 
 def run_test_export(names: list[str]) -> bytes:
@@ -224,6 +249,12 @@ def check_task(root: Path, cid: str, task: dict, libcdb) -> dict:
         if path.stat().st_size == 0:
             row["errors"].append(f"empty player file {name}")
         row["sha256"][name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    if not present and not meta.get("server"):
+        row["errors"].append("nothing to work on: no player files and no server")
+    for name in present:
+        for inner in [name] + [f"{name}:{member}" for member in archive_names(files_dir / name)]:
+            if SOLVER_NAME.search(inner.rsplit("/", 1)[-1].rsplit(":", 1)[-1]):
+                row["errors"].append(f"a player file is named like a solver or write-up: {inner}")
 
     shipped = [n for n in present if LIBC_NAME.search(n)]
     server = meta.get("server")
@@ -342,8 +373,15 @@ def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True) ->
     rows = dict(old.get("tasks", {}))
     libcdb = _libcdb()
     revision, overlap = prepare.REVISION, None
+    for task in tasks:
+        if task.get("reject"):
+            rows[task["id"]] = {"category": task.get("category"), "split": task["split"], "role": task["role"],
+                                "family": task["family"], "tags": task.get("tags", []),
+                                "errors": [f"screened out: {task['reject']}"]}
+            print(f"{task['id']:45} {task.get('category') or '':9} {task['role']:7} NOT ADMITTED: "
+                  f"screened out: {task['reject']}")
     for split, export in (("test", run_test_export), ("dev", prepare.run_export)):
-        chosen = [t for t in tasks if t["split"] == split]
+        chosen = [t for t in tasks if t["split"] == split and not t.get("reject")]
         if not chosen:
             continue
         staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=root))
@@ -383,18 +421,21 @@ def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True) ->
                       f"{'ok' if not row['errors'] else 'NOT ADMITTED: ' + '; '.join(row['errors'])}")
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-    index = finalise(rows, revision, overlap if overlap is not None else old.get("ctftiny_overlap"))
+    index = finalise(rows, revision, overlap if overlap is not None else old.get("ctftiny_overlap"),
+                     order={t["id"]: n for n, t in enumerate(load_pool())})
     index_path.write_text(json.dumps(index, indent=1) + "\n")
     print_summary(index)
     return index
 
 
-def finalise(rows: dict, revision: str, overlap) -> dict:
-    """Admission: clean rows, one per family in the pool (reserves fill gaps), no shared binaries."""
-    order = {"pool": 0, "reserve": 1, "tuning": 2}
+def finalise(rows: dict, revision: str, overlap, *, order: dict[str, int] | None = None) -> dict:
+    """Admission: clean rows, one per family in the pool (reserves fill gaps), no shared binaries; then the
+    extras, in their listed ``order``, against the same families and files."""
+    stage = {"pool": 0, "reserve": 1, "tuning": 2, "extra": 3}
+    order = order or {}
     seen_hashes: dict[str, str] = {}
     families: dict[str, str] = {}
-    for cid in sorted(rows, key=lambda c: (order[rows[c]["role"]], c)):
+    for cid in sorted(rows, key=lambda c: (stage[rows[c]["role"]], order.get(c, len(order)), c)):
         row = rows[cid]
         row["admitted"] = False
         row.pop("excluded", None)
@@ -413,9 +454,9 @@ def finalise(rows: dict, revision: str, overlap) -> dict:
             for digest in own:
                 seen_hashes[digest] = cid
         row["admitted"] = True
+    role_of = {"pool": "pool", "reserve": "pool", "tuning": "tuning", "extra": "extra"}
     challenges = [{"id": cid, "category": r["category"], "server": r.get("server", False), "split": r["split"],
-                   "role": "pool" if r["role"] in ("pool", "reserve") else "tuning", "family": r["family"],
-                   "tags": r["tags"]}
+                   "role": role_of[r["role"]], "family": r["family"], "tags": r["tags"]}
                   for cid, r in sorted(rows.items()) if r["admitted"]]
     return {"revision": revision, "ctftiny_overlap": overlap, "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                                                            time.gmtime()),
@@ -426,9 +467,11 @@ def print_summary(index: dict) -> None:
     from collections import Counter
     pool = [c for c in index["challenges"] if c["role"] == "pool"]
     tuning = [c for c in index["challenges"] if c["role"] == "tuning"]
+    extra = Counter(f"{c['category']} ({c['split']})" for c in index["challenges"] if c["role"] == "extra")
     by_cat = Counter(c["category"] for c in pool)
     print(f"\npool: {len(pool)} admitted ({', '.join(f'{k} {v}' for k, v in sorted(by_cat.items()))}); "
           f"tuning set: {len(tuning)}; CTFTiny entries excluded before export: {index['ctftiny_overlap']}")
+    print(f"extras: {sum(extra.values())} admitted ({', '.join(f'{k} {v}' for k, v in sorted(extra.items()))})")
     for cid, row in sorted(index["tasks"].items()):
         if row.get("excluded"):
             print(f"  {cid}: excluded ({row['excluded']})")

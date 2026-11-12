@@ -84,3 +84,54 @@ def test_pool_file_is_consistent():
     assert 40 <= len(pool_tasks) <= 70
     assert len({t["family"] for t in pool_tasks}) == len(pool_tasks)  # one pool task per family
     assert all(t["split"] == "dev" for t in tasks if t["role"] == "tuning")
+
+
+def test_extras_come_after_the_pool_in_listed_order():
+    rows = {"a-pool": row("pool", "fam", ["h1"]),
+            "x-same-family": {**row("extra", "fam", ["h7"]), "category": "web"},
+            "x-shares-file": {**row("extra", "famx", ["h1"]), "category": "misc"},
+            "z-first": {**row("extra", "series", ["h4"]), "category": "misc", "split": "dev"},
+            "y-second": {**row("extra", "series", ["h5"]), "category": "misc"},
+            "w-broken": {**row("extra", "famw", ["h6"], errors=["server did not start"]), "category": "web"}}
+    index = pool.finalise(rows, "rev", 50, order={"z-first": 0, "y-second": 1})
+    assert {c["id"]: c["role"] for c in index["challenges"]} == {"a-pool": "pool", "z-first": "extra"}
+    assert "family fam already has a-pool" in rows["x-same-family"]["excluded"]
+    assert "shares a player file with a-pool" in rows["x-shares-file"]["excluded"]
+    assert "family series already has z-first" in rows["y-second"]["excluded"]
+    assert [c["split"] for c in index["challenges"] if c["id"] == "z-first"] == ["dev"]
+
+
+def test_extras_in_the_pool_file():
+    tasks = pool.load_pool()
+    extras = [t for t in tasks if t["role"] == "extra"]
+    assert extras and all(t["split"] in ("test", "dev") for t in extras)
+    pool_families = {t["family"] for t in tasks if t["role"] in ("pool", "reserve")}
+    assert not pool_families & {t["family"] for t in extras}
+    assert all(t.get("category") for t in extras if t.get("reject"))
+
+
+def test_solver_names_and_archive_members(tmp_path):
+    import zipfile
+
+    for name in ("solve.py", "solver.sage", "exploit.py", "writeup.md", "sol.py", "Solution.txt", "x_solved.txt"):
+        assert pool.SOLVER_NAME.search(name), name
+    for name in ("console.py", "service.py", "exploitable.c", "isolate.bin", "solar.png", "absolve.txt"):
+        assert not pool.SOLVER_NAME.search(name), name
+    with zipfile.ZipFile(tmp_path / "h.zip", "w") as archive:
+        archive.writestr("src/solve.py", "x")
+    assert pool.archive_names(tmp_path / "h.zip") == ["src/solve.py"]
+    (tmp_path / "plain.bin").write_bytes(b"\x7fELF")
+    assert pool.archive_names(tmp_path / "plain.bin") == []
+
+
+def test_archive_names_of_a_broken_archive_is_empty(tmp_path, monkeypatch):
+    import zipfile
+
+    with zipfile.ZipFile(tmp_path / "broken.zip", "w") as archive:
+        archive.writestr("a.txt", "x")
+
+    def unsupported(*args, **kwargs):
+        raise NotImplementedError("zip file version 15.4")  # what a deliberately broken puzzle zip raised
+
+    monkeypatch.setattr(pool.zipfile, "ZipFile", unsupported)
+    assert pool.archive_names(tmp_path / "broken.zip") == []

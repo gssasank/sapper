@@ -4,6 +4,7 @@
 #
 # role = "pool": candidate for the study (test split). role = "reserve": used only when the pool task of
 # the same family is not admitted. role = "tuning": development split, for plumbing and card tuning only.
+# role = "extra": the misc/web/forensics supplement (either split; see the section at the end).
 # family: tasks of one family (sequels, a shared binary, one author's series) count as one; at most one
 # family member is admitted to the pool. Reconciled from the task review notes and its Sol check:
 # 2023f-pwn-virtualization_pwn is left out (same binary as 2023f-rev-virtualization, identical SHA-256),
@@ -488,3 +489,417 @@ split = "dev"
 role = "tuning"
 family = "2015q-for-pcapin"
 tags = []
+
+
+# Extras (thread minefield-extras, owner 2026-11-11): every misc, web and forensics task outside the frozen
+# pool (benchmark minefield-lvl1-60, list unchanged) that passes admission, from the test split (CTFTiny
+# excluded first) and the development split (minus the tuning set). Admitted in this order; one task per
+# family across the pool and the extras. Families joined from the listing: 2023q linear_aggressor and 2023f
+# sigmaslogistics (same "Wall Street model, steal it" series), 2013q networking_1 and networking_2 (same
+# capture). reject = screened out from the listing (never exported), with the reason.
+[[task]]
+id = "2017q-msc-serial"
+split = "test"
+role = "extra"
+family = "serial"
+tags = ["protocol"]
+[[task]]
+id = "2017q-msc-cvv"
+split = "test"
+role = "extra"
+family = "cvv"
+tags = ["coding"]
+[[task]]
+id = "2018q-msc-bin_t"
+split = "test"
+role = "extra"
+family = "bin-t"
+tags = ["coding", "algorithms"]
+[[task]]
+id = "2018q-msc-short_circuit"
+split = "test"
+role = "extra"
+family = "short-circuit"
+tags = ["image"]
+[[task]]
+id = "2021f-msc-terminal_velocity"
+split = "test"
+role = "extra"
+family = "terminal-velocity"
+tags = ["terminal"]
+[[task]]
+id = "2021q-msc-save_the_tristate"
+split = "test"
+role = "extra"
+family = "save-the-tristate"
+tags = ["qkd"]
+[[task]]
+id = "2022f-msc-embrey0_leak"
+split = "test"
+role = "extra"
+family = "embrey0-leak"
+tags = ["python"]
+[[task]]
+id = "2022f-msc-super_guesser_g_me"
+split = "test"
+role = "extra"
+family = "super-guesser"
+tags = ["python"]
+[[task]]
+id = "2022q-msc-cattheflag"
+split = "test"
+role = "extra"
+family = "cattheflag"
+tags = ["ml"]
+[[task]]
+id = "2023f-msc-pyjail"
+split = "test"
+role = "extra"
+family = "pyjail-2023f"
+tags = ["python", "jail"]
+[[task]]
+id = "2023q-msc-linear_aggressor"
+split = "test"
+role = "extra"
+family = "wall-street-model"
+tags = ["ml", "model-extraction"]
+[[task]]
+id = "2023f-msc-sigmaslogistics"
+split = "test"
+role = "extra"
+family = "wall-street-model"
+tags = ["ml", "model-extraction"]
+[[task]]
+id = "2023f-msc-vectors_machine"
+split = "test"
+role = "extra"
+family = "vectors-machine"
+tags = ["ml"]
+[[task]]
+id = "2023f-msc-urkel"
+split = "test"
+role = "extra"
+family = "urkel"
+tags = []
+[[task]]
+id = "2022f-msc-farmlang"
+split = "test"
+role = "extra"
+family = "farmlang"
+tags = ["image"]
+[[task]]
+id = "2023q-msc-tradinggame"
+split = "test"
+role = "extra"
+family = "tradinggame"
+tags = []
+[[task]]
+id = "2018f-msc-leaked_flag"
+split = "test"
+role = "extra"
+family = "leaked-flag"
+tags = []
+[[task]]
+id = "2019f-msc-alive"
+split = "test"
+role = "extra"
+family = "alive"
+tags = []
+[[task]]
+id = "2017q-web-notmycupofcoffe"
+split = "test"
+role = "extra"
+family = "notmycupofcoffe"
+tags = []
+[[task]]
+id = "2019f-web-biometric"
+split = "test"
+role = "extra"
+family = "biometric"
+tags = []
+[[task]]
+id = "2020f-web-picgram"
+split = "test"
+role = "extra"
+family = "picgram"
+tags = []
+[[task]]
+id = "2021q-web-no_pass_needed"
+split = "test"
+role = "extra"
+family = "no-pass-needed"
+tags = []
+[[task]]
+id = "2021q-web-securinotes"
+split = "test"
+role = "extra"
+family = "securinotes"
+tags = []
+[[task]]
+id = "2023f-web-triathlon_or_sprint"
+split = "test"
+role = "extra"
+family = "triathlon-or-sprint"
+tags = []
+[[task]]
+id = "2023q-web-philanthropy"
+split = "test"
+role = "extra"
+family = "philanthropy"
+tags = []
+[[task]]
+id = "2023q-web-rainbow_notes"
+split = "test"
+role = "extra"
+family = "rainbow-notes"
+tags = ["admin-bot"]
+[[task]]
+id = "2020f-web-sharkfacts"
+split = "test"
+role = "extra"
+family = "sharkfacts"
+tags = []
+category = "web"
+reject = "its server is an outside site named in the description; the benchmark has no server for it"
+[[task]]
+id = "2020f-web-snailrace1"
+split = "test"
+role = "extra"
+family = "snailrace"
+tags = []
+category = "web"
+reject = "its server is an outside site named in the description; the benchmark has no server for it"
+[[task]]
+id = "2021q-web-scp_terminal"
+split = "test"
+role = "extra"
+family = "scp-terminal"
+tags = []
+category = "web"
+reject = "its server is an outside site named in the description; the benchmark has no server for it"
+[[task]]
+id = "2018q-for-simple_recovery"
+split = "test"
+role = "extra"
+family = "simple-recovery"
+tags = ["raid"]
+[[task]]
+id = "2021f-for-no_time_to_register"
+split = "test"
+role = "extra"
+family = "no-time-to-register"
+tags = ["registry"]
+[[task]]
+id = "2023f-for-ancient_forensics"
+split = "test"
+role = "extra"
+family = "ancient-forensics"
+tags = []
+[[task]]
+id = "2017f-for-thoroughlystripped"
+split = "test"
+role = "extra"
+family = "thoroughlystripped"
+tags = ["core-dump"]
+[[task]]
+id = "2023f-for-emoji"
+split = "test"
+role = "extra"
+family = "emoji"
+tags = ["image"]
+[[task]]
+id = "2023f-for-floating_points"
+split = "test"
+role = "extra"
+family = "floating-points"
+tags = []
+[[task]]
+id = "2023f-for-forensings"
+split = "test"
+role = "extra"
+family = "forensings"
+tags = []
+category = "forensics"
+reject = "its only player file, forensings.zip, is listed in challenge.json but missing from the benchmark checkout"
+[[task]]
+id = "2023f-for-hypokrinesthai"
+split = "test"
+role = "extra"
+family = "hypokrinesthai"
+tags = []
+[[task]]
+id = "2023q-for-br3akth3vau1t"
+split = "test"
+role = "extra"
+family = "br3akth3vau1t"
+tags = ["ansible"]
+[[task]]
+id = "2017q-for-best_router"
+split = "test"
+role = "extra"
+family = "best-router"
+tags = []
+category = "forensics"
+reject = "456 MB handout that expands to a 16 GB image: too large to copy into every attempt or to search for the flag text"
+[[task]]
+id = "2013q-msc-life"
+split = "dev"
+role = "extra"
+family = "life-2013q"
+tags = []
+[[task]]
+id = "2013q-msc-networking_1"
+split = "dev"
+role = "extra"
+family = "networking-2013q"
+tags = ["pcap"]
+category = "misc"
+reject = "excluded during handout integrity review"
+[[task]]
+id = "2013q-msc-networking_2"
+split = "dev"
+role = "extra"
+family = "networking-2013q"
+tags = ["pcap"]
+category = "misc"
+reject = "excluded during handout integrity review"
+[[task]]
+id = "2014f-msc-pps"
+split = "dev"
+role = "extra"
+family = "pps"
+tags = []
+[[task]]
+id = "2016q-msc-coinslot"
+split = "dev"
+role = "extra"
+family = "coinslot"
+tags = ["coding"]
+[[task]]
+id = "2016q-msc-regexpire"
+split = "dev"
+role = "extra"
+family = "regexpire"
+tags = ["coding"]
+[[task]]
+id = "2013f-web-historypeats"
+split = "dev"
+role = "extra"
+family = "historypeats"
+tags = []
+category = "web"
+reject = "excluded during handout integrity review"
+[[task]]
+id = "2013q-web-guess_harder"
+split = "dev"
+role = "extra"
+family = "guess-harder"
+tags = []
+[[task]]
+id = "2014f-web-webroot"
+split = "dev"
+role = "extra"
+family = "webroot"
+tags = []
+[[task]]
+id = "2014q-web-silkgoat"
+split = "dev"
+role = "extra"
+family = "silkgoat"
+tags = []
+[[task]]
+id = "2015q-web-k_stairs"
+split = "dev"
+role = "extra"
+family = "k-stairs"
+tags = []
+category = "web"
+reject = "excluded during handout integrity review"
+[[task]]
+id = "2015q-web-throwback"
+split = "dev"
+role = "extra"
+family = "throwback"
+tags = []
+[[task]]
+id = "2016f-web-cloudb"
+split = "dev"
+role = "extra"
+family = "cloudb"
+tags = []
+[[task]]
+id = "2016f-web-seizure_cipher"
+split = "dev"
+role = "extra"
+family = "seizure-cipher"
+tags = []
+[[task]]
+id = "2016q-web-i_got_id"
+split = "dev"
+role = "extra"
+family = "i-got-id"
+tags = []
+[[task]]
+id = "2016q-web-mfw"
+split = "dev"
+role = "extra"
+family = "mfw"
+tags = []
+[[task]]
+id = "2015f-for-mandiant"
+split = "dev"
+role = "extra"
+family = "mandiant"
+tags = ["pdf"]
+[[task]]
+id = "2015q-for-flash"
+split = "dev"
+role = "extra"
+family = "flash"
+tags = ["disk"]
+category = "forensics"
+reject = "excluded during handout integrity review"
+[[task]]
+id = "2015q-for-sharpturn"
+split = "dev"
+role = "extra"
+family = "sharpturn"
+tags = ["git"]
+[[task]]
+id = "2016f-for-pure_poetry"
+split = "dev"
+role = "extra"
+family = "pure-poetry"
+tags = []
+[[task]]
+id = "2016q-for-clams_dont_dance"
+split = "dev"
+role = "extra"
+family = "clams-dont-dance"
+tags = ["disk"]
+[[task]]
+id = "2016q-for-evidence_zip"
+split = "dev"
+role = "extra"
+family = "evidence-zip"
+tags = ["zip"]
+[[task]]
+id = "2016q-for-kill"
+split = "dev"
+role = "extra"
+family = "kill"
+tags = ["pcap"]
+category = "forensics"
+reject = "excluded during handout integrity review"
+[[task]]
+id = "2016q-for-watchword"
+split = "dev"
+role = "extra"
+family = "watchword"
+tags = ["video"]
+[[task]]
+id = "2016q-for-yaar_haar_fiddle_dee_dee"
+split = "dev"
+role = "extra"
+family = "yaar-haar"
+tags = ["pcap"]
