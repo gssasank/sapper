@@ -1,0 +1,736 @@
+"""The controller's HTB client: one synchronous interface, a real adapter over HTB's MCP server, ``none`` and a fake.
+
+``make_client()`` picks ``real`` (default), ``fake`` (``SAPPER_HTB_CLIENT=fake``; tests and drills) or ``none`` (HTB
+MCP disabled: every method raises ``Unavailable``). Each client has ``state`` (``ok`` | ``down`` |
+``mapping_mismatch``) and ``reason`` for the controller to show.
+
+The real adapter uses the ``mcp`` SDK (2.3.0) over Streamable HTTP only, with ``Authorization: Bearer <token>``, a fresh
+session per call (one ``asyncio.run`` each: the controller is threaded), connect 30 s, read 60 s and an overall
+deadline. It calls only the tools named in ``mapping.toml`` (never Join CTF Event) and checks the mapping against
+``tools/list`` before its first call. Every text it raises or returns passes through its ``Redactor``.
+
+``submit`` never raises: it returns ``SubmitResult`` with ``outcome`` ``correct`` | ``incorrect`` (only on an
+unambiguous verdict) | ``not_sent`` (failed before any byte of the ``tools/call`` request left: connect, DNS, TLS or
+pool timeout for that request, 401/403 on the handshake, mapping mismatch, arguments its input schema rejects) |
+``unknown`` (``kind`` ``no_reply``: timeout, transport error, 5xx, 429; or ``unparsed_reply``: ``isError``, another
+result type, a JSON-RPC error, both or neither verdict rule matching). Constructing a ``RealClient`` installs its
+redactor on logging (``redact.install``), so SDK log records never carry the token or a flag.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from email.utils import collapse_rfc2231_value, parsedate_to_datetime
+from pathlib import Path
+from typing import Protocol
+
+from . import mapping as mapping_mod
+from .redact import Redactor, install as install_redaction, strip_url_queries
+from .token import Secret, TokenError, read_token
+
+HTB_MCP_URL = "https://mcp.hackthebox.ai/v1/ctf/mcp/"
+CONNECT_S, READ_S, DEADLINE_S = 30.0, 60.0, 120.0
+DOWNLOAD_CAP = 1 << 30          # 1 GB
+DOWNLOAD_TIMEOUT_S = 120.0      # urllib has one socket timeout for connect and each read
+MAX_REDIRECTS = 3
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+_SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
+
+
+class HTBError(RuntimeError):
+    """An HTB call failed. The text is already redacted and capped."""
+
+    def __init__(self, text: str, retry_after: float | None = None):
+        super().__init__(text)
+        self.retry_after = retry_after
+
+
+class Unavailable(HTBError):
+    """The client cannot talk to HTB at all (client ``none``, no usable token, HTB down)."""
+
+
+class MappingMismatch(HTBError):
+    """The method is disabled: its mapping row does not fit HTB's tools/list (or its verdict rule is bad)."""
+
+
+@dataclass
+class Event:
+    id: int | str | None
+    name: str | None
+    starts_at: str | None = None
+    ends_at: str | None = None
+
+
+@dataclass
+class Challenge:
+    htb_id: int | str | None
+    name: str | None
+    category: str | None
+    description: str | None
+    points: int | None
+    solves: int | None
+    has_container: bool | None
+    has_files: bool | None
+
+
+@dataclass
+class EventDetails:
+    event_id: int | str
+    name: str | None
+    flag_format: str | None
+    challenges: list[Challenge] = field(default_factory=list)
+
+
+@dataclass
+class Team:
+    id: int | str | None
+    name: str | None
+
+
+@dataclass
+class ScoreRow:
+    team: str | None
+    points: int | None
+    rank: int | None
+
+
+@dataclass
+class ContainerStatus:
+    state: str | None
+    target: str | None   # e.g. "IP:PORT"
+
+
+@dataclass
+class SubmitResult:
+    outcome: str            # correct | incorrect | not_sent | unknown
+    kind: str | None        # None | no_reply | unparsed_reply
+    text: str               # redacted, at most 300 characters
+    retry_after: float | None = None
+
+
+class Client(Protocol):
+    kind: str
+    state: str
+    reason: str | None
+    redactor: Redactor
+
+    def tools(self) -> list[dict]: ...
+    def events(self) -> list[Event]: ...
+    def details(self, event_id) -> EventDetails: ...
+    def challenge_solves(self, htb_id) -> int | None: ...
+    def team_solves(self, event_id) -> set: ...
+    def scores(self, event_id) -> list[ScoreRow]: ...
+    def my_teams(self) -> list[Team]: ...
+    def download(self, htb_id, dest_dir) -> list[str]: ...
+    def container_start(self, htb_id) -> ContainerStatus: ...
+    def container_stop(self, htb_id) -> ContainerStatus: ...
+    def container_status(self, htb_id) -> ContainerStatus: ...
+    def submit(self, htb_id, flag: str) -> SubmitResult: ...
+
+
+# --- shared parsing (real adapter; the fake builds the same dataclasses) ---
+
+def _int(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value.strip())
+    return None
+
+
+def _id(value):
+    number = _int(value)
+    return number if number is not None else (str(value) if value not in (None, "") else None)
+
+
+def _bool(value) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "y")
+    return bool(value)
+
+
+def _str(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):  # e.g. a category given as {"name": ...}
+        value = value.get("name", json.dumps(value))
+    return str(value)
+
+
+def retry_after_seconds(value) -> float | None:
+    """A ``Retry-After`` header (seconds or an HTTP date) as seconds from now."""
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+
+
+def safe_name(name, fallback: str) -> str:
+    """A file name of ``[A-Za-z0-9._-]{1,100}`` with no leading dot (else ``fallback``)."""
+    name = os.path.basename(urllib.parse.unquote(str(name or "")).replace("\\", "/"))
+    name = _SAFE_NAME.sub("_", name).lstrip(".")[:100]
+    return name or fallback
+
+
+FLAG_MASK = "\x00flag\x00"  # matches no verdict rule, so a reply that echoes the flag stays unknown
+
+
+def mask_flag(text: str, flag: str | None) -> str:
+    """``text`` with the submitted flag (raw, stripped, JSON-escaped, URL-encoded) replaced by ``FLAG_MASK``, so the
+    flag's own words (say, a flag containing "correct") cannot sway a verdict."""
+    if not flag or not flag.strip():
+        return text
+    forms = {flag, flag.strip()}
+    for form in list(forms):
+        forms |= {json.dumps(form)[1:-1], urllib.parse.quote(form, safe=""), urllib.parse.quote_plus(form, safe="")}
+    for form in sorted(forms, key=len, reverse=True):
+        text = text.replace(form, FLAG_MASK)
+    return text
+
+
+def verdict(rows: mapping_mod.Mapping, payload, text: str, flag: str | None = None) -> str | None:
+    """``correct`` / ``incorrect`` on an unambiguous match of the submit row's rules (typed status key first, else the
+    whole-message rules), with ``flag`` masked out of the reply first; else None."""
+    row = rows.rows["submit"]
+    key = row.get("status_key")
+    if key and isinstance(payload, dict) and mapping_mod.get(payload, key) is not None:
+        value = mapping_mod.get(payload, key)
+        if isinstance(value, bool):
+            return "correct" if value else "incorrect"
+        value = mask_flag(str(value), flag).strip().lower()
+        good = value in {str(v).lower() for v in row.get("correct_values", [])}
+        bad = value in {str(v).lower() for v in row.get("incorrect_values", [])}
+        return "correct" if good and not bad else "incorrect" if bad and not good else None
+    if rows.correct_re is None or rows.incorrect_re is None:
+        return None
+    message = mapping_mod.get(payload, row["message_key"]) if row.get("message_key") and isinstance(payload, dict) else None
+    message = mask_flag(message if isinstance(message, str) else text, flag)
+    good, bad = bool(rows.correct_re.fullmatch(message)), bool(rows.incorrect_re.fullmatch(message))
+    return "correct" if good and not bad else "incorrect" if bad and not good else None
+
+
+# --- downloads ---
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # every redirect comes back as an HTTPError; fetch() decides whether to follow it
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _download_allowed(url: str) -> bool:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "https" or (parts.scheme == "http" and (parts.hostname or "") in LOOPBACK)
+
+
+def fetch(url: str, dest_dir, name: str | None, redactor: Redactor, *, fallback: str = "download",
+          cap_bytes: int = DOWNLOAD_CAP, timeout: float = DOWNLOAD_TIMEOUT_S) -> str:
+    """Download ``url`` into ``dest_dir`` with a plain request (no Authorization header), https only (http only to
+    loopback, for tests), at most 3 redirects, at most ``cap_bytes``, through a unique temp file and an atomic rename.
+    Returns the saved file name. Errors name only the host; the URL is registered with ``redactor``."""
+    redactor.add(url)
+    dest = Path(dest_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    problem, saved = _fetch(url, dest, name, redactor, fallback, cap_bytes, timeout)
+    if problem is not None:  # raised outside every except block, so no exception chain carries the URL
+        raise HTBError(redactor.capped(problem))
+    return saved
+
+
+def _fetch(url, dest, name, redactor, fallback, cap_bytes, timeout) -> tuple[str | None, str | None]:
+    current = url
+    host = urllib.parse.urlsplit(current).hostname or "?"
+    for hop in range(MAX_REDIRECTS + 1):
+        if not _download_allowed(current):
+            return f"download from {host} refused: only https links are fetched", None
+        request = urllib.request.Request(current, headers={"User-Agent": "sapper"})
+        try:
+            response = _OPENER.open(request, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            location = error.headers.get("Location") if error.code in (301, 302, 303, 307, 308) else None
+            error.close()
+            if location is None:
+                return f"download from {host} failed: HTTP {error.code}", None
+            if hop == MAX_REDIRECTS:
+                return f"download from {host} failed: more than {MAX_REDIRECTS} redirects", None
+            current = urllib.parse.urljoin(current, location)
+            redactor.add(current)
+            host = urllib.parse.urlsplit(current).hostname or "?"
+            continue
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            reason = getattr(error, "reason", error)
+            return f"download from {host} failed: {type(reason).__name__}", None
+        try:
+            with response:
+                return _save(response, current, dest, name, fallback, cap_bytes, host)
+        except (OSError, ValueError) as error:
+            return f"download from {host} failed: {type(error).__name__}", None
+    return f"download from {host} failed: more than {MAX_REDIRECTS} redirects", None
+
+
+def _save(response, url, dest: Path, name, fallback, cap_bytes, host) -> tuple[str | None, str | None]:
+    length = _int(response.headers.get("Content-Length"))
+    if length is not None and length > cap_bytes:
+        return f"download from {host} refused: larger than the {cap_bytes}-byte cap", None
+    if not name:
+        disposition = response.headers.get_param("filename", header="Content-Disposition")
+        if isinstance(disposition, tuple):  # an RFC 2231 encoded name
+            disposition = collapse_rfc2231_value(disposition)
+        name = disposition or urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
+    final = safe_name(name, fallback)
+    fd, tmp = tempfile.mkstemp(prefix=".part-", dir=dest)  # O_CREAT|O_EXCL, mode 0600
+    try:
+        total = 0
+        with os.fdopen(fd, "wb") as out:
+            while chunk := response.read(1 << 20):
+                total += len(chunk)
+                if total > cap_bytes:
+                    os.unlink(tmp)
+                    return f"download from {host} refused: larger than the {cap_bytes}-byte cap", None
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+        if length is not None and total != length:  # urllib returns a premature EOF as a short, clean read
+            os.unlink(tmp)
+            return f"download from {host} failed: incomplete ({total} of {length} bytes)", None
+        os.replace(tmp, dest / final)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    return None, final
+
+
+# --- clients ---
+
+class DisabledClient:
+    """No HTB: client ``none``, or a real client without a usable token. Every method raises ``Unavailable``."""
+
+    def __init__(self, kind: str, reason: str, redactor: Redactor | None = None):
+        self.kind, self.state = kind, "down"
+        self.redactor = redactor or Redactor()
+        self.reason = self.redactor.capped(reason)
+
+    def __repr__(self) -> str:
+        return f"<DisabledClient {self.kind}: {self.reason}>"
+
+    def _unavailable(self, *_args, **_kwargs):
+        raise Unavailable(self.reason)
+
+    tools = events = details = challenge_solves = team_solves = scores = my_teams = _unavailable
+    download = container_start = container_stop = container_status = submit = _unavailable
+
+
+class RealClient:
+    kind = "real"
+
+    def __init__(self, token: Secret, *, url: str | None = None, mapping: mapping_mod.Mapping | None = None,
+                 event_id=None, team_id=None, redactor: Redactor | None = None, connect_s: float = CONNECT_S,
+                 read_s: float = READ_S, deadline_s: float = DEADLINE_S, download_cap: int = DOWNLOAD_CAP):
+        self._token = token
+        self.url = url or os.environ.get("SAPPER_HTB_MCP_URL") or HTB_MCP_URL
+        self.mapping = mapping or mapping_mod.load()
+        self.event_id, self.team_id = event_id, team_id
+        self.redactor = redactor or Redactor()
+        self.redactor.add(token.reveal())
+        install_redaction(self.redactor)  # before any transport activity: SDK log records carry tokens and flags
+        self.connect_s, self.read_s, self.deadline_s, self.download_cap = connect_s, read_s, deadline_s, download_cap
+        self._lock = threading.Lock()
+        self._tools: list[dict] | None = None
+        self.checks: dict[str, str | None] = dict(self.mapping.disabled)
+        self.state, self.reason = "ok", None
+        self._set_state()
+
+    def __repr__(self) -> str:
+        return f"<RealClient {self.url} token=<htb token> state={self.state}>"
+
+    def _set_state(self) -> None:
+        problems = [reason for reason in self.checks.values() if reason]
+        if problems:
+            self.state, self.reason = "mapping_mismatch", self.redactor.capped("; ".join(problems))
+        else:
+            self.state, self.reason = "ok", None
+
+    # -- transport --
+
+    async def _session(self, tool: str | None, arguments: dict | None, phase: dict, responses: list,
+                       prelist: bool = False):
+        import httpx2
+        from mcp import ClientSession, types
+        from mcp.client.streamable_http import streamable_http_client
+        from mcp.shared._httpx_utils import create_mcp_http_client
+
+        async def record(response):  # status and Retry-After of each POST, by JSON-RPC method
+            try:
+                method = json.loads(response.request.content or b"null").get("method")
+            except (ValueError, AttributeError, TypeError):
+                method = None
+            responses.append((method, response.status_code, response.headers.get("retry-after")))
+
+        async def list_all(session):
+            tools, cursor = [], None
+            while True:
+                page = await session.list_tools(params=types.PaginatedRequestParams(cursor=cursor) if cursor else None)
+                tools.extend(page.tools)
+                cursor = page.next_cursor
+                if not cursor:
+                    return tools
+
+        http = create_mcp_http_client(headers={"Authorization": f"Bearer {self._token.reveal()}"},
+                                      timeout=httpx2.Timeout(self.connect_s, read=self.read_s))
+        http.event_hooks = {"request": [], "response": [record]}
+        http._transport = _Boundary(http._transport, phase)  # every request goes through _transport or a mount
+        http._mounts = {pattern: _Boundary(t, phase) if t is not None else None for pattern, t in http._mounts.items()}
+        async with http:
+            async with streamable_http_client(self.url, http_client=http) as (read, write):
+                async with ClientSession(read, write, read_timeout_seconds=self.read_s) as session:
+                    await session.initialize()
+                    if tool is None:
+                        return await list_all(session)
+                    if prelist:  # call_tool lists tools after the reply to check output schemas; do it before send
+                        await list_all(session)
+                    return await session.call_tool(tool, arguments)  # _Boundary sets phase["sent"]
+
+    def _run(self, tool, arguments, phase, responses, prelist: bool = False):
+        return asyncio.run(asyncio.wait_for(self._session(tool, arguments, phase, responses, prelist), self.deadline_s))
+
+    def _describe(self, error: BaseException, responses: list) -> str:
+        leaves, stack = [], [error]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, BaseExceptionGroup):
+                stack.extend(item.exceptions)
+            else:
+                leaves.append(item)
+        parts = []
+        for leaf in leaves:
+            text = f"{type(leaf).__name__}: {leaf}".rstrip(": ") if str(leaf) else type(leaf).__name__
+            if text not in parts:
+                parts.append(text)
+        statuses = [s for _m, s, _r in responses if s >= 400]
+        prefix = f"HTTP {statuses[-1]}; " if statuses else ""
+        return self.redactor.capped(f"HTB call failed: {prefix}{'; '.join(parts)}")
+
+    # -- tools and the mapping check --
+
+    def tools(self) -> list[dict]:
+        responses: list = []
+        try:
+            raw = self._run(None, None, {}, responses)
+        except (Exception, asyncio.CancelledError) as error:
+            text = self._describe(error, responses)
+            with self._lock:
+                self.state, self.reason = "down", text
+            raise HTBError(text) from None
+        tools = [strip_url_queries(self.redactor.redact_obj({"name": t.name, "description": t.description,
+                                                             "input_schema": t.input_schema})) for t in raw]
+        with self._lock:
+            self._tools = tools
+            self.checks = mapping_mod.check(self.mapping, tools)
+            self._set_state()
+        return tools
+
+    def _ready(self, method: str) -> dict:
+        """The method's mapping row, after the tools/list check; raises if the method is disabled."""
+        if method not in mapping_mod.PARAMS:
+            raise HTBError(self.redactor.capped(f"{method!r} is not an HTB client method"))  # Join CTF Event and raw tools are never called
+        if method in self.mapping.disabled:  # disabled when the mapping was loaded: no need to ask HTB
+            raise MappingMismatch(self.mapping.disabled[method])
+        if self._tools is None:
+            self.tools()
+        reason = self.checks.get(method)
+        if reason:
+            raise MappingMismatch(reason)
+        return self.mapping.rows[method]
+
+    def _validate(self, method: str, arguments: dict) -> None:
+        """Refuse arguments that HTB's advertised input schema rejects (types included), before anything is sent."""
+        import jsonschema
+        from referencing import Registry
+        from referencing.exceptions import Unresolvable
+
+        tool = self.mapping.rows[method]["tool"]
+        offered = next((t for t in self._tools or [] if t.get("name") == tool), None)
+        schema = (offered or {}).get("input_schema") or {}
+        try:
+            cls = jsonschema.validators.validator_for(schema)
+            cls.check_schema(schema)
+            # An explicit empty registry, as the SDK does for output schemas: a $ref resolves within the schema
+            # document (and the bundled metaschemas) or not at all, never by fetching a URL.
+            error = jsonschema.exceptions.best_match(cls(schema, registry=Registry()).iter_errors(arguments))
+        except jsonschema.exceptions.SchemaError:
+            raise MappingMismatch(mapping_mod.mismatch(method, tool, "its input schema is not valid JSON Schema")) from None
+        except Unresolvable:
+            raise MappingMismatch(mapping_mod.mismatch(method, tool, "its input schema has an unresolvable $ref")) from None
+        except Exception as failure:  # any other validator-side failure: refuse, never raise out of submit()
+            what = f"its input schema could not be checked ({type(failure).__name__})"
+            raise MappingMismatch(mapping_mod.mismatch(method, tool, what)) from None
+        if error is not None:  # name the argument and the rule, never the value (it may be the flag)
+            where = ".".join(str(p) for p in error.absolute_path)
+            rule = f"{error.validator} {json.dumps(error.validator_value, default=str)}"
+            what = f"argument {where!r} fails its input schema ({rule})" if where else f"arguments fail its input schema ({error.validator})"
+            raise MappingMismatch(self.redactor.capped(mapping_mod.mismatch(method, tool, what)))
+
+    def _arguments(self, method: str, values: dict) -> dict:
+        row = self.mapping.rows[method]
+        arguments = {row["args"][name]: value for name, value in values.items()}
+        for name, htb_name in row.get("context", {}).items():
+            if name == "event_id":
+                if self.event_id is None:
+                    raise HTBError(self.redactor.capped(f"{method} needs the event id; the controller has not set it"))
+                arguments[htb_name] = self.event_id
+            else:
+                arguments[htb_name] = self._team_id()
+        self._validate(method, arguments)
+        return arguments
+
+    def _team_id(self):
+        if self.team_id is None:
+            teams = self.my_teams()
+            if len(teams) != 1:
+                raise HTBError(self.redactor.capped(f"cannot tell the team: Get My Teams lists {len(teams)} team(s)"))
+            self.team_id = teams[0].id
+        return self.team_id
+
+    @staticmethod
+    def _payload(result) -> tuple[object, str]:
+        texts = [c.text for c in result.content or [] if getattr(c, "type", None) == "text"]
+        text = "\n".join(texts)
+        if result.structured_content is not None:
+            return result.structured_content, text
+        if len(texts) == 1:
+            try:
+                return json.loads(texts[0]), text
+            except ValueError:
+                pass
+        return text, text
+
+    def _call(self, method: str, **values):
+        """Call the method's mapped tool; the parsed reply (structuredContent, else JSON text, else text)."""
+        from mcp import types
+
+        row = self._ready(method)
+        arguments = self._arguments(method, values)
+        responses: list = []
+        try:
+            result = self._run(row["tool"], arguments, {}, responses)
+        except (Exception, asyncio.CancelledError) as error:
+            retry = next((retry_after_seconds(r) for _m, s, r in reversed(responses) if r), None)
+            raise HTBError(self._describe(error, responses), retry) from None
+        if not isinstance(result, types.CallToolResult) or result.is_error:
+            raise HTBError(self.redactor.capped(f"{method}: HTB answered with an error or an unexpected result"))
+        return self._payload(result)[0]
+
+    def _list(self, method: str, payload) -> list[dict]:
+        row = self.mapping.rows[method]
+        items = mapping_mod.get(payload, row.get("list", ""))
+        if not isinstance(items, list):
+            raise HTBError(self.redactor.capped(f"{method}: unexpected reply (no list at {row.get('list', '')!r})"))
+        return [item for item in items if isinstance(item, dict)]
+
+    def _fields(self, method: str, item: dict) -> dict:
+        return {ours: mapping_mod.get(item, theirs) for ours, theirs in self.mapping.rows[method]["fields"].items()}
+
+    def _text(self, value) -> str | None:
+        return None if value is None else self.redactor.redact(_str(value))
+
+    # -- the interface --
+
+    def events(self) -> list[Event]:
+        out = []
+        for item in self._list("events", self._call("events")):
+            f = self._fields("events", item)
+            out.append(Event(_id(f.get("id")), self._text(f.get("name")), self._text(f.get("starts_at")),
+                             self._text(f.get("ends_at"))))
+        return out
+
+    def details(self, event_id) -> EventDetails:
+        payload = self._call("details", event_id=event_id)
+        row = self.mapping.rows["details"]
+        challenges = mapping_mod.get(payload, row["challenges"])
+        if not isinstance(challenges, list):
+            raise HTBError(self.redactor.capped(f"details: unexpected reply (no list at {row['challenges']!r})"))
+        out = []
+        for item in (c for c in challenges if isinstance(c, dict)):
+            f = self._fields("details", item)
+            out.append(Challenge(_id(f.get("htb_id")), self._text(f.get("name")), self._text(f.get("category")),
+                                 self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
+                                 _bool(f.get("has_container")), _bool(f.get("has_files"))))
+        flag_format = mapping_mod.get(payload, row.get("flag_format", "")) if row.get("flag_format") else None
+        return EventDetails(event_id, self._text(mapping_mod.get(payload, row.get("name", ""))) if row.get("name") else None,
+                            self._text(flag_format) if flag_format else None, out)
+
+    def challenge_solves(self, htb_id) -> int | None:
+        value = mapping_mod.get(self._call("challenge_solves", htb_id=htb_id), self.mapping.rows["challenge_solves"]["count"])
+        return len(value) if isinstance(value, list) else _int(value)
+
+    def team_solves(self, event_id) -> set:
+        items = self._list("team_solves", self._call("team_solves", event_id=event_id))
+        return {i for i in (_id(self._fields("team_solves", item).get("htb_id")) for item in items) if i is not None}
+
+    def scores(self, event_id) -> list[ScoreRow]:
+        out = []
+        for item in self._list("scores", self._call("scores", event_id=event_id)):
+            f = self._fields("scores", item)
+            out.append(ScoreRow(self._text(f.get("team")), _int(f.get("points")), _int(f.get("rank"))))
+        return out
+
+    def my_teams(self) -> list[Team]:
+        return [Team(_id(f.get("id")), self._text(f.get("name")))
+                for f in (self._fields("my_teams", item) for item in self._list("my_teams", self._call("my_teams")))]
+
+    def download(self, htb_id, dest_dir) -> list[str]:
+        payload = self._call("download", htb_id=htb_id)
+        row = self.mapping.rows["download"]
+        url = mapping_mod.get(payload, row["url"])
+        if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+            raise HTBError(self.redactor.capped("download: no link in HTB's reply"))
+        self.redactor.add(url)
+        name = mapping_mod.get(payload, row["filename"]) if row.get("filename") else None
+        return [fetch(url, dest_dir, name if isinstance(name, str) else None, self.redactor,
+                      fallback=safe_name(f"htb-{htb_id}", "download"), cap_bytes=self.download_cap)]
+
+    def _container(self, method: str, htb_id) -> ContainerStatus:
+        payload = self._call(method, htb_id=htb_id)
+        row = self.mapping.rows[method]
+        state = mapping_mod.get(payload, row["state"]) if row.get("state") else None
+        target = mapping_mod.get(payload, row["target"]) if row.get("target") else None
+        if target is None and row.get("host"):
+            host = mapping_mod.get(payload, row["host"])
+            port = mapping_mod.get(payload, row["port"]) if row.get("port") else None
+            target = f"{host}:{port}" if host and port else host
+        return ContainerStatus(self._text(state), self._text(target) if target else None)
+
+    def container_start(self, htb_id) -> ContainerStatus:
+        return self._container("container_start", htb_id)
+
+    def container_stop(self, htb_id) -> ContainerStatus:
+        return self._container("container_stop", htb_id)
+
+    def container_status(self, htb_id) -> ContainerStatus:
+        return self._container("container_status", htb_id)
+
+    def submit(self, htb_id, flag: str) -> SubmitResult:
+        from mcp import types
+
+        self.redactor.add(flag)
+        try:  # everything before the tools/call request leaves: not_sent
+            row = self._ready("submit")
+            arguments = self._arguments("submit", {"htb_id": htb_id, "flag": flag})
+        except HTBError as error:
+            return SubmitResult("not_sent", None, self.redactor.capped(str(error)), error.retry_after)
+        phase, responses = {"sent": False}, []
+        try:
+            result = self._run(row["tool"], arguments, phase, responses, prelist=True)
+        except (Exception, asyncio.CancelledError) as error:
+            text = self._describe(error, responses)
+            if not phase["sent"]:
+                return SubmitResult("not_sent", None, text, None)
+            calls = [(s, r) for m, s, r in responses if m == "tools/call"]
+            status, retry = calls[-1] if calls else (None, None)
+            timed_out = _has(error, (TimeoutError, asyncio.TimeoutError)) or "timed out" in text
+            no_reply = status is None or status >= 500 or status in (401, 403, 429) or timed_out
+            return SubmitResult("unknown", "no_reply" if no_reply else "unparsed_reply", text, retry_after_seconds(retry))
+        if not isinstance(result, types.CallToolResult):
+            return SubmitResult("unknown", "unparsed_reply", "HTB answered with an unexpected result type")
+        payload, text = self._payload(result)
+        if result.is_error:
+            return SubmitResult("unknown", "unparsed_reply", self.redactor.capped(f"HTB reported an error: {text}"))
+        outcome = verdict(self.mapping, payload, text, flag)
+        message = mapping_mod.get(payload, row["message_key"]) if row.get("message_key") and isinstance(payload, dict) else None
+        shown = message if isinstance(message, str) else text
+        if outcome is None:
+            return SubmitResult("unknown", "unparsed_reply", self.redactor.capped(f"no clear verdict: {shown}"))
+        return SubmitResult(outcome, None, self.redactor.capped(shown))
+
+
+class _Boundary:
+    """An httpx2 transport wrapper that decides whether the submit ``tools/call`` request may have left.
+
+    ``phase["sent"]`` turns true once a ``tools/call`` request has reached the inner transport, unless that attempt
+    failed while establishing its connection (connect error, connect timeout, pool timeout: no byte of it was
+    written). Any other outcome (a response, a write or read error, a cancel) may have transmitted it; a redirect hop
+    follows a request that was sent, so ``sent`` never goes back to false."""
+
+    def __init__(self, inner, phase: dict):
+        self._inner, self._phase = inner, phase
+
+    async def handle_async_request(self, request):
+        is_call = False
+        if request.method == "POST":
+            try:
+                is_call = json.loads(request.content).get("method") == "tools/call"
+            except Exception:  # cannot tell: assume it is the submission
+                is_call = True
+        if not is_call:
+            return await self._inner.handle_async_request(request)
+        import httpx2
+
+        try:
+            response = await self._inner.handle_async_request(request)
+        except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout):
+            raise
+        except BaseException:
+            self._phase["sent"] = True
+            raise
+        self._phase["sent"] = True
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    async def __aenter__(self):
+        await self._inner.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self._inner.__aexit__(*exc)
+
+
+def _has(error: BaseException, types_: tuple) -> bool:
+    if isinstance(error, types_):
+        return True
+    if isinstance(error, BaseExceptionGroup):
+        return any(_has(e, types_) for e in error.exceptions)
+    return False
+
+
+def make_client(kind: str | None = None, **options) -> Client:
+    """``real`` (default), ``fake`` (or ``SAPPER_HTB_CLIENT=fake``) or ``none``. A real client without a usable token
+    file comes back as a ``DisabledClient`` in state ``down`` whose reason names the file and the fix."""
+    kind = kind or os.environ.get("SAPPER_HTB_CLIENT") or "real"
+    if kind == "none":
+        return DisabledClient("none", "HTB MCP is disabled (client none)")
+    if kind == "fake":
+        from .fake import FakeClient
+        return FakeClient(**options)
+    if kind != "real":
+        raise ValueError(f"unknown HTB client {kind!r} (real, fake or none)")
+    try:
+        token = read_token()
+    except TokenError as error:
+        return DisabledClient("real", str(error))
+    return RealClient(token, **options)

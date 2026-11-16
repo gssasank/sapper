@@ -1,5 +1,5 @@
 """The ``sapper`` command: ``prepare``, ``list``, ``run``, ``eval``, ``watch``, ``report``, ``results``, ``langfuse-export``,
-``kits check``, ``doctor``.
+``kits check``, ``uptake``, ``htb``, ``doctor``.
 Run it as ``uv run sapper ...``."""
 
 from __future__ import annotations
@@ -194,6 +194,83 @@ def _uptake_run(args) -> int:
     return up.run(out, args.cell, args.full_window, args.concurrency)
 
 
+HTB_INFO = {"events": None, "my_teams": None, "details": "event", "scores": "event", "team_solves": "event",
+            "challenge_solves": "challenge", "container_status": "challenge"}
+
+
+def _write_private(path: Path, data) -> None:
+    """JSON at ``path`` with mode 0600, through a temp file and a rename (folder created 0700 if missing)."""
+    import os
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as out:
+            json.dump(data, out, indent=1)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _htb_tools(args) -> int:
+    """Print HTB's tools/list (redacted) and the mapping check per method. Changes nothing at HTB."""
+    import time
+
+    from .htb import client as htb_client, mapping, redact
+
+    saved = paths.data_dir() / "runs" / "htb" / "htb-tools.json"
+    if args.refresh or not saved.is_file():
+        client = htb_client.make_client()
+        redact.install(client.redactor)
+        tools = client.tools()
+        _write_private(saved, {"fetched_at": time.time(), "client": client.kind, "url": getattr(client, "url", None),
+                               "tools": tools})
+    else:
+        tools = json.loads(saved.read_text())["tools"]
+    print(json.dumps(tools, indent=2))
+    print(f"saved: {saved}", file=sys.stderr)
+    print("mapping check:", file=sys.stderr)
+    for method, reason in mapping.check(mapping.load(), tools).items():
+        print(f"  {method:18} {reason or 'ok'}", file=sys.stderr)
+    return 0
+
+
+def _project(value, redactor):
+    """A dataclass result as plain JSON: listed fields only, strings redacted and capped."""
+    import dataclasses
+
+    if dataclasses.is_dataclass(value):
+        return {f.name: _project(getattr(value, f.name), redactor) for f in dataclasses.fields(value)}
+    if isinstance(value, (list, tuple, set)):
+        items = sorted(value, key=str) if isinstance(value, set) else value
+        return [_project(v, redactor) for v in items]
+    if isinstance(value, str):
+        return redactor.capped(value)
+    return value if value is None or isinstance(value, (bool, int, float)) else redactor.capped(str(value))
+
+
+def _htb_info(args) -> int:
+    """A read-only HTB view as JSON (a safe projection). Changes nothing at HTB."""
+    from .htb import client as htb_client, redact
+
+    needs = HTB_INFO[args.what]
+    if needs and args.id is None:
+        raise ValueError(f"htb info {args.what} needs --id <{needs} id>")
+    ident = htb_client._id(args.id) if args.id is not None else None
+    client = htb_client.make_client()
+    redact.install(client.redactor)
+    if needs == "event":
+        client.event_id = ident
+    result = getattr(client, args.what)(ident) if needs else getattr(client, args.what)()
+    print(json.dumps(_project(result, client.redactor), indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sapper", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -300,6 +377,16 @@ def main(argv: list[str] | None = None) -> int:
     p = up_sub.add_parser("summary", help="print and write a study folder's summary.md")
     p.add_argument("out")
     p.set_defaults(func=lambda a: (print(_uptake().summary(Path(a.out))), 0)[1])
+
+    p = sub.add_parser("htb", help="Hack The Box: read-only views through HTB's MCP server (Plan 008)")
+    htb_sub = p.add_subparsers(dest="htb_command", required=True)
+    p = htb_sub.add_parser("tools", help="HTB's tools/list (redacted) and the mapping check; saved in runs/htb/htb-tools.json")
+    p.add_argument("--refresh", action="store_true", help="ask HTB again (default: the saved copy, if there is one)")
+    p.set_defaults(func=_htb_tools)
+    p = htb_sub.add_parser("info", help="a read-only view as JSON (listed fields only, redacted)")
+    p.add_argument("what", choices=list(HTB_INFO))
+    p.add_argument("--id", default=None, help="the event id (details, scores, team_solves) or challenge id")
+    p.set_defaults(func=_htb_info)
 
     p = sub.add_parser("doctor", help="check that the machine is ready")
     p.add_argument("--agent", default=None, help="make this agent's checks required")

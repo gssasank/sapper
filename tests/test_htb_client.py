@@ -1,0 +1,798 @@
+"""The HTB client (Plan 008 §4): real adapter against a loopback MCP stub, mapping, token, redaction, downloads, fake.
+
+Offline: the stub is the SDK's own MCPServer over Streamable HTTP on 127.0.0.1, the download host a loopback HTTP
+server. The token is a synthetic canary in a temp file.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import socket
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import TypedDict
+
+import pytest
+import uvicorn
+from mcp.server.mcpserver import MCPServer
+
+from sapper import cli
+from sapper.htb import client as hc, fake, mapping, redact
+from sapper.htb.token import Secret, TokenError, read_token
+
+CANARY_TOKEN = "canary-tok-7f3e9a1c55d04b2e"
+CANARY_FLAG = "HTB{canary_flag_d41d8cd98f}"
+CANARY_SIG = "canarysig0b1c2d3e4f5a"
+MCP_PATH = "/v1/ctf/mcp/"
+
+
+class Verdict(TypedDict):
+    status: str
+    message: str
+
+
+@pytest.fixture(autouse=True)
+def _never_htb(monkeypatch):
+    """Belt and braces: a client built without an explicit URL points at a closed loopback port, never at HTB."""
+    monkeypatch.setenv("SAPPER_HTB_MCP_URL", f"http://127.0.0.1:{free_port()}{MCP_PATH}")
+    monkeypatch.delenv("SAPPER_HTB_CLIENT", raising=False)
+
+
+# --- loopback stubs ---
+
+class Stub:
+    """An MCPServer with the given tools behind an ASGI wrapper that records requests and injects HTTP faults."""
+
+    def __init__(self, tools: dict, descriptions: dict | None = None):
+        server = MCPServer("htb-stub")
+        for name, fn in tools.items():
+            server.tool(name=name, description=(descriptions or {}).get(name, f"stub {name}"))(fn)
+        app = server.streamable_http_app(streamable_http_path=MCP_PATH, json_response=True, stateless_http=True)
+        self.fault = None      # None | 500 | 429 | "slow" | "reject" (401 on everything)
+        self.auth, self.calls = [], []
+        stub = self
+
+        async def wrapper(scope, receive, send):
+            if scope["type"] != "http":
+                return await app(scope, receive, send)
+            headers = dict(scope["headers"])
+            stub.auth.append(headers.get(b"authorization", b"").decode())
+            messages, body, more = [], b"", True
+            while more:
+                message = await receive()
+                messages.append(message)
+                body += message.get("body", b"")
+                more = message.get("more_body", False)
+            try:
+                rpc = json.loads(body or b"null")
+            except ValueError:
+                rpc = None
+            is_call = isinstance(rpc, dict) and rpc.get("method") == "tools/call"
+            if is_call:
+                stub.calls.append(rpc["params"])
+            if stub.fault == "reject":
+                return await _plain(send, 401, b"unauthorised")
+            if is_call and stub.fault in (500, 429):
+                extra = [(b"retry-after", b"7")] if stub.fault == 429 else []
+                return await _plain(send, stub.fault, b"boom " + CANARY_TOKEN.encode(), extra)
+            if is_call and stub.fault == "slow":
+                await asyncio.sleep(2)
+            replay = iter(messages)
+
+            async def again():
+                try:
+                    return next(replay)
+                except StopIteration:
+                    return await receive()
+            return await app(scope, again, send)
+
+        self.port = free_port()
+        config = uvicorn.Config(wrapper, host="127.0.0.1", port=self.port, log_level="warning", lifespan="on",
+                                timeout_graceful_shutdown=1)
+        self.server = uvicorn.Server(config)
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        deadline = time.time() + 10
+        while not self.server.started:
+            assert time.time() < deadline, "stub did not start"
+            time.sleep(0.02)
+        self.url = f"http://127.0.0.1:{self.port}{MCP_PATH}"
+
+    def called(self, name):
+        return [c for c in self.calls if c.get("name") == name]
+
+    def close(self):
+        self.server.should_exit = True
+        self.thread.join(timeout=5)
+
+
+async def _plain(send, status, body, extra=()):
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"text/plain"), *extra]})
+    await send({"type": "http.response.body", "body": body})
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Downloads:
+    """A loopback file host: records request headers; serves, redirects, refuses and over-serves."""
+
+    def __init__(self):
+        self.headers = []
+        host = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                host.headers.append(dict(self.headers))
+                path = self.path.split("?")[0]
+                if path.startswith("/hop/"):  # /hop/<n>/<name>: redirect n more times, then serve
+                    n, name = path.split("/")[2], path.split("/")[3]
+                    nxt = f"/hop/{int(n) - 1}/{name}?sig={CANARY_SIG}" if int(n) > 1 else f"/file/{name}?sig={CANARY_SIG}"
+                    return self._redirect(nxt)
+                if path == "/to-http":
+                    return self._redirect(f"http://example.invalid/x?sig={CANARY_SIG}")
+                if path.startswith("/file/"):
+                    return self._send(200, b"PK\x03\x04 challenge files")
+                if path == "/disposition":
+                    return self._send(200, b"data", [("Content-Disposition", 'attachment; filename="../../.evil name.zip"')])
+                if path == "/big":
+                    return self._send(200, b"x" * 5000)
+                if path == "/short":  # advertises 12 bytes, delivers 3, then hangs up
+                    self.send_response(200)
+                    self.send_header("Content-Length", "12")
+                    self.end_headers()
+                    self.wfile.write(b"abc")
+                    self.close_connection = True
+                    return None
+                if path == "/big-chunked":  # no Content-Length: the cap must hold while streaming
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"y" * 5000)
+                    self.close_connection = True
+                    return None
+                return self._send(404, b"nope")
+
+            def _redirect(self, location):
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def _send(self, code, body, headers=()):
+                self.send_response(code)
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.thread.join(timeout=5)
+
+
+def default_tools(dl_url="http://127.0.0.1:9", extra=None):
+    """Tools with the mapping's assumed names and arguments."""
+
+    def list_ctf_events() -> dict:
+        return {"data": [{"id": 1, "name": "Drill", "start_date": "2026-11-20", "end_date": "2026-11-21"}]}
+
+    def retrieve_ctf(id: int) -> dict:
+        return {"name": "Drill", "flag_format": "HTB{...}", "challenges": [
+            {"id": 101, "name": "Web 1", "category": {"name": "Web"}, "description": "find it", "points": "100",
+             "solves": 4, "has_docker": 1, "has_download": True},
+            {"id": 102, "name": "Crypto 1", "category": "Crypto", "description": "math", "points": None,
+             "solves": None, "has_docker": False, "has_download": "true"}]}
+
+    def get_challenge_solves(challenge_id: int) -> dict:
+        return {"solves": [{"team": "a"}, {"team": "b"}]}
+
+    def get_team_solves(ctf_id: int, team_id: int) -> dict:
+        return {"data": [{"challenge_id": 101}]}
+
+    def get_ctf_scores(id: int) -> dict:
+        return {"data": [{"name": "sapper", "points": 100, "position": 1}]}
+
+    def get_my_teams() -> dict:
+        return {"data": [{"id": 7, "name": "sapper"}]}
+
+    def get_download_link(challenge_id: int) -> dict:
+        return {"url": f"{dl_url}/hop/2/web1.zip?sig={CANARY_SIG}", "filename": "../web 1.zip"}
+
+    def start_container(challenge_id: int) -> dict:
+        return {"status": "running", "ip": "10.10.0.5", "port": 31337}
+
+    def stop_container(challenge_id: int) -> dict:
+        return {"status": "stopped"}
+
+    def container_status(challenge_id: int) -> dict:
+        return {"status": "running", "target": "10.10.0.5:31337"}
+
+    def submit_flag(challenge_id: int, flag: str, ctf_id: int) -> Verdict:
+        good = flag == "HTB{right}"
+        return {"status": "correct" if good else "incorrect", "message": "Correct flag!" if good else "Incorrect flag"}
+
+    tools = {f.__name__: f for f in (list_ctf_events, retrieve_ctf, get_challenge_solves, get_team_solves,
+                                     get_ctf_scores, get_my_teams, get_download_link, start_container,
+                                     stop_container, container_status, submit_flag)}
+    tools.update(extra or {})
+    return tools
+
+
+@pytest.fixture
+def stubs():
+    made = []
+
+    def make(tools, **kwargs):
+        stub = Stub(tools, **kwargs)
+        made.append(stub)
+        return stub
+    yield make
+    for stub in made:
+        stub.close()
+
+
+@pytest.fixture
+def downloads():
+    host = Downloads()
+    yield host
+    host.close()
+
+
+def real(url, **kwargs):
+    kwargs.setdefault("event_id", 1)
+    return hc.RealClient(Secret(CANARY_TOKEN), url=url, **kwargs)
+
+
+def custom_mapping(tmp_path, **submit):
+    """The packaged mapping with the submit row's keys replaced."""
+    import tomllib
+    data = tomllib.loads(mapping.MAPPING_FILE.read_text())
+    data["submit"].update(submit)
+    data["submit"] = {k: v for k, v in data["submit"].items() if v is not None}
+    lines = []
+    for method, row in data.items():
+        lines.append(f"[{method}]")
+        for key, value in row.items():
+            if isinstance(value, dict):
+                value = "{ " + ", ".join(f"{k} = {json.dumps(v)}" for k, v in value.items()) + " }"
+            else:
+                value = json.dumps(value)
+            lines.append(f"{key} = {value}")
+    path = tmp_path / "mapping.toml"
+    path.write_text("\n".join(lines) + "\n")
+    return mapping.load(path)
+
+
+# --- tests ---
+
+def test_real_client_against_stub(stubs, downloads, tmp_path):
+    stub = stubs(default_tools(downloads.url), descriptions={"submit_flag": f"Submit a flag (key {CANARY_TOKEN})"})
+    client = real(stub.url)
+    assert repr(client).count("<htb token>") == 1 and CANARY_TOKEN not in repr(client)
+    tools = client.tools()
+    assert {t["name"] for t in tools} >= {"submit_flag", "retrieve_ctf"}
+    submit_tool = next(t for t in tools if t["name"] == "submit_flag")
+    assert CANARY_TOKEN not in json.dumps(tools) and "[redacted]" in submit_tool["description"]
+    assert set(submit_tool["input_schema"]["properties"]) == {"challenge_id", "flag", "ctf_id"}
+    assert client.state == "ok" and all(v is None for v in client.checks.values())
+    assert stub.auth and all(a == f"Bearer {CANARY_TOKEN}" for a in stub.auth)
+
+    assert client.events() == [hc.Event(1, "Drill", "2026-11-20", "2026-11-21")]
+    details = client.details(1)
+    assert details.flag_format == "HTB{...}" and details.name == "Drill"
+    assert details.challenges[0] == hc.Challenge(101, "Web 1", "Web", "find it", 100, 4, True, True)
+    assert details.challenges[1] == hc.Challenge(102, "Crypto 1", "Crypto", "math", None, None, False, True)
+    assert client.challenge_solves(101) == 2
+    assert client.team_solves(1) == {101}
+    assert stub.called("get_team_solves")[-1]["arguments"] == {"ctf_id": 1, "team_id": 7}  # team from Get My Teams
+    assert client.scores(1) == [hc.ScoreRow("sapper", 100, 1)]
+    assert client.my_teams() == [hc.Team(7, "sapper")]
+    assert client.container_start(101) == hc.ContainerStatus("running", "10.10.0.5:31337")
+    assert client.container_status(101) == hc.ContainerStatus("running", "10.10.0.5:31337")
+    assert client.container_stop(101) == hc.ContainerStatus("stopped", None)
+    assert client.download(101, tmp_path / "files") == ["web_1.zip"]
+    assert (tmp_path / "files" / "web_1.zip").read_bytes().startswith(b"PK")
+
+    wrong = client.submit(101, "HTB{wrong}")
+    assert (wrong.outcome, wrong.kind, wrong.text) == ("incorrect", None, "Incorrect flag")
+    right = client.submit(101, "HTB{right}")
+    assert (right.outcome, right.kind) == ("correct", None)
+    assert stub.called("submit_flag")[-1]["arguments"] == {"challenge_id": 101, "flag": "HTB{right}", "ctf_id": 1}
+
+
+def test_outcome_phases(stubs, tmp_path):
+    # Unreachable: nothing left, so not_sent.
+    result = real(f"http://127.0.0.1:{free_port()}{MCP_PATH}", connect_s=2).submit(101, "HTB{x}")
+    assert (result.outcome, result.kind) == ("not_sent", None) and "ConnectError" in result.text
+
+    state = {"reply": None, "raise": False}
+
+    def submit_flag(challenge_id: int, flag: str, ctf_id: int) -> dict:
+        if state["raise"]:
+            raise RuntimeError("database on fire")
+        return state["reply"] or {"status": "incorrect", "message": "Incorrect flag"}
+
+    stub = stubs(default_tools(extra={"submit_flag": submit_flag}))
+    stub.fault = "reject"  # 401 on the handshake
+    assert real(stub.url).submit(101, "HTB{x}").outcome == "not_sent"
+    stub.fault = None
+
+    client = real(stub.url, read_s=0.5, deadline_s=10)
+    client.tools()
+    for fault, retry in ((500, None), (429, 7.0), ("slow", None)):
+        stub.fault = fault
+        before = len(stub.called("submit_flag"))
+        result = client.submit(101, "HTB{x}")
+        assert (result.outcome, result.kind) == ("unknown", "no_reply"), (fault, result)
+        assert result.retry_after == retry
+        assert len(stub.called("submit_flag")) == before + 1
+    stub.fault = None
+    time.sleep(2)  # let the slow call drain
+
+    state["raise"] = True
+    result = client.submit(101, "HTB{x}")
+    assert (result.outcome, result.kind) == ("unknown", "unparsed_reply") and "reported an error" in result.text
+    state["raise"] = False
+
+    # Regex rules only (no status key in the reply): neither, then both.
+    overlapping = custom_mapping(tmp_path, correct_when=r"^ok(?: no)?$", incorrect_when=r"^(?:ok )?no$",
+                                 correct_examples=["ok"], incorrect_examples=["no"])
+    client = real(stub.url, mapping=overlapping)
+    state["reply"] = {"message": "Something happened"}
+    assert (client.submit(101, "HTB{x}").kind) == "unparsed_reply"
+    state["reply"] = {"message": "ok no"}
+    assert (client.submit(101, "HTB{x}").kind) == "unparsed_reply"
+    state["reply"] = {"message": "ok"}
+    assert client.submit(101, "HTB{x}").outcome == "correct"
+    state["reply"] = {"status": "pending"}  # a typed key with an unknown value
+    assert client.submit(101, "HTB{x}").kind == "unparsed_reply"
+
+
+def test_mapping_mismatch(stubs, tmp_path):
+    def submit_flag(challenge_id: int, flag: str) -> dict:   # no ctf_id
+        return {"status": "correct"}
+
+    def container_status(challenge_id: int, region: str) -> dict:   # requires an argument we do not send
+        return {"status": "running"}
+
+    tools = default_tools(extra={"submit_flag": submit_flag, "container_status": container_status})
+    del tools["get_ctf_scores"]
+    stub = stubs(tools)
+    client = real(stub.url)
+    with pytest.raises(hc.MappingMismatch, match="^mapping mismatch: scores → get_ctf_scores: not offered"):
+        client.scores(1)
+    with pytest.raises(hc.MappingMismatch, match="^mapping mismatch: container_status → container_status: it requires argument 'region'"):
+        client.container_status(101)
+    result = client.submit(101, "HTB{right}")
+    assert result.outcome == "not_sent"
+    assert result.text.startswith("mapping mismatch: submit → submit_flag: argument 'ctf_id' is not in its input schema")
+    assert not stub.called("submit_flag") and not stub.called("container_status")
+    assert client.state == "mapping_mismatch" and "scores" in client.reason
+    assert client.events()[0].name == "Drill"  # the others still work
+    assert client.container_start(101).state == "running"
+
+    # A bad verdict rule disables submit at load, before any call.
+    for rules, why in ((dict(correct_when=r"correct"), "not anchored"),
+                       (dict(correct_when=r"(?is)^.*(correct|solved).*$"), "has a wildcard"),
+                       (dict(correct_when=r"(?i)^(?:correct flag!|congratulations! challenge solved\.|incorrect flag)$"),
+                        "also matches the other rule's example"),
+                       (dict(correct_when=r"(?i)^(?:correct flag!|congratulations! challenge solved\.|challenge not solved)$"),
+                        "matches the unknown example"),
+                       (dict(correct_when=r"^(unclosed$"), "does not compile"),
+                       (dict(correct_when=None), "both rules are needed")):
+        bad = custom_mapping(tmp_path, **rules)
+        assert why in bad.disabled["submit"] and bad.disabled["submit"].startswith("mapping mismatch: submit → submit_flag:")
+        offline = real(f"http://127.0.0.1:{free_port()}{MCP_PATH}", mapping=bad)
+        result = offline.submit(101, "HTB{x}")
+        assert result.outcome == "not_sent" and why in result.text
+    assert not mapping.load().disabled  # the packaged mapping's own rules pass
+
+
+def test_verdict_rules_refuse_ambiguous():
+    rows = mapping.load()
+    assert not rows.disabled
+    probes = ("Challenge not solved", "Submission queued: HTB{correct}", "Invalid API token")
+    assert set(probes) <= set(rows.rows["submit"]["unknown_examples"])
+    for probe in probes:  # no wildcard verdict: negations, errors and queued replies stay unknown
+        assert hc.verdict(rows, {"message": probe}, probe, "HTB{x}") is None, probe
+        assert hc.verdict(rows, probe, probe, "HTB{x}") is None, probe
+    for flag in ("Correct flag!", "HTB{correct}", "incorrect", "HTB{incorrect}"):  # the flag's own words never decide
+        for reply in (flag, f"Correct flag! {flag}", f"Incorrect flag {flag}", f"Flag {flag} received"):
+            assert hc.verdict(rows, {"message": reply}, reply, flag) is None, (flag, reply)
+        assert hc.verdict(rows, {"status": flag}, "", flag) is None, flag
+    assert hc.verdict(rows, {"message": "Correct flag!"}, "", "HTB{correct}") == "correct"
+
+
+def test_verdict_rules_match_whole_message(tmp_path):
+    rows = mapping.load()
+    multi = "Correct flag!\nSubmission pending"
+    assert multi in rows.rows["submit"]["unknown_examples"] and hc.verdict(rows, {"message": multi}, multi) is None
+    flagged = {name: "(?im)" + rows.rows["submit"][name][len("(?i)"):] for name in ("correct_when", "incorrect_when")}
+    loose = custom_mapping(tmp_path, **flagged)  # per-line ^…$ still match only the whole message
+    assert not loose.disabled and hc.verdict(loose, {"message": multi}, multi) is None
+    assert hc.verdict(loose, {"message": "Correct flag!"}, "") == "correct"
+    own = custom_mapping(tmp_path, **flagged, correct_examples=[multi])  # an example the rule cannot fully match
+    assert "does not match its own example" in own.disabled["submit"]
+    assert hc.verdict(rows, {"message": "Wrong flag, try again"}, "", "HTB{incorrect}") == "incorrect"
+    assert hc.verdict(rows, {"status": "correct", "message": "Challenge not solved"}, "", "HTB{x}") == "correct"
+
+
+def test_library_client_redacts_sdk_logs(stubs, tmp_path, monkeypatch, caplog):
+    token, flag = "canary-tok-s2-91b7d3e0aa", "HTB{s2_flag_6c1e0f7d}"  # known to no earlier redactor
+    token_file = _token_dir(tmp_path, "config") / "htb-mcp-token"
+    token_file.write_text(token + "\n")
+    token_file.chmod(0o600)
+    stub = stubs(default_tools())
+    monkeypatch.setenv("SAPPER_HTB_TOKEN_FILE", str(token_file))
+    monkeypatch.setenv("SAPPER_HTB_MCP_URL", stub.url)
+    loggers = {name: logging.getLogger(name).level for name in ("mcp", "client", "httpx2")}
+    caplog.set_level(logging.DEBUG)
+    try:
+        for name in loggers:  # an embedding program with the whole SDK at DEBUG, and no redact.install() call
+            logging.getLogger(name).setLevel(logging.DEBUG)
+        client = hc.make_client(event_id=1)
+        assert client.submit(101, flag).outcome == "incorrect"
+    finally:
+        for name, level in loggers.items():
+            logging.getLogger(name).setLevel(level)
+    assert caplog.records
+    logged = "".join(r.getMessage() + (r.exc_text or "") for r in caplog.records)
+    assert token not in logged and flag not in logged
+
+
+def test_submit_sent_at_transport_boundary(stubs, monkeypatch):
+    import httpx2
+
+    stub = stubs(default_tools())
+    client = real(stub.url, read_s=2, deadline_s=10)
+    client.tools()
+    original = httpx2.AsyncHTTPTransport.handle_async_request
+    fail = {"how": None}
+
+    async def injected(self, request):
+        is_call = request.method == "POST" and json.loads(request.content).get("method") == "tools/call"
+        if is_call and fail["how"] == "connect":  # refused before any byte of the submission could leave
+            raise httpx2.ConnectError("connection refused (injected)")
+        response = await original(self, request)
+        if is_call and fail["how"] == "after_write":  # the request reached HTB; the reply is lost
+            await response.aclose()
+            raise httpx2.ReadError("connection reset (injected)")
+        return response
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", injected)
+    fail["how"] = "connect"
+    result = client.submit(101, "HTB{x}")
+    assert (result.outcome, result.kind) == ("not_sent", None) and "ConnectError" in result.text
+    assert not stub.called("submit_flag")
+    fail["how"] = "after_write"
+    result = client.submit(101, "HTB{x}")
+    assert (result.outcome, result.kind) == ("unknown", "no_reply")
+    assert len(stub.called("submit_flag")) == 1
+
+
+def test_arguments_checked_against_input_schema(stubs):
+    def submit_flag(challenge_id: bool, flag: bool, ctf_id: bool) -> dict:   # the names fit, the types do not
+        return {"status": "correct"}
+
+    def container_status(challenge_id: bool) -> dict:
+        return {"status": "running"}
+
+    stub = stubs(default_tools(extra={"submit_flag": submit_flag, "container_status": container_status}))
+    client = real(stub.url)
+    result = client.submit(101, CANARY_FLAG)
+    assert (result.outcome, result.kind) == ("not_sent", None)
+    assert result.text.startswith("mapping mismatch: submit → submit_flag: argument ") and "boolean" in result.text
+    assert CANARY_FLAG not in result.text
+    with pytest.raises(hc.MappingMismatch, match="^mapping mismatch: container_status → container_status: argument 'challenge_id'"):
+        client.container_status(101)
+    assert not stub.called("submit_flag") and not stub.called("container_status")
+    assert client.container_start(101).state == "running"  # a fitting schema still works
+
+
+def test_input_schema_ref_never_fetched(stubs, monkeypatch):
+    import socket
+    import urllib.request
+
+    fetched = []
+
+    def no_network(*args, **kwargs):  # recorded, not just raised: referencing would wrap the error as Unresolvable
+        fetched.append(args)
+        raise OSError("schema validation tried to fetch a $ref")
+
+    stub = stubs(default_tools())
+    client = real(stub.url)
+    client.tools()
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    submit_tool = next(t for t in client._tools if t["name"] == "submit_flag")
+    for ref in ("#/$defs/missing", "http://schemas.example.invalid/flag.json"):
+        submit_tool["input_schema"] = {"type": "object", "properties": {
+            "challenge_id": {"type": "integer"}, "flag": {"$ref": ref}, "ctf_id": {"type": "integer"}}}
+        result = client.submit(101, CANARY_FLAG)
+        assert (result.outcome, result.kind) == ("not_sent", None), ref
+        assert result.text == "mapping mismatch: submit → submit_flag: its input schema has an unresolvable $ref"
+    assert not fetched and not stub.called("submit_flag")
+
+
+def test_tools_strip_url_queries(stubs):
+    signed = f"https://files.example.invalid/web1.zip?sig={CANARY_SIG}&exp=1"
+    stub = stubs(default_tools(), descriptions={"get_download_link": f"Returns a link such as {signed}"})
+    text = json.dumps(real(stub.url).tools())
+    assert CANARY_SIG not in text and "https://files.example.invalid/web1.zip?[redacted]" in text
+
+
+def test_join_not_exposed(stubs, tmp_path):
+    def join_ctf_event(ctf_id: int) -> dict:
+        return {"joined": True}
+
+    stub = stubs(default_tools(extra={"join_ctf_event": join_ctf_event}))
+    client = real(stub.url)
+    client.tools()
+    for call in (client.events, client.my_teams, lambda: client.details(1), lambda: client.team_solves(1),
+                 lambda: client.scores(1), lambda: client.submit(101, "HTB{x}")):
+        call()
+    assert not stub.called("join_ctf_event")
+    assert not [name for name in dir(client) if "join" in name.lower()]
+    for method in ("join", "join_ctf_event", "raw"):
+        with pytest.raises(hc.HTBError, match="not an HTB client method"):
+            client._call(method)
+    assert not stub.called("join_ctf_event")
+    text = mapping.MAPPING_FILE.read_text().replace('tool = "list_ctf_events"', 'tool = "join_ctf_event"')
+    (tmp_path / "join.toml").write_text(text)
+    with pytest.raises(ValueError, match="Join CTF Event is never mapped"):
+        mapping.load(tmp_path / "join.toml")
+    (tmp_path / "extra.toml").write_text(mapping.MAPPING_FILE.read_text() + '\n[join]\ntool = "x"\nverified = false\n')
+    with pytest.raises(ValueError, match="unknown method"):
+        mapping.load(tmp_path / "extra.toml")
+
+
+def _token_dir(tmp_path, name="cfg", mode=0o700):
+    folder = tmp_path / name
+    folder.mkdir()
+    folder.chmod(mode)
+    return folder
+
+
+def test_token_file_checks(tmp_path, monkeypatch):
+    secret = "tok-should-never-appear-123"
+    good = _token_dir(tmp_path) / "htb-mcp-token"
+    good.write_text(secret + "\n")
+    good.chmod(0o600)
+    token = read_token(good)
+    assert token.reveal() == secret and repr(token) == str(token) == "<htb token>"
+
+    loose = _token_dir(tmp_path, "loose") / "htb-mcp-token"
+    loose.write_text(secret)
+    loose.chmod(0o644)
+    link = _token_dir(tmp_path, "link") / "htb-mcp-token"
+    link.symlink_to(good)
+    open_folder = _token_dir(tmp_path, "open", 0o750) / "htb-mcp-token"
+    open_folder.write_text(secret)
+    open_folder.chmod(0o600)
+    linked_folder = tmp_path / "linked"
+    linked_folder.symlink_to(good.parent)
+    cases = {loose: "chmod 600", link: "symbolic link", open_folder: "chmod 700",
+             linked_folder / "htb-mcp-token": "not a link", tmp_path / "cfg" / "absent": "no token file"}
+    for path, fix in cases.items():
+        with pytest.raises(TokenError) as caught:
+            read_token(path)
+        assert fix in str(caught.value) and str(path.parent) in str(caught.value)
+        assert secret not in str(caught.value)
+
+    monkeypatch.setenv("SAPPER_HTB_TOKEN_FILE", str(loose))
+    client = hc.make_client("real")
+    assert client.state == "down" and "chmod 600" in client.reason and secret not in client.reason
+    with pytest.raises(hc.Unavailable):
+        client.submit(1, "HTB{x}")
+    monkeypatch.setenv("SAPPER_HTB_TOKEN_FILE", str(good))
+    client = hc.make_client("real")
+    assert client.state == "ok" and secret not in repr(client) and secret not in json.dumps(dict(os.environ))
+    with pytest.raises(TypeError):
+        import pickle
+        pickle.dumps(token)
+
+
+def test_canary_never_leaks(stubs, downloads, tmp_path, monkeypatch, capfd, caplog):
+    caplog.set_level(logging.DEBUG)
+    data = tmp_path / "data"
+    token_file = _token_dir(tmp_path, "config") / "htb-mcp-token"
+    token_file.write_text(CANARY_TOKEN + "\n")
+    token_file.chmod(0o600)
+    reflect = {"on": True}
+
+    def submit_flag(challenge_id: int, flag: str, ctf_id: int) -> dict:
+        if reflect["on"]:
+            return {"message": f"Incorrect flag {flag} for {CANARY_TOKEN}"}
+        return {"status": "incorrect", "message": "no"}
+
+    def get_ctf_scores(id: int) -> dict:
+        raise RuntimeError(f"library broke near {CANARY_TOKEN}")  # (the flag is not known to Sapper yet here)
+
+    stub = stubs(default_tools(downloads.url, {"submit_flag": submit_flag, "get_ctf_scores": get_ctf_scores}),
+                 descriptions={"retrieve_ctf": f"Details (auth {CANARY_TOKEN})"})
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(data))
+    monkeypatch.setenv("SAPPER_HTB_TOKEN_FILE", str(token_file))
+    monkeypatch.setenv("SAPPER_HTB_MCP_URL", stub.url)
+    texts = []
+
+    assert cli.main(["htb", "tools", "--refresh"]) == 0
+    saved = data / "runs" / "htb" / "htb-tools.json"
+    assert saved.stat().st_mode & 0o777 == 0o600
+    assert cli.main(["htb", "tools"]) == 0
+    assert cli.main(["htb", "info", "details", "--id", "1"]) == 0
+    assert cli.main(["htb", "info", "scores", "--id", "1"]) == 2  # the tool's error, redacted
+
+    client = hc.make_client()
+    redact.install(client.redactor)
+    client.event_id = 1
+    first = client.submit(101, CANARY_FLAG)  # the reply echoes the flag and the token: no clear verdict
+    assert (first.outcome, first.kind) == ("unknown", "unparsed_reply")
+    texts.append(first.text)
+    stub.fault = 500
+    texts.append(client.submit(101, CANARY_FLAG).text)
+    stub.fault = None
+    reflect["on"] = False
+    with pytest.raises(hc.HTBError) as caught:
+        client.scores(1)
+    texts.append(str(caught.value))
+    assert client.download(101, tmp_path / "files") == ["web_1.zip"]  # a signed URL with two redirects
+    with pytest.raises(hc.HTBError) as caught:
+        hc.fetch(f"{downloads.url}/missing?sig={CANARY_SIG}", tmp_path / "files", None, client.redactor)
+    texts.append(str(caught.value))
+    assert "127.0.0.1" in texts[-1] and "missing" not in texts[-1]
+    # SDK-level log lines, and an uncaught exception's traceback.
+    logging.getLogger("client").warning("session error: token %s flag %s", CANARY_TOKEN, CANARY_FLAG)
+    logging.getLogger("httpx2").error(f"GET {downloads.url}/file/x?sig={CANARY_SIG}")
+    try:
+        raise ValueError(f"inner {CANARY_TOKEN}")
+    except ValueError:
+        logging.getLogger("mcp.client.streamable_http").exception("transport failed for %s", CANARY_FLAG)
+        sys.excepthook(*sys.exc_info())
+    texts.append(repr(client))
+
+    out, err = capfd.readouterr()
+    assert "Incorrect flag" in out or "Incorrect flag" in "".join(texts)
+    canaries = (CANARY_TOKEN, CANARY_FLAG, CANARY_SIG)
+    logged = caplog.text + "".join(r.getMessage() + (r.exc_text or "") for r in caplog.records)
+    assert "transport failed" in logged and "inner" in err
+    for name, text in (("stdout", out), ("stderr", err), ("logs", logged), ("texts", "\n".join(texts))):
+        for canary in canaries:
+            assert canary not in text, (name, canary)
+    for path in tmp_path.rglob("*"):
+        if path.is_file() and path != token_file:
+            body = path.read_bytes()
+            assert not any(c.encode() in body for c in canaries), path
+
+
+def test_downloads(downloads, tmp_path):
+    r = redact.Redactor()
+    dest = tmp_path / "dl"
+    with pytest.raises(hc.HTBError, match="only https"):
+        hc.fetch(f"http://example.com/file?sig={CANARY_SIG}", dest, None, r)  # refused before any connection
+    with pytest.raises(hc.HTBError, match="only https") as caught:
+        hc.fetch(f"{downloads.url}/to-http?sig={CANARY_SIG}", dest, None, r)
+    assert "example.invalid" in str(caught.value) and CANARY_SIG not in str(caught.value)
+    with pytest.raises(hc.HTBError, match="more than 3 redirects"):
+        hc.fetch(f"{downloads.url}/hop/4/a.bin?sig={CANARY_SIG}", dest, None, r)
+    assert hc.fetch(f"{downloads.url}/hop/3/a.bin?sig={CANARY_SIG}", dest, None, r) == "a.bin"
+    assert not any("Authorization" in h or "authorization" in h for h in downloads.headers)
+    for path in ("/big", "/big-chunked"):
+        with pytest.raises(hc.HTBError, match="cap"):
+            hc.fetch(f"{downloads.url}{path}", dest, "big.bin", r, cap_bytes=1000)
+    assert sorted(p.name for p in dest.iterdir()) == ["a.bin"]  # no partial or temp file left
+    with pytest.raises(hc.HTBError) as caught:
+        hc.fetch(f"{downloads.url}/missing/secret-path?sig={CANARY_SIG}", dest, None, r)
+    assert str(caught.value) == "download from 127.0.0.1 failed: HTTP 404"
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert hc.fetch(f"{downloads.url}/disposition", dest, None, r) == "evil_name.zip"
+    assert hc.fetch(f"{downloads.url}/file/x", dest, "../../.hidden;rm -rf.zip", r) == "hidden_rm_-rf.zip"
+    assert hc.safe_name("..", "fallback") == "fallback" and len(hc.safe_name("a" * 300, "f")) == 100
+
+
+def test_download_short_body_refused(downloads, tmp_path):
+    dest = tmp_path / "dl"
+    with pytest.raises(hc.HTBError, match=r"^download from 127\.0\.0\.1 failed: incomplete \(3 of 12 bytes\)$"):
+        hc.fetch(f"{downloads.url}/short?sig={CANARY_SIG}", dest, "short.bin", redact.Redactor())
+    assert not list(dest.iterdir())  # neither the truncated file nor its temp file
+
+
+@pytest.fixture
+def fake_state(tmp_path, monkeypatch):
+    files = tmp_path / "files" / "web1"
+    files.mkdir(parents=True)
+    (files / "app source.py").write_text("print('hi')\n")
+    (files / "link").symlink_to(files / "app source.py")
+    path = fake.write_state(tmp_path / "htb-fake.json", {
+        "event": {"id": 1, "name": "Drill", "flag_format": "HTB{...}"},
+        "teams": [{"id": 7, "name": "sapper"}], "scores": [{"team": "sapper", "points": 0, "rank": 1}],
+        "challenges": [
+            {"htb_id": 101, "name": "Web 1", "category": "web", "description": "d", "points": 100, "solves": 3,
+             "has_container": True, "files": "files/web1", "flag": "HTB{web}"},
+            {"htb_id": 102, "name": "Pwn 1", "category": "pwn", "description": "d", "points": 200, "solves": 1,
+             "has_container": True, "flag": "HTB{pwn}"}]})
+    monkeypatch.setenv("SAPPER_HTB_FAKE", str(path))
+    monkeypatch.setenv("SAPPER_HTB_CLIENT", "fake")
+    return path
+
+
+def test_fake_client(fake_state, tmp_path):
+    client = hc.make_client(token=Secret(CANARY_TOKEN))
+    assert client.kind == "fake" and client.tools() and client.state == "ok"
+    assert client.events()[0].name == "Drill"
+    details = client.details(1)
+    assert details.flag_format == "HTB{...}" and [c.htb_id for c in details.challenges] == [101, 102]
+    assert details.challenges[0].has_files and not details.challenges[1].has_files
+    assert client.my_teams()[0].id == 7 and client.scores(1)[0].team == "sapper"
+    assert client.download(101, tmp_path / "dl") == ["app_source.py"]  # links are not copied
+
+    # One container at a time; an instance that dies.
+    assert client.container_start(101).state == "running"
+    with pytest.raises(hc.HTBError, match="another container"):
+        client.container_start(102)
+    client.container_stop(101)
+    target = client.container_start(102).target
+    assert client.container_status(102) == hc.ContainerStatus("running", target)
+    fake.set_knob(fake_state, "instance_dies", 1)
+    assert client.container_status(102) == hc.ContainerStatus("stopped", None)
+
+    assert client.submit(101, "HTB{nope}").outcome == "incorrect"
+    assert client.submit(101, "HTB{web}").outcome == "correct"
+    assert client.team_solves(1) == {101} and client.challenge_solves(101) == 4
+
+    def submits():
+        return len(fake.calls(fake_state, "submit"))
+
+    n = submits()
+    fake.set_knob(fake_state, "fail_before_send", 1)
+    assert client.submit(102, "HTB{pwn}").outcome == "not_sent" and submits() == n  # never received
+    result = client.submit(102, "HTB{x}")
+    assert result.outcome == "incorrect" and submits() == n + 1  # exactly one received
+    fake.set_knob(fake_state, "timeout_after_send", 1)
+    result = client.submit(102, "HTB{pwn}")
+    assert (result.outcome, result.kind) == ("unknown", "no_reply") and 102 in client.team_solves(1)  # judged, reply lost
+    fake.set_knob(fake_state, "unparsed_reply", 1)
+    assert client.submit(102, "HTB{x}").kind == "unparsed_reply"
+    fake.set_knob(fake_state, "rate_limited", {"retry_after": 9, "times": 1})
+    result = client.submit(102, "HTB{x}")
+    assert (result.outcome, result.kind, result.retry_after) == ("unknown", "no_reply", 9.0)
+    fake.set_knob(fake_state, "rate_limited", {"retry_after": 4, "times": 1})
+    with pytest.raises(hc.HTBError) as caught:
+        client.events()
+    assert caught.value.retry_after == 4.0
+    fake.set_knob(fake_state, "reflect_secrets", 1)
+    result = client.submit(102, "HTB{reflected_secret}")
+    assert "HTB{reflected_secret}" not in result.text and CANARY_TOKEN not in result.text and "[redacted]" in result.text
+    fake.set_knob(fake_state, "down", 1)
+    with pytest.raises(hc.Unavailable):
+        client.events()
+    assert client.events()  # a count of 1: it came back
+    fake.set_knob(fake_state, "down", True)
+    assert client.submit(101, "HTB{web}").outcome == "not_sent"
+    fake.set_knob(fake_state, "down", None)
+    calls = fake.calls(fake_state)
+    assert all("HTB{" not in json.dumps(c) for c in calls)  # flags only as hashes
+    assert [c["method"] for c in calls].count("submit") == submits()
+    with pytest.raises(ValueError):
+        fake.set_knob(fake_state, "explode")
+
+    none = hc.make_client("none")
+    assert none.state == "down"
+    with pytest.raises(hc.Unavailable, match="disabled"):
+        none.details(1)
