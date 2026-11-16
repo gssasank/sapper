@@ -24,8 +24,8 @@ fetch (``scores`` or ``all_solves`` raising, or an unexpected reply: client down
 keeps the last good ``teams``, ``solves``, ``team_count``, ``our_team`` and ``last_ok_at``, and sets ``ok`` false,
 ``error`` and ``fetched_at`` (the failed attempt's time). Every string passes through the store's redactor, loses
 any URL query string (a signed link need not be known to the redactor) and is capped at 300 characters; a field HTB
-does not give is null. The previous file is read back through the same checks (types, caps, redaction); a malformed
-one is ignored as a whole.
+does not give is null. The previous file is read back through the same checks (exact types, numbers finite and at most
+2**53 in size, caps, redaction); a malformed or unreadable one is ignored as a whole.
 
 The loop writes nothing while ``scoreboard_refresh_s`` is 0, the event has no ``htb_event_id`` or the client is not
 usable (client ``none``, or no client could be built); the first fetch is ``first_s`` after start, then one every
@@ -52,6 +52,7 @@ TOP = 10
 AROUND = 3        # teams either side of ours
 MAX_SOLVES = 300
 TEXT_CAP = 300
+LIMIT = 2 ** 53    # a cached number larger than this marks the previous file as malformed
 KEPT = ("team_count", "our_team", "teams", "solves", "last_ok_at")
 
 
@@ -103,41 +104,62 @@ def _failure(what: str, error: BaseException) -> str:
     return f"{what}: {detail}"
 
 
-def _scalar(value) -> bool:
-    return value is None or isinstance(value, (str, int, float))
+def _is_int(value) -> bool:
+    return type(value) is int and abs(value) <= LIMIT
 
 
-def _row(redactor, item, keys: dict) -> dict:
-    """A cached row through the same checks as a fresh one; ValueError if it is not a dict of plain values."""
-    if not isinstance(item, dict) or not all(_scalar(item.get(k)) for k in keys):
+def _is_number(value) -> bool:
+    return _is_int(value) or (type(value) is float and math.isfinite(value) and abs(value) <= LIMIT)
+
+
+def _is_count(value) -> bool:
+    return value is None or _is_int(value)
+
+
+def _is_ident(value) -> bool:
+    return value is None or isinstance(value, str) or _is_int(value)
+
+
+def _is_text(value) -> bool:
+    return value is None or isinstance(value, str)
+
+
+def _is_when(value) -> bool:
+    return value is None or isinstance(value, str) or _is_number(value)
+
+
+def _row(redactor, item, fields: dict) -> dict:
+    """A cached row through the same checks as a fresh one; ValueError unless each field has its exact type."""
+    if not isinstance(item, dict) or not all(ok(item.get(k)) for k, (ok, _clean) in fields.items()):
         raise ValueError("malformed row")
-    return {k: clean(redactor, item.get(k)) for k, clean in keys.items()}
+    return {k: clean(redactor, item.get(k)) for k, (_ok, clean) in fields.items()}
 
 
-_TEAM = {"rank": lambda _r, v: _count(v), "id": _ident, "name": _text, "points": lambda _r, v: _count(v),
-         "solves": lambda _r, v: _count(v), "last_solve_at": _when}
-_SOLVE = {"at": _when, "team_id": _ident, "team_name": _text, "challenge_id": _text, "challenge_name": _text}
+_COUNT = (_is_count, lambda _r, v: _count(v))
+_TEAM = {"rank": _COUNT, "id": (_is_ident, _ident), "name": (_is_text, _text), "points": _COUNT, "solves": _COUNT,
+         "last_solve_at": (_is_when, _when)}
+_SOLVE = {"at": (_is_when, _when), "team_id": (_is_ident, _ident), "team_name": (_is_text, _text),
+          "challenge_id": (_is_text, _text), "challenge_name": (_is_text, _text)}
+_OURS = {"id": (_is_ident, _ident), "name": (_is_text, _text)}
 
 
 def _cached(redactor, previous) -> dict:
-    """The kept fields of the previous document, checked and cleaned like fresh data; {} if it is malformed."""
-    if not isinstance(previous, dict) or previous.get("schema") != SCHEMA:
-        return {}
+    """The kept fields of the previous document, checked and cleaned like fresh data; {} if it is malformed. Every
+    field's type is checked before anything is converted, and any failure (OverflowError included) discards it all."""
     try:
+        if not isinstance(previous, dict) or not _is_int(previous.get("schema")) or previous["schema"] != SCHEMA:
+            return {}
         last_ok, count, ours = previous.get("last_ok_at"), previous.get("team_count"), previous.get("our_team")
-        teams, solves = previous.get("teams") or [], previous.get("solves") or []
-        if last_ok is not None and (isinstance(last_ok, bool) or not isinstance(last_ok, (int, float))
-                                    or not math.isfinite(last_ok)):
-            raise ValueError("last_ok_at")
-        if count is not None and _count(count) is None:
-            raise ValueError("team_count")
-        if not isinstance(teams, list) or not isinstance(solves, list):
+        teams, solves = previous.get("teams"), previous.get("solves")
+        if not (last_ok is None or _is_number(last_ok)) or not _is_count(count):
+            raise ValueError("last_ok_at or team_count")
+        if not isinstance(teams, (list, type(None))) or not isinstance(solves, (list, type(None))):
             raise ValueError("teams or solves")
         return {"last_ok_at": None if last_ok is None else float(last_ok), "team_count": count,
-                "our_team": None if ours is None else _row(redactor, ours, {"id": _ident, "name": _text}),
-                "teams": [_row(redactor, t, _TEAM) for t in teams[:TOP + 2 * AROUND + 1]],
-                "solves": [_row(redactor, s, _SOLVE) for s in solves[:MAX_SOLVES]]}
-    except ValueError:
+                "our_team": None if ours is None else _row(redactor, ours, _OURS),
+                "teams": [_row(redactor, t, _TEAM) for t in (teams or [])[:TOP + 2 * AROUND + 1]],
+                "solves": [_row(redactor, s, _SOLVE) for s in (solves or [])[:MAX_SOLVES]]}
+    except Exception:  # a cache that cannot be checked is no cache: it must never stop a fetch
         return {}
 
 
@@ -251,7 +273,8 @@ def run(store, client, stop: threading.Event, refresh_s, *, first_s: float = FIR
     given, replaces the period for tests; 0 still means off), each written to ``<event>/scoreboard.json``."""
     try:
         previous = store.read_json(FILE)  # the last run's file: its good data stays until a fetch succeeds
-    except (OSError, ValueError):
+    except Exception as error:  # unreadable (bad JSON, too deep, ...): no cache; the type only, never its text
+        sys.stderr.write(f"scoreboard.json from the last run ignored: {type(error).__name__}\n")
         previous = None
     next_at, period = time.monotonic() + first_s, 0
     while not stop.wait(tick_s):

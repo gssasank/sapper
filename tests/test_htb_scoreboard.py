@@ -214,6 +214,12 @@ def test_my_teams_failing_still_writes_fresh_scores_and_solves(store):
 @pytest.mark.parametrize("bad", [
     {"teams": 42}, {"solves": {"a": 1}}, {"teams": [1]}, {"teams": [{"name": ["x"]}]}, {"our_team": "us"},
     {"our_team": {"id": {"x": 1}}}, {"last_ok_at": "yesterday"}, {"last_ok_at": True}, {"team_count": 1.5},
+    {"last_ok_at": 10 ** 400}, {"solves": [{"at": 10 ** 400}]}, {"solves": {}}, {"our_team": {"id": True}},
+    {"teams": {}}, {"teams": [{"rank": 10 ** 400}]}, {"teams": [{"points": -10 ** 30}]}, {"team_count": 10 ** 400},
+    {"teams": [{"last_solve_at": 10 ** 400}]}, {"teams": [{"solves": True}]}, {"teams": [{"rank": 1.0}]},
+    {"solves": [{"team_id": [1]}]}, {"solves": [{"challenge_id": 3}]}, {"solves": [["at", 1.0]]},
+    {"our_team": []}, {"our_team": {"id": 1, "name": {"n": "us"}}}, {"last_ok_at": float("nan")},
+    {"last_ok_at": float("inf")}, {"solves": [{"at": float("-inf")}]}, {"schema": True}, {"schema": 1.0},
 ])
 def test_a_malformed_previous_file_is_ignored_as_a_whole(store, bad):
     """S1: a malformed cache neither raises nor blocks recovery; none of it is kept."""
@@ -228,6 +234,18 @@ def test_a_malformed_previous_file_is_ignored_as_a_whole(store, bad):
     assert not failed["ok"] and "cached" not in json.dumps(failed)
     assert (failed["teams"], failed["solves"], failed["team_count"], failed["our_team"], failed["last_ok_at"]) == (
         [], [], None, None, None)
+
+
+def test_nan_and_infinity_literals_in_the_previous_file_discard_it(store):
+    """S1: Python's JSON reader accepts NaN and Infinity; the cache check refuses them."""
+    store.path(scoreboard.FILE).write_text(
+        '{"schema": 1, "last_ok_at": 5.0, "team_count": 1, "our_team": {"id": 3, "name": "cached"}, '
+        '"teams": [{"rank": 1, "id": 3, "name": "cached", "last_solve_at": NaN}], '
+        '"solves": [{"at": Infinity, "team_name": "cached"}]}')
+    stub = Stub()
+    stub.replies["scores"] = Unavailable("down")
+    failed = scoreboard.build(store, stub, store.read_json(scoreboard.FILE), 10.0, 180)
+    assert not failed["ok"] and "cached" not in json.dumps(failed) and failed["last_ok_at"] is None
 
 
 def test_a_cached_file_is_redacted_and_capped_again(store):
@@ -285,6 +303,36 @@ def run_thread(store, client, stop, refresh, **kwargs):
                               kwargs={"first_s": 0, "tick_s": 0.01, **kwargs})
     thread.start()
     return thread
+
+
+@pytest.mark.parametrize("text", [
+    '{"schema": 1, "last_ok_at": 1%s, "teams": [], "solves": []}' % ("0" * 400),
+    '{"schema": 1, "solves": [{"at": 1%s}]}' % ("0" * 400),
+    '{"schema": 1, "solves": {}, "our_team": {"id": true}}',
+    '{"schema": 1, "last_ok_at": NaN}',
+    "[" * 100000 + "]" * 100000,  # too deep for the JSON reader: RecursionError
+    "{not json",
+], ids=["huge-last-ok-at", "huge-solve-at", "wrong-types", "nan", "too-deep", "not-json"])
+def test_a_poisoned_previous_file_does_not_stop_the_first_refresh(store, text, capsys):
+    """S1: whatever the last run's file holds, the first refresh with a healthy client writes a good document."""
+    store.path(scoreboard.FILE).write_text(text)
+    stop = threading.Event()
+    thread = run_thread(store, Stub(board(3)), stop, lambda: 120)
+
+    def written():
+        try:
+            return (store.read_json(scoreboard.FILE) or {}).get("ok") is True
+        except (ValueError, RecursionError):  # still the poisoned file
+            return False
+
+    try:
+        wait_for(written, 5, "a good scoreboard.json")
+    finally:
+        stop.set()
+        thread.join(5)
+    doc = store.read_json(scoreboard.FILE)
+    assert not thread.is_alive() and doc["team_count"] == 3 and ranks(doc) == [1, 2, 3] and doc["error"] is None
+    assert "not written" not in capsys.readouterr().err
 
 
 def test_a_stop_during_scores_abandons_the_fetch(store):
