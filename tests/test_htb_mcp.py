@@ -5,8 +5,10 @@ fixture of the controller tests). Offline."""
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -36,6 +38,16 @@ def session(test, server: StdioServerParameters, timeout: float = 90.0) -> None:
     async def main():
         with anyio.fail_after(timeout):
             async with Client(server, read_timeout_seconds=60) as client:
+                await test(client)
+
+    anyio.run(main)
+
+
+def in_memory(test, event: str | None = EVENT) -> None:
+    """Run ``await test(client)`` against ``build(event)`` in this process (monkeypatched constants apply)."""
+    async def main():
+        with anyio.fail_after(30):
+            async with Client(mcp_server.build(event)) as client:
                 await test(client)
 
     anyio.run(main)
@@ -86,6 +98,9 @@ def test_round_trips_owner_actions_and_flag_approve_against_a_live_controller(en
     env.write_settings(submit_mode="manual")  # every candidate is held for the owner
     env.add_htb(401, "Mcp Web", "web", solves=10)
     c = env.serve()
+    by_cli = c.handle({"id": "ceiling-from-the-cli-1", "op": "settings", "args": {"changes": {"wrong_ceiling": 7}},
+                       "by": "cli"})
+    assert by_cli["ok"] and by_cli["data"]["settings"]["overrides"]["wrong_ceiling"] == 7
 
     async def test(client: Client):
         with anyio.fail_after(45):
@@ -115,7 +130,8 @@ def test_round_trips_owner_actions_and_flag_approve_against_a_live_controller(en
         ceiling = await call(client, "settings", changes={"wrong_ceiling": 9})
         assert not ceiling["ok"] and "only be changed from the CLI" in ceiling["message"]
         shown = await call(client, "settings")
-        assert shown["ok"] and shown["data"]["settings"]["wrong_ceiling"] == 5
+        assert shown["ok"] and shown["data"]["settings"]["wrong_cap"] >= 1
+        assert "wrong_ceiling" not in json.dumps(shown)  # CLI-only: neither the setting nor its override is shown
         unknown = await call(client, "flag_approve", flag_id="F999")
         assert not unknown["ok"] and unknown["message"]
         approved = await call(client, "flag_approve", flag_id=held["flag_id"])
@@ -126,7 +142,7 @@ def test_round_trips_owner_actions_and_flag_approve_against_a_live_controller(en
         assert (await call(client, "flags", challenge="mcp-web", status="correct"))["data"]["flags"]
 
     session(test, params())  # no --event: the server finds the controller through current.json
-    sent = [x for x in commands(env) if "op" in x]
+    sent = [x for x in commands(env) if "op" in x and x["id"] != "ceiling-from-the-cli-1"]
     assert {x["op"] for x in sent} >= {"status", "events", "flags", "hint", "queue", "challenge_add", "settings",
                                        "flag_approve"}
     assert all(x["by"] == "mcp" for x in sent)
@@ -259,8 +275,156 @@ def test_nothing_but_protocol_messages_on_stdout(env):
 def test_build_has_no_state_and_forward_uses_a_fresh_id_each_call(monkeypatch):
     seen = []
     monkeypatch.setattr(mcp_server.control, "call",
-                        lambda op, args, by, event, request_id: seen.append((op, args, by, event, request_id)) or {})
+                        lambda op, args, by, event, timeout, request_id:
+                        seen.append((op, args, by, event, request_id)) or {})
     mcp_server.forward("queue", {"action": "pin", "challenge": None}, "ev")
     mcp_server.forward("queue", {"action": "pin", "challenge": None}, "ev")
     assert [s[:4] for s in seen] == [("queue", {"action": "pin"}, "mcp", "ev")] * 2
     assert seen[0][4] != seen[1][4]
+
+
+class FakeController:
+    """A Unix socket at ``path`` that records each request line and answers it with ``answer(request)`` (bytes), or
+    holds the connection open without a reply when ``answer`` is None: a controller that is up but does not answer."""
+
+    def __init__(self, path: Path, answer=None):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.answer, self.requests, self.got = answer, [], threading.Event()
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(str(path))
+        self.sock.listen(8)
+        self.held: list[socket.socket] = []
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            data = b""
+            while not data.endswith(b"\n"):
+                chunk = conn.recv(1 << 16)
+                if not chunk:
+                    break
+                data += chunk
+            request = json.loads(data)
+            self.requests.append(request)
+            self.got.set()
+            if self.answer is None:
+                self.held.append(conn)
+            else:
+                conn.sendall(self.answer(request))
+                conn.close()
+
+    def close(self):
+        self.sock.close()
+        for conn in self.held:
+            conn.close()
+
+
+def test_a_silent_controller_ends_on_the_deadline_naming_the_command_id(env, monkeypatch):
+    fake = FakeController(env.event_dir / "control.sock")
+    monkeypatch.setattr(mcp_server, "ATTEMPT_S", 0.6)
+    monkeypatch.setattr(mcp_server, "DEADLINE_S", 1.0)  # the retry (same id) starts, the deadline ends it
+
+    async def test(client: Client):
+        start = time.monotonic()
+        reply = await call(client, "queue", action="pause")
+        assert time.monotonic() - start < 3
+        assert not reply["ok"] and "did not answer queue within 1 s" in reply["message"]
+        assert "may or may not have been received" in reply["message"] and "not done" not in reply["message"]
+        assert reply["message"].startswith("the controller did not answer")  # not "controller not running"
+        assert [r["id"] for r in fake.requests] == [reply["id"]] * 2 and reply["id"] in reply["message"]
+        status = await call(client, "status")
+        assert not status["ok"] and "may or may not have been received" in status["message"]
+
+    try:
+        in_memory(test)
+    finally:
+        fake.close()
+
+
+def test_a_slow_tool_call_is_cancellable(env):
+    fake = FakeController(env.event_dir / "control.sock")
+
+    async def test(client: Client):
+        start = time.monotonic()
+        with anyio.move_on_after(0.5):  # the caller gives up: the call is abandoned, not held for 140 s
+            await client.call_tool("htb_info", {"what": "events"})
+            raise AssertionError("the silent controller answered")
+        assert time.monotonic() - start < 2 and fake.got.is_set()
+        assert (await call(client, "flags", status="nothing"))["message"].startswith("the controller did not")
+
+    try:
+        in_memory(test)
+    finally:
+        fake.close()
+
+
+def test_a_client_cancel_and_a_closed_stdin_end_a_pending_call_at_once(env):
+    """Over stdio, a status call waits on a controller that never answers; the client cancels it, then closes stdin:
+    the server exits at once instead of holding the call for the deadline."""
+    fake = FakeController(env.event_dir / "control.sock")
+    proc = subprocess.Popen([sys.executable, "-m", "sapper.cli", "htb", "mcp", "--event", EVENT],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env={**os.environ}, cwd=REPO)
+    try:
+        def send(message):
+            proc.stdin.write((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode())
+            proc.stdin.flush()
+
+        send({"id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}})
+        assert json.loads(proc.stdout.readline())["id"] == 1
+        send({"method": "notifications/initialized"})
+        send({"id": 2, "method": "tools/call", "params": {"name": "status", "arguments": {}}})
+        assert fake.got.wait(30)
+        start = time.monotonic()
+        send({"method": "notifications/cancelled", "params": {"requestId": 2, "reason": "owner"}})
+        send({"id": 3, "method": "tools/list"})
+        assert json.loads(proc.stdout.readline())["id"] == 3
+        proc.stdin.close()
+        rest, _ = proc.communicate(timeout=8)
+        assert time.monotonic() - start < 8 and proc.returncode == 0
+        assert b'"id": 2' not in rest and b'"id":2' not in rest  # the cancelled call is not answered
+    finally:
+        proc.kill()
+        fake.close()
+
+
+def test_a_lone_surrogate_from_the_controller_reaches_the_client_escaped(env):
+    """A controller string with a lone surrogate (valid JSON as an escape) must not break stdout: the tool answers."""
+    def answer(request):
+        return (json.dumps({"id": request["id"], "ok": True, "message": "1 flag(s)",
+                            "data": {"flags": [{"flag_id": "F1", "value": "HTB{\ud800x}", "untrusted": True}]}})
+                + "\n").encode()
+
+    fake = FakeController(env.event_dir / "control.sock", answer)
+    assert mcp_server._dump({"v": "a\ud800"}).isascii()
+
+    async def test(client: Client):
+        reply = await call(client, "flags")
+        assert reply["ok"] and reply["data"]["flags"][0]["value"] == "HTB{\ud800x}"
+
+    try:
+        session(test, params("--event", EVENT), timeout=30)
+    finally:
+        fake.close()
+
+
+def test_wrong_ceiling_is_removed_from_every_reply(monkeypatch):
+    reply = {"id": "x", "ok": True, "message": "current settings",
+             "data": {"settings": {"wrong_cap": 3, "wrong_ceiling": 5, "overrides": {"wrong_ceiling": 7, "x": 1}},
+                      "rows": [{"wrong_ceiling": 1, "keep": 2}]}}
+    monkeypatch.setattr(mcp_server.control, "call", lambda *a, **k: reply)
+
+    async def test(client: Client):
+        for name in ("settings", "status", "events"):
+            result = await client.call_tool(name, {})
+            assert "wrong_ceiling" not in result.content[0].text, name
+            shown = json.loads(result.content[0].text)
+            assert shown["data"]["settings"] == {"wrong_cap": 3, "overrides": {"x": 1}}, name
+            assert shown["data"]["rows"] == [{"keep": 2}], name
+
+    in_memory(test, "ev")
