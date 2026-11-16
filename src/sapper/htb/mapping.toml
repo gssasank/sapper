@@ -55,12 +55,13 @@ list = ""                 # a guess from events' bare list
 fields = { team_id = "team_id", team_name = "team_name", challenge_id = "challenge_id", challenge_name = "challenge_name", at = "solved_at" }
 
 [scores]
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses (team_id, solves and
+# last_solve_at, added for scoreboard.json, are guesses too; a key HTB does not send is null)
 tool = "retrieve_ctf_scores"
 verified = false
 args = { event_id = "ctf_id" }
 list = "data"
-fields = { team = "name", points = "points", rank = "position" }
+fields = { team = "name", points = "points", rank = "position", team_id = "id", solves = "solves", last_solve_at = "last_solve_at" }
 
 [my_teams]
 # tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses

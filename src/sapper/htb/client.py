@@ -105,6 +105,9 @@ class ScoreRow:
     team: str | None
     points: int | None
     rank: int | None
+    team_id: int | str | None = None
+    solves: int | None = None
+    last_solve_at: float | str | None = None   # a number as HTB gives it, else (redacted) text
 
 
 @dataclass
@@ -615,7 +618,10 @@ class RealClient:
         out = []
         for item in self._list("scores", self._call("scores", event_id=event_id)):
             f = self._fields("scores", item)
-            out.append(ScoreRow(self._text(f.get("team")), _int(f.get("points")), _int(f.get("rank"))))
+            when = f.get("last_solve_at")
+            when = when if isinstance(when, (int, float)) and not isinstance(when, bool) else self._text(when)
+            out.append(ScoreRow(self._text(f.get("team")), _int(f.get("points")), _int(f.get("rank")),
+                                self._ident(f.get("team_id")), _int(f.get("solves")), when))
         return out
 
     def my_teams(self) -> list[Team]:

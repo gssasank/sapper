@@ -2,7 +2,7 @@
 
 ``load(path=None, overrides=None)`` returns one validated ``Settings``. ``overrides`` are flat, dotted keys
 (``{"spacing_s": 5, "chain.crypto": ["mythos-low"], "queue.time_box_s": 1800}``); only the gate's numbers, the
-modes, ``starts_at``/``ends_at``, ``queue.*`` and ``chain.*`` can be overridden (lanes, kits and the context
+modes, ``starts_at``/``ends_at``, ``scoreboard_refresh_s``, ``queue.*`` and ``chain.*`` can be overridden (lanes, kits and the context
 statement live in the file). Unknown keys, unknown lanes in a chain, bad types, a number that is not finite (nan,
 inf; in the file or an override) and a ``flag_regex`` that does not compile are a ``ConfigError``.
 ``update_overrides(store, changes)`` is the only writer of ``settings.json``: it merges ``changes`` (a ``None`` value
@@ -28,8 +28,10 @@ KIT_OPTION_KEYS = ("eager_mcp", "mcp_instructions", "instructions", "record_prog
 # Top-level keys and their types; every one but `context` may be overridden.
 SCALARS = {"submit_mode": str, "auto_failover": bool, "auto_resume": bool, "flag_regex": str, "spacing_s": float,
            "wait_s": float, "wrong_cap": int, "wrong_ceiling": int, "candidates_per_attempt": int,
-           "starts_at": float, "ends_at": float}
+           "starts_at": float, "ends_at": float, "scoreboard_refresh_s": int}
 OPTIONAL = ("starts_at", "ends_at")  # may be null
+DEFAULTS = {"scoreboard_refresh_s": 180}  # used when the file leaves the key out
+SCOREBOARD_REFRESH = (120, 300)  # scoreboard_refresh_s: seconds in this range, or 0 = no scoreboard file
 QUEUE = {"enabled": bool, "time_box_s": int, "max_turns_per_challenge": int, "solves_refresh_s": int,
          "auto_import": bool}
 FILE_KEYS = {*SCALARS, "context", "queue", "lane", "chain", "kit"}
@@ -61,6 +63,7 @@ class Settings:
     candidates_per_attempt: int
     starts_at: float | None
     ends_at: float | None
+    scoreboard_refresh_s: int
     context: str
     queue: Queue
     lanes: dict[str, dict]                 # lane name -> evaluate.load_lanes's definition
@@ -192,9 +195,9 @@ def load(path: Path | str | None = None, overrides: dict | None = None) -> Setti
         raise ConfigError(str(error)) from None
     values = {}
     for key, kind in SCALARS.items():
-        if key not in data and key not in OPTIONAL:
+        if key not in data and key not in OPTIONAL and key not in DEFAULTS:
             raise ConfigError(f"{source.name}: {key} is missing")
-        values[key] = _typed(data.get(key), kind, key, optional=key in OPTIONAL)
+        values[key] = _typed(data.get(key, DEFAULTS.get(key)), kind, key, optional=key in OPTIONAL)
     if values["submit_mode"] not in SUBMIT_MODES:
         raise ConfigError(f"submit_mode must be one of {SUBMIT_MODES}, not {values['submit_mode']!r}")
     try:
@@ -209,6 +212,9 @@ def load(path: Path | str | None = None, overrides: dict | None = None) -> Setti
             raise ConfigError(f"{key} must be at least 1")
     if values["wrong_ceiling"] < values["wrong_cap"]:
         raise ConfigError("wrong_ceiling must be at least wrong_cap")
+    low, high = SCOREBOARD_REFRESH
+    if values["scoreboard_refresh_s"] != 0 and not low <= values["scoreboard_refresh_s"] <= high:
+        raise ConfigError(f"scoreboard_refresh_s must be 0 (off) or {low} to {high} seconds")
     queue_raw = data.get("queue") or {}
     if set(queue_raw) - set(QUEUE) or set(QUEUE) - set(queue_raw):
         raise ConfigError(f"[queue] must have exactly {sorted(QUEUE)}")
