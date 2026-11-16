@@ -557,6 +557,77 @@ def test_tools_strip_url_queries(stubs):
     assert CANARY_SIG not in text and "https://files.example.invalid/web1.zip?[redacted]" in text
 
 
+def _leaks(value) -> list[str]:
+    text = repr(value)
+    return [c for c in (CANARY_TOKEN, CANARY_FLAG) if c in text]
+
+
+def test_returned_fields_redacted(stubs):
+    """Every string a method returns (ids, names, times, statuses) goes through the redactor, string ids included."""
+    tok, flag = CANARY_TOKEN, CANARY_FLAG
+
+    def list_ctf_events():
+        return json.dumps([{"id": f"ev-{tok}", "name": f"Drill {flag}", "starts_at": f"t-{tok}", "ends_at": f"t-{flag}",
+                            "status": f"Ongoing {tok}", "mcp_access_mode": f"allowed {flag}", "hasJoined": True}])
+
+    def retrieve_ctf(ctf_id: int) -> dict:
+        return {"name": f"Drill {tok}", "flag_format": f"HTB{{{flag}}}", "challenges": [
+            {"id": f"ch-{flag}", "name": f"Web {tok}", "category": {"name": f"Web {flag}"}, "description": f"d {tok}",
+             "points": 1, "solves": 1, "has_docker": True, "has_download": True}]}
+
+    def retrieve_ctf_solves_for_team(ctf_id: int, team_id: int) -> dict:
+        return {"data": [{"challenge_id": f"ch-{tok}"}]}
+
+    def retrieve_ctf_solves(ctf_id: int):
+        return json.dumps([{"team_id": f"team-{tok}", "team_name": f"rival {flag}", "challenge_id": f"ch-{flag}",
+                            "challenge_name": f"Web {tok}", "solved_at": f"2026-11-20T10:05:00Z {flag}"}])
+
+    def retrieve_ctf_scores(ctf_id: int) -> dict:
+        return {"data": [{"name": f"rival {tok}", "points": 1, "position": 1}]}
+
+    def retrieve_my_teams() -> dict:
+        return {"data": [{"id": f"team-{flag}", "name": f"sapper {tok}"}]}
+
+    def container_status(challenge_id: int) -> dict:
+        return {"status": f"running {flag}", "target": f"10.10.0.5:{tok}"}
+
+    def submit_flag(challenge_id: int, flag: str) -> dict:
+        return {"status": "incorrect", "message": "Incorrect flag"}
+
+    extra = {f.__name__: f for f in (list_ctf_events, retrieve_ctf, retrieve_ctf_solves_for_team, retrieve_ctf_solves,
+                                     retrieve_ctf_scores, retrieve_my_teams, container_status, submit_flag)}
+    client = real(stubs(default_tools(extra=extra)).url, team_id=7)
+    assert client.submit(101, flag).outcome == "incorrect"  # the flag is now a registered secret
+    results = {"all_solves": client.all_solves(1), "events": client.events(), "details": client.details(1),
+               "team_solves": client.team_solves(1), "scores": client.scores(1), "my_teams": client.my_teams(),
+               "container_status": client.container_status(101)}
+    for name, value in results.items():
+        assert not _leaks(value) and "[redacted]" in repr(value), (name, value)
+    assert results["all_solves"][0]["team_id"] == "team-[redacted]"
+
+
+def test_fake_returned_fields_redacted(tmp_path):
+    tok, flag = CANARY_TOKEN, CANARY_FLAG
+    path = fake.write_state(tmp_path / "htb-fake.json", {
+        "event": {"id": f"ev-{tok}", "name": f"Drill {flag}", "flag_format": f"HTB{{{flag}}}", "starts_at": f"t-{tok}",
+                  "ends_at": f"t-{flag}", "status": f"Ongoing {tok}", "mcp_access_mode": f"allowed {flag}"},
+        "teams": [{"id": f"team-{flag}", "name": f"sapper {tok}"}], "scores": [{"team": f"rival {tok}", "points": 1}],
+        "challenges": [{"htb_id": 101, "name": f"Web {tok}", "category": f"web {flag}", "description": f"d {tok}",
+                        "solves": f"n-{flag}", "has_container": True, "flag": "HTB{web}"}],
+        "solved": [f"ch-{tok}"], "target_host": f"host-{flag}",
+        "all_solves": [{"team_id": f"team-{tok}", "team_name": f"rival {flag}", "challenge_id": f"ch-{flag}",
+                        "challenge_name": f"Web {tok}", "at": f"2026-11-20T10:05:00Z {flag}"}]})
+    client = fake.FakeClient(path, token=Secret(tok))
+    assert client.submit(101, flag).outcome == "incorrect"  # the flag is now a registered secret
+    results = {"all_solves": client.all_solves(f"ev-{tok}"), "events": client.events(),
+               "details": client.details(f"ev-{tok}"), "challenge_solves": client.challenge_solves(101),
+               "team_solves": client.team_solves(1), "scores": client.scores(1), "my_teams": client.my_teams(),
+               "container_start": client.container_start(101), "container_status": client.container_status(101)}
+    results["details"].event_id = None  # the caller's own argument, not HTB's text
+    for name, value in results.items():
+        assert not _leaks(value) and "[redacted]" in repr(value), (name, value)
+
+
 def test_join_not_exposed(stubs, tmp_path):
     def join_ctf_event(ctf_id: int) -> dict:
         return {"joined": True}

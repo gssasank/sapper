@@ -561,13 +561,18 @@ class RealClient:
     def _text(self, value) -> str | None:
         return None if value is None else self.redactor.redact(_str(value))
 
+    def _ident(self, value):
+        """``_id``, with a non-numeric (string) id redacted like any other text."""
+        value = _id(value)
+        return self.redactor.redact(value) if isinstance(value, str) else value
+
     # -- the interface --
 
     def events(self) -> list[Event]:
         out = []
         for item in self._list("events", self._call("events")):
             f = self._fields("events", item)
-            out.append(Event(_id(f.get("id")), self._text(f.get("name")), self._text(f.get("starts_at")),
+            out.append(Event(self._ident(f.get("id")), self._text(f.get("name")), self._text(f.get("starts_at")),
                              self._text(f.get("ends_at")), self._text(f.get("status")),
                              self._text(f.get("mcp_access_mode")), _bool(f.get("has_joined"))))
         return out
@@ -581,7 +586,7 @@ class RealClient:
         out = []
         for item in (c for c in challenges if isinstance(c, dict)):
             f = self._fields("details", item)
-            out.append(Challenge(_id(f.get("htb_id")), self._text(f.get("name")), self._text(f.get("category")),
+            out.append(Challenge(self._ident(f.get("htb_id")), self._text(f.get("name")), self._text(f.get("category")),
                                  self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
                                  _bool(f.get("has_container")), _bool(f.get("has_files"))))
         flag_format = mapping_mod.get(payload, row.get("flag_format", "")) if row.get("flag_format") else None
@@ -594,15 +599,15 @@ class RealClient:
 
     def team_solves(self, event_id) -> set:
         items = self._list("team_solves", self._call("team_solves", event_id=event_id))
-        return {i for i in (_id(self._fields("team_solves", item).get("htb_id")) for item in items) if i is not None}
+        return {i for i in (self._ident(self._fields("team_solves", item).get("htb_id")) for item in items) if i is not None}
 
     def all_solves(self, event_id) -> list[dict]:
         """Every team's solves in the event: ``{team_id, team_name, challenge_id, challenge_name, at}`` each."""
         out = []
         for item in self._list("all_solves", self._call("all_solves", event_id=event_id)):
             f = self._fields("all_solves", item)
-            out.append({"team_id": _id(f.get("team_id")), "team_name": self._text(f.get("team_name")),
-                        "challenge_id": _id(f.get("challenge_id")), "challenge_name": self._text(f.get("challenge_name")),
+            out.append({"team_id": self._ident(f.get("team_id")), "team_name": self._text(f.get("team_name")),
+                        "challenge_id": self._ident(f.get("challenge_id")), "challenge_name": self._text(f.get("challenge_name")),
                         "at": self._text(f.get("at"))})
         return out
 
@@ -614,7 +619,7 @@ class RealClient:
         return out
 
     def my_teams(self) -> list[Team]:
-        return [Team(_id(f.get("id")), self._text(f.get("name")))
+        return [Team(self._ident(f.get("id")), self._text(f.get("name")))
                 for f in (self._fields("my_teams", item) for item in self._list("my_teams", self._call("my_teams")))]
 
     def download(self, htb_id, dest_dir) -> list[str]:
