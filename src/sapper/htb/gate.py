@@ -645,10 +645,12 @@ class Gate:
         self._run_callbacks(callbacks)
         return {"flag_id": flag_id, "status": new["status"]}
 
-    def hold_queued(self, challenge: str, reason: str = "stale_instance") -> int:
-        """Hold every queued flag of the challenge (e.g. ``stale_instance`` when its target or instance changes)."""
+    def hold_queued(self, challenge: str, reason: str = "stale_instance", before_instance: int | None = None) -> int:
+        """Hold every queued flag of the challenge (e.g. ``stale_instance`` when its target or instance changes); with
+        ``before_instance``, only those found on an older instance (a flag already bound to the new one stays)."""
         with self._lock:
-            queued = [r for r in self.fold.flags.values() if r["challenge"] == challenge and r["status"] == "queued"]
+            queued = [r for r in self.fold.flags.values() if r["challenge"] == challenge and r["status"] == "queued"
+                      and (before_instance is None or int(r.get("instance_n") or 1) < int(before_instance))]
             for record in queued:
                 self._transition(record, "held", reason=reason)
             return len(queued)

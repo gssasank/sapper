@@ -1217,6 +1217,90 @@ def test_shutdown_refuses_commands_first_and_keeps_its_lock_until_helpers_settle
     assert env.events()[-1]["type"] == "controller_stopped"
 
 
+def test_a_candidate_taken_between_the_rebind_and_the_hold_stays_queued(env):  # S12
+    c = env.controller()
+    c.store.add_challenge("rb1", category="web", htb_id=391, source="htb")
+    run_dir = env.event_dir / "attempts" / "aid-rb1-0001"
+    (run_dir / "htb").mkdir(parents=True)
+    (run_dir / "agent").mkdir()
+    c.active = Attempt("rb1", "aid-rb1-0001", run_dir, instance_n=1)
+    real = c.gate.rebind
+
+    def rebind(attempt, n):  # the gate thread's intake lands after the rebind, before the hold
+        count = real(attempt, n)
+        printed_candidate(run_dir, "HTB{found_on_the_new_instance}")
+        c.gate.intake(attempt)
+        return count
+
+    c.gate.rebind = rebind
+    assert c._new_instance("rb1", "127.0.0.1:10", "owner") == 2
+    (flag,) = c.gate.flags("rb1")
+    assert flag["instance_n"] == 2 and flag["status"] == "queued" and flag.get("reason") != "stale_instance"
+    c.active = None
+    c.shutdown()
+
+
+def test_a_crash_after_a_container_stop_leaves_no_target_so_the_resume_starts_one(env):  # S13
+    env.add_htb(381, "Parked", "web", container=True, files=False)
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("parked", category="web", htb_id=381, has_container=True, source="htb")
+    store.append_ledger("container", challenge="parked", action="start", phase="begin", by="queue")
+    store.append_ledger("container", challenge="parked", action="start", phase="end", ok=True, by="queue")
+    store.set_instance("parked", 2, "127.0.0.1:31997")
+    store.append_ledger("container", challenge="parked", action="stop", phase="begin", by="shutdown")
+    store.append_ledger("container", challenge="parked", action="stop", phase="end", ok=True, by="shutdown")
+    c = env.controller()  # the crash came before target_cleared
+    assert not c.container_running["parked"] and c.targets["parked"] is None
+    assert c._prepare("parked", c.store.challenge("parked"))
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_start")] == [381]
+    c.shutdown()
+
+
+def test_no_container_starts_once_the_shutdown_has_begun(env):  # S14
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(392, "Late", "web", container=True, files=False)
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("late", category="web", htb_id=392, has_container=True, source="htb")
+    lock = c._challenge_lock("late")
+    lock.acquire()  # the start is accepted, but its helper is not at HTB yet
+    stopper = threading.Thread(target=c.shutdown)
+    try:
+        assert env.call("container", challenge="late", action="start", expect_instance=1)["ok"]
+        stopper.start()
+        wait_for(lambda: c._stopping.is_set() and not c._threads[0].is_alive(), 10, "the driver's cleanup")
+    finally:
+        lock.release()
+    stopper.join(30)
+    assert not stopper.is_alive()
+    assert fake.calls(env.fake_path, "container_start") == [] and not c.container_running.get("late")
+    op = env.events("operation")[-1]
+    assert op["data"]["ok"] is False and "stopping" in op["text"]
+    assert env.events()[-1]["type"] == "controller_stopped"
+
+
+def test_a_container_start_at_htb_when_the_shutdown_begins_is_stopped_again(env):  # S14 (extra)
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(393, "Inflight", "web", container=True, files=False)
+    client, entered, release = slow_client(env, "container_start")
+    c = env.serve(client=client)
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("inflight", category="web", htb_id=393, has_container=True, source="htb")
+    stopper = threading.Thread(target=c.shutdown)
+    try:
+        assert env.call("container", challenge="inflight", action="start", expect_instance=1)["ok"]
+        assert entered.wait(10)
+        stopper.start()
+        wait_for(lambda: c._stopping.is_set(), 5, "the shutdown")
+    finally:
+        release.set()
+    stopper.join(30)
+    assert not stopper.is_alive()
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [393]
+    assert not c.container_running["inflight"]
+    assert env.events()[-1]["type"] == "controller_stopped"
+
+
 def test_an_owner_stop_between_attempts_and_an_overtaken_hint_end_with_the_turn(env):  # extra fixes
     c = env.controller(client=DisabledClient("none", "off"))
     c.store.add_challenge("ex1", category="fin")

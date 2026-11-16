@@ -50,8 +50,10 @@ for an owner ``start`` only the deadline, solved and on hold) are checked again 
 starts (shutdown, solved, on hold, ``ends_at``, an owner stop, and what is left of the box: none left → not launched,
 ``timeout``). The stop callback also ends a worker ``TURN_GRACE_S`` after its box. A target or container change while
 an attempt runs is an intake boundary: candidates it wrote before are read under the old instance, later ones under
-the new one (``Gate.rebind``). A container that starts with no target is stopped again. A turn's container is stopped
-**before** ``turn_ended`` is written, so a crash in between leaves the turn open (cleanup still pending).
+the new one (``Gate.rebind``; only queued flags of older instances are then held). A container that starts with no
+target is stopped again. Once a shutdown has begun no container starts (checked under the challenge's lock right before
+HTB), and a start already at HTB then is stopped again before the shutdown settles its helpers. A turn's container is
+stopped **before** ``turn_ended`` is written, so a crash in between leaves the turn open (cleanup still pending).
 
 **Files.** ``ledger.jsonl`` is the controller's own record (never the worker-writable run folder); each line has
 ``type`` and ``at``: ``turn_started`` {challenge, turn_n, box_start, box_s, lanes, reason}, ``turn_ended`` {challenge,
@@ -524,6 +526,8 @@ class Controller:
                     if line.get("ok"):
                         self.container_running[cid] = line.get("action") == "start"
                         self.container_by[cid] = line.get("by")
+                        if line.get("action") == "stop":  # a crash before its target_cleared: no target either
+                            self.targets[cid] = None
                     elif line.get("ok") is None and line.get("action") == "start":
                         self.container_by[cid] = begin.get("by")  # observed after a restart (container_observed)
             elif kind == "container_observed":
@@ -1131,7 +1135,11 @@ class Controller:
         if item.get("has_container") and not self.targets.get(cid):
             if item.get("htb_id") is None or cid in self.container_blocked or not self._can("container_start"):
                 return False
-            if not self._start_container(cid, by="queue"):
+            try:
+                started = self._start_container(cid, by="queue")
+            except Refused:  # the controller is stopping
+                return False
+            if not started:
                 self._backoff[("target", cid)] = now + PREP_BACKOFF_S
                 return False
         return True
@@ -1163,6 +1171,8 @@ class Controller:
             if cid in self.container_blocked:
                 raise Refused(f"the outcome of an interrupted container command on {cid} is unknown; check it and set "
                               "the target with `target` first")
+            if self._stopping.is_set():  # the shutdown's container cleanup may already be done: nothing starts now
+                raise Refused(f"the controller is stopping; the container of {cid} was not started")
             item = self.store.challenge(cid) or {}
             self._ledger("container", challenge=cid, action="start", phase="begin", by=by)
             try:
@@ -1175,6 +1185,10 @@ class Controller:
             self._ledger("container", challenge=cid, action="start", phase="end", ok=True, by=by)
             with self.lock:
                 self.container_running[cid], self.container_by[cid] = True, by
+            if self._stopping.is_set():  # the shutdown began during the HTB call: undo the start before it settles
+                self._release_container(cid, "shutdown")
+                raise Refused(f"the controller began stopping during the start; the container of {cid} was stopped "
+                              "again")
             if not status.target:
                 self._event("htb_error", challenge=cid, text="the container started but HTB named no target; "
                                                              "stopping it", method="container_start")
@@ -1247,7 +1261,7 @@ class Controller:
                 except Exception as error:
                     self._event("gate_error", challenge=cid, attempt_id=active.attempt_id,
                                 text=f"intake boundary at instance {n}: {type(error).__name__}: {error}")
-        held = self.gate.hold_queued(cid, "stale_instance")
+        held = self.gate.hold_queued(cid, "stale_instance", before_instance=n)  # an intake since rebind is on n
         workdir = paths.htb_work_dir(self.slug, cid)
         if workdir.is_dir() and not workdir.is_symlink():
             try:
@@ -1415,6 +1429,8 @@ class Controller:
                 self._end_turn(turn, "controller_restart", text=f"not resumed: {problem}")
                 return
             if not self._prepare(cid, item):  # a container stopped at shutdown: a new instance
+                if self._stopping.is_set():
+                    return  # a shutdown during the preparation: the turn stays open for the next start
                 self._end_turn(turn, "controller_restart", text="not resumed: its files or container could not be "
                                                                 "prepared")
                 return
