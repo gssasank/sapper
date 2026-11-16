@@ -22,10 +22,24 @@ then removes the socket and releases the lock; ``serve`` returns 0. Threads:
 - **heartbeat**: ``state.json`` on every change (a new event line) and at least every ``heartbeat_s`` (2 s);
 - **probe**: while a challenge with a TCP target runs, a TCP connect to it every ``probe_s`` (20 s, 2 s timeout);
   ``target_ok`` turns false only after 3 failures in a row (``target_down``), true on a success (``target_up`` after a
-  down), null with no TCP target or no probe yet, and is reset when the target or instance changes. Display only.
+  down), null with no TCP target or no probe yet, and is reset when the target or instance changes. Display only;
+- **progress**: every ``progress_s`` (10 s) while a turn runs, the read-only progress signals of the worker-writable
+  folders (``_sample_progress``): NOTES.md's size and mtime (no link followed, not a regular file or over 1 MB: no
+  signal) and the commands new in the running attempt's transcripts (``checks.new_commands``, read on from the last
+  offset, bounded); it remembers when it first saw each distinct command of the turn (digests, at most 20000), so it
+  needs no timestamps from the transcript. Its only output is when the turn last showed progress.
 
-**Turns and the queue** (``htb.toml`` ``[queue]``). A turn is one challenge inside one time box (``time_box_s``; every
-attempt of the turn, failover retries included; each attempt's limit is what is left of the box). The k-th turn of a
+**Turns and the queue** (``htb.toml`` ``[queue]``). A turn is one challenge inside one time box (every attempt of the
+turn, failover retries included). Its base is ``box_s`` for the challenge's difficulty (``time_box_s`` when the table
+has no entry). The difficulty is the owner's ``difficulty``, else HTB's own field in the event details, else guessed from
+points, else from solves, else ``default_difficulty`` (``config.resolve_difficulty``); it is kept in the challenge record
+with its source and refreshed with the details (an owner override stays first). When the box runs out and the turn
+showed progress (the progress thread) in the last ``progress_window_s``, the box grows by ``extend_s``, at most
+``max_extensions`` times per turn; the owner's ``extend`` adds minutes at once (not counted) and ``difficulty`` moves a
+running turn's base. A worker is launched with all the time the turn could reach (what is left of the box, the
+extensions left, 24 h of room for owner extends, but never past ``ends_at``): the adapter's timer is only a backstop,
+and the stop callback ends the worker at the current box deadline (stop ``time_box``, decided like ``timeout``). The
+k-th turn of a
 challenge starts on ``chain[k mod len(chain)]`` (lanes whose agent is in a vendor cooldown are skipped; a category
 without a chain uses ``misc``'s). Inside a turn, when ``auto_failover`` (first match decides): (1) the gate says
 solved → the turn ends ``solved``; (2) an owner ``hint``/``switch`` → the next attempt starts in the same turn; an
@@ -36,10 +50,16 @@ retry in this turn is unused (``retry_used`` written first), else the next lane;
 without a refusal → ends ``error`` (state ``needs_owner``; the queue still moves on); (7) ``finished`` → ends. No lane
 left → ends ``chain_exhausted``. So a lane runs at most twice per turn. With ``auto_failover = false`` rules 3 and 4
 end the turn. At a turn's end the gate has drained the last attempt, the container is stopped if one runs (a failure
-is logged; the queue goes on) and the work folder is kept. The next challenge: eligible = unsolved, not on hold, not
-``owner_stopped``, turns < ``max_turns_per_challenge`` (0 = no limit), has its files or can download them, has a
-target or can start its container, and has a lane not in a cooldown; order = pinned first, fewest turns, most solves
-(unknown last), fewest points (unknown last), id. Before a turn with a usable client: new challenges in HTB's event
+is logged; the queue goes on) and the work folder is kept, except when the queue would pick the same challenge next
+(nothing else waits): then its container keeps running and its next turn starts at once on the next lane of its chain
+with a fresh base box, the same container and target (``turn_ended.container_kept``, ``turn_started.container_reused``);
+if the queue then picks something else, pauses or stops, the kept container is stopped. The next challenge: eligible =
+unsolved, not on hold, not ``owner_stopped``, turns < ``max_turns_per_challenge`` (0 = no limit), has its files or can
+download them, has a target or can start its container, and has a lane not in a cooldown; when nothing is eligible
+under the turn limit, the challenges over it are judged without it (the limit then only orders the queue, so it never
+leaves the queue idle while such a challenge remains; ``skip_reason`` ``max_turns`` appears only while another
+challenge under the limit is eligible); order = pinned first, fewest turns, most solves (unknown last), fewest points
+(unknown last), id. Before a turn with a usable client: new challenges in HTB's event
 details are imported (``auto_import``; solves and points refreshed at most every ``solves_refresh_s``), missing
 files are downloaded and the container is started (a new instance: ``TARGET`` rewritten, queued flags of the old one
 held ``stale_instance``). When only cooldowns block, the queue waits for the earliest reset (``queue_waiting``) and
@@ -48,17 +68,26 @@ goes on by itself; when nothing is eligible it is ``idle`` (``queue_idle``); it 
 for an owner ``start`` only the deadline, solved and on hold) are checked again before a turn is prepared and after
 (a failed check: ``turn_skipped``, and a container the preparation started is stopped), and right before each worker
 starts (shutdown, solved, on hold, ``ends_at``, an owner stop, and what is left of the box: none left → not launched,
-``timeout``). The stop callback also ends a worker ``TURN_GRACE_S`` after its box. A target or container change while
+``timeout``). A target or container change while
 an attempt runs is an intake boundary: candidates it wrote before are read under the old instance, later ones under
 the new one (``Gate.rebind``; only queued flags of older instances are then held). A container that starts with no
 target is stopped again. Once a shutdown has begun no container starts (checked under the challenge's lock right before
 HTB), and a start already at HTB then is stopped again before the shutdown settles its helpers. A turn's container is
 stopped **before** ``turn_ended`` is written, so a crash in between leaves the turn open (cleanup still pending).
 
+**Parallel mode** (Codex lanes only): the owner's ``parallel`` on/off, else with ``queue.parallel_pwn`` a pwn challenge
+of difficulty insane (from its first attempt) or hard (from its second attempt on). Such an attempt's adapter is built
+with ``SAPPER_SUBAGENTS=on`` added to the lane's environment (inside the same ``lane_environment`` block, so nothing
+stays set) and the worker's env, and its prompt carries ``prompt.PARALLEL["codex"]`` before the rules.
+
 **Files.** ``ledger.jsonl`` is the controller's own record (never the worker-writable run folder); each line has
-``type`` and ``at``: ``turn_started`` {challenge, turn_n, box_start, box_s, lanes, reason}, ``turn_ended`` {challenge,
-turn_n, reason}, ``turn_resumed`` {challenge, turn_n, resumes, lane}, ``attempt_started`` {attempt_id, challenge, lane,
-agent, instance_n, reason, turn_n, note_sha256, deadline_at (the turn's box deadline)}, ``attempt_ended`` {attempt_id,
+``type`` and ``at``: ``turn_started`` {challenge, turn_n, box_start, box_s, lanes, reason, difficulty,
+difficulty_source, deadline_at, container_reused}, ``turn_ended`` {challenge, turn_n, reason, container_kept (only when
+true)}, ``box_extended`` {challenge, turn_n, by: progress|owner, added_s, extensions, deadline_at, attempt_id},
+``box_changed`` {challenge, turn_n, box_s, deadline_at, difficulty} (an owner ``difficulty`` during the turn),
+``difficulty_set`` {challenge, difficulty (null = auto)}, ``parallel_set`` {challenge, mode}, ``turn_resumed``
+{challenge, turn_n, resumes, lane}, ``attempt_started`` {attempt_id, challenge, lane, agent, instance_n, reason, turn_n,
+note_sha256, deadline_at (the turn's box deadline then), parallel}, ``attempt_ended`` {attempt_id,
 challenge, lane, agent, end_reason, refused, runner_error, stop, solved_by_gate, on_hold, owner_stopped,
 limited_until (a usage limit: when the vendor resets), decision: {action: end, reason, needs_owner} | {action: next,
 lane, attempt_reason, why, attempt_id} | {action: interrupted}} (written before the decision's effects, so a restart
@@ -84,8 +113,9 @@ hold), it resumes with what is left of its box, at most 3 resumes per challenge,
 and has a run left in the turn (the resume uses the lane's retry), else the next free lane; a container stopped at
 shutdown is started again first (a new instance). Otherwise it is closed (``controller_restart``). Finally every
 container the ledger says the controller started (not the owner) and did not stop is stopped, except the open turn's.
-Cooldowns (``cooldown`` lines and ``attempt_ended.limited_until``), retries used and turn counts come from the
-ledger.
+Cooldowns (``cooldown`` lines and ``attempt_ended.limited_until``), retries used, turn counts, the open turn's box
+(``box_extended``/``box_changed``: a resume continues to the extended deadline), difficulty overrides and parallel modes
+come from the ledger.
 
 **Socket protocol** (``control.call`` is the client): request ``{"id", "op", "args", "by": "cli"|"mcp"}``, reply
 ``{"id", "ok", "message", "data"}``, one JSON line each. A repeated id with the same arguments returns the stored ack
@@ -104,6 +134,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -112,9 +143,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .. import agents, evaluate, paths, procs
+from .. import agents, evaluate, paths, procs, prompt
+from ..agents.claude import SUBAGENTS_ENV
 from ..runner import HtbAttempt, new_attempt_id, run_attempt
-from . import config, scoreboard
+from . import checks, config, scoreboard
 from .client import DEADLINE_S, DisabledClient, HTBError, make_client
 from .gate import Attempt, Gate, Refused
 from .redact import Redactor, install as install_redaction
@@ -130,8 +162,12 @@ PREP_BACKOFF_S = 120.0     # a failed download or container start: the challenge
 DETAILS_EVERY_S = 30.0     # HTB's event details (imports) at most this often
 CLIENT_RETRY_S = 60.0      # a client that went down is tried again this often
 CONN_TIMEOUT_S = 10.0
-TURN_GRACE_S = 2.0         # the stop callback ends a worker this long after its turn's box (the runner's own timer
-                           # normally ends it first)
+TURN_GRACE_S = 2.0         # a check given only a deadline (no turn) calls the box over this long after it
+PROGRESS_S = 10.0          # the progress sampler looks at NOTES.md and the transcripts this often
+NOTES_CAP = 1 << 20        # a NOTES.md larger than this (or not a regular file) never counts as progress
+SEEN_CAP = 20000           # distinct commands remembered per turn (digests); later ones still count, unremembered
+EXTEND_MAX_MIN = 240       # one owner `extend`: 1-240 minutes
+OWNER_HEADROOM_S = 86400   # with no ends_at, a worker is launched with this much room for owner `extend`s
 LANE_RUNS = 2              # a lane runs at most twice per turn (a refusal retry, or a resume after a restart)
 TARGET_WAIT_S = 2.0        # `target` waits this long for a container action on the challenge, then is refused
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
@@ -143,7 +179,8 @@ CATEGORY_ALIASES = {"reversing": "rev", "reverse engineering": "rev", "reverse":
                     "forensic": "forensics", "miscellaneous": "misc"}
 READ_OPS = ("status", "events", "flags", "htb_info")
 SIDE_EFFECT_OPS = ("start", "stop", "hint", "switch", "target", "container", "challenge_import", "flag_approve",
-                   "flag_record")
+                   "flag_record", "difficulty", "extend", "parallel")
+PARALLEL_MODES = ("on", "off", "auto")
 HTB_INFO = ("events", "details", "scores", "team_solves", "container_status")
 COMMAND_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
 NOTES_TEMPLATE = """# Notes: {name}
@@ -170,7 +207,7 @@ class Turn:
     challenge: str
     turn_n: int                                   # 0 for the challenge's first turn
     box_start: float
-    box_s: int
+    box_s: int                                    # the base box (its difficulty's; an owner `difficulty` changes it)
     order: list                                   # the turn's lanes, rotated so the first is chain[k mod len]
     tried: dict = field(default_factory=dict)     # lane -> attempts in this turn
     retried: set = field(default_factory=set)     # lanes whose block retry is used
@@ -179,10 +216,14 @@ class Turn:
     last_attempt: str | None = None               # the id of the turn's latest attempt (ledger)
     decision: dict | None = None                  # what its ``attempt_ended`` line decided (None: it did not end)
     plan: tuple | None = None                     # a resume: (lane, attempt_reason, why, attempt_id)
+    difficulty: str | None = None                 # the challenge's difficulty when the turn started
+    granted_s: int = 0                            # seconds added by progress extensions
+    extensions: int = 0                           # progress extensions granted (at most queue.max_extensions)
+    owner_s: int = 0                              # seconds added by the owner's `extend`
 
     @property
     def deadline(self) -> float:
-        return self.box_start + self.box_s
+        return self.box_start + self.box_s + self.granted_s + self.owner_s
 
 
 def normalise_category(text) -> str:
@@ -254,6 +295,24 @@ def _copy_into(directory: Path, name: str, source: Path) -> None:
         os.close(dfd)
 
 
+def _notes_signature(workdir: Path) -> tuple | None:
+    """NOTES.md's (size, mtime) in the worker-writable work folder, without following a link or opening the file;
+    None when it is absent, not a regular file or larger than ``NOTES_CAP``."""
+    try:
+        dfd = os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        info = os.stat("NOTES.md", dir_fd=dfd, follow_symlinks=False)
+    except OSError:
+        return None
+    finally:
+        os.close(dfd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > NOTES_CAP:
+        return None
+    return info.st_size, info.st_mtime_ns
+
+
 def _connect(endpoint: tuple[str, int], timeout: float) -> bool:
     try:
         with socket.create_connection(endpoint, timeout=timeout):
@@ -264,19 +323,20 @@ def _connect(endpoint: tuple[str, int], timeout: float) -> bool:
 
 class Controller:
     OPS = ("status", "events", "flags", "htb_info", "challenge_add", "challenge_import", "start", "stop", "hint",
-           "switch", "target", "container", "settings", "queue", "flag_approve", "flag_record")
+           "switch", "target", "container", "settings", "queue", "flag_approve", "flag_record", "difficulty", "extend",
+           "parallel")
 
     def __init__(self, event: str, *, name: str | None = None, htb_event_id: int | None = None,
                  settings_path=None, client=None, load_adapter=None, clock=time.time, probe_s: float = PROBE_S,
                  probe_timeout_s: float = PROBE_TIMEOUT_S, heartbeat_s: float = HEARTBEAT_S, poll_s: float = 0.25,
                  gate_options: dict | None = None, scoreboard_first_s: float = scoreboard.FIRST_S,
-                 scoreboard_every_s: float | None = None):
+                 scoreboard_every_s: float | None = None, progress_s: float = PROGRESS_S):
         self.slug = check_id(event, "event slug")
         self.root = paths.htb_dir(self.slug)
         self.clock = clock
         self.load_adapter = load_adapter or agents.load
         self.probe_s, self.probe_timeout_s = probe_s, probe_timeout_s
-        self.heartbeat_s, self.poll_s = heartbeat_s, poll_s
+        self.heartbeat_s, self.poll_s, self.progress_s = heartbeat_s, poll_s, progress_s
         self.scoreboard_first_s, self.scoreboard_every_s = scoreboard_first_s, scoreboard_every_s
         self.pid, self.version, self.started_at = os.getpid(), _version(), clock()
         self._lock_fd = None
@@ -325,6 +385,8 @@ class Controller:
         self.live: dict[str, dict] = {}             # challenge -> its latest attempt (kept after it ends)
         self.probe: dict[str, dict] = {}
         self.paused, self.pinned = False, None
+        self.difficulty_owner: dict[str, str] = {}  # the owner's `difficulty` overrides (ledger)
+        self.parallel_mode: dict[str, str] = {}     # the owner's `parallel` on/off (ledger; absent = auto)
         self.current: Turn | None = None
         self.busy: str | None = None                # the challenge whose turn is being prepared or running
         self.active: Attempt | None = None
@@ -334,6 +396,9 @@ class Controller:
         self._stops: dict[str, str] = {}            # attempt id -> why the controller stops it
         self._backoff: dict[tuple, float] = {}
         self._resume: Turn | None = None
+        self._kept: str | None = None               # a challenge whose container outlived its turn (it runs next)
+        self._reuse: str | None = None              # ... and the queue picked it: its next turn uses that container
+        self._progress: dict | None = None          # the current turn's progress samples (_sample_progress)
         self._queue_note: str | None = None
         self._queue_note_text: tuple | None = None
         self._last_details = self._last_solves = self._last_client_try = float("-inf")
@@ -470,9 +535,32 @@ class Controller:
             kind, cid = line.get("type"), line.get("challenge")
             if kind == "turn_started":
                 turn = Turn(cid, int(line.get("turn_n") or 0), float(line.get("box_start") or 0),
-                            int(line.get("box_s") or 0), list(line.get("lanes") or []))
+                            int(line.get("box_s") or 0), list(line.get("lanes") or []),
+                            difficulty=line.get("difficulty"))
                 self.turns[cid] = max(self.turns.get(cid, 0), turn.turn_n + 1)
                 open_turns[cid] = turn
+            elif kind in ("box_extended", "box_changed"):
+                turn = open_turns.get(cid)
+                if turn is not None and turn.turn_n == line.get("turn_n"):
+                    if kind == "box_changed":
+                        turn.box_s = int(line.get("box_s") or turn.box_s)
+                    elif line.get("by") == "owner":
+                        turn.owner_s += int(line.get("added_s") or 0)
+                    else:
+                        turn.granted_s += int(line.get("added_s") or 0)
+                        turn.extensions += 1
+                    if cid in self.live:
+                        self.live[cid]["attempt_deadline_at"] = turn.deadline
+            elif kind == "difficulty_set":
+                if line.get("difficulty"):
+                    self.difficulty_owner[cid] = line["difficulty"]
+                else:
+                    self.difficulty_owner.pop(cid, None)
+            elif kind == "parallel_set":
+                if line.get("mode") in ("on", "off"):
+                    self.parallel_mode[cid] = line["mode"]
+                else:
+                    self.parallel_mode.pop(cid, None)
             elif kind == "turn_ended":
                 open_turns.pop(cid, None)
                 self.last_end[cid] = line.get("reason")
@@ -487,14 +575,15 @@ class Controller:
                     turn.tried[lane] = turn.tried.get(lane, 0) + 1
                     turn.last_lane, turn.last_attempt, turn.decision = lane, line.get("attempt_id"), None
                 self.live[cid] = {"lane": lane, "attempt_id": line.get("attempt_id"),
-                                  "attempt_started_at": line.get("at"), "attempt_deadline_at": line.get("deadline_at")}
+                                  "attempt_started_at": line.get("at"), "attempt_deadline_at": line.get("deadline_at"),
+                                  "parallel": bool(line.get("parallel"))}
             elif kind in ("attempt_ended", "reconciled"):
                 orphans.pop(line.get("attempt_id"), None)
                 agent = line.get("agent")
                 if kind == "attempt_ended" and agent:
                     if line.get("refused") == "vendor":
                         self.blocked_vendor[agent] = {"since": line.get("at"), "challenge": cid}
-                    elif line.get("end_reason") in ("finished", "timeout"):
+                    elif line.get("end_reason") in ("finished", "timeout") or line.get("stop") == "time_box":
                         self.blocked_vendor.pop(agent, None)
                     until = line.get("limited_until")
                     if until is not None and float(until) > (self.cooldowns.get(agent) or {}).get("until", 0):
@@ -760,7 +849,7 @@ class Controller:
         self._serving = True
         for name, target in (("driver", self._drive), ("socket", self._accept), ("gate", self._gate_loop),
                              ("heartbeat", self._heartbeat), ("probe", self._probe_loop),
-                             ("scoreboard", self._scoreboard_loop)):
+                             ("scoreboard", self._scoreboard_loop), ("progress", self._progress_loop)):
             thread = threading.Thread(target=target, name=f"htb-{name}", daemon=True)
             self._threads.append(thread)
             thread.start()
@@ -970,6 +1059,51 @@ class Controller:
         scoreboard.run(self.store, self.client, self._stopping, lambda: self.settings.scoreboard_refresh_s,
                        first_s=self.scoreboard_first_s, every_s=self.scoreboard_every_s, clock=self.clock)
 
+    def _progress_loop(self) -> None:
+        while not self._halt.wait(self.progress_s):
+            try:
+                self._sample_progress()
+            except Exception as error:  # never an event here: a broken sample must not spin the log
+                sys.stderr.write(self.redactor.capped(f"progress sample: {type(error).__name__}: {error}") + "\n")
+
+    def _sample_progress(self) -> None:
+        """One sample of the current turn's progress (its own thread; never the driver, socket or heartbeat): NOTES.md
+        changed since the last sample (size and mtime; ``_notes_signature``), or the running attempt's transcripts
+        gained a command not seen earlier in this turn (``checks.new_commands``, read from where the last sample
+        stopped). ``last_at`` is when this sampler first saw either, on the controller's clock."""
+        with self.lock:
+            turn, active = self.current, self.active
+        if turn is None:
+            return
+        key = (turn.challenge, turn.turn_n)
+        state = self._progress
+        if state is None or state["key"] != key:
+            state = {"key": key, "notes": None, "baseline": False, "offsets": {}, "seen": set(), "last_at": None}
+        changed = False
+        notes = _notes_signature(paths.htb_work_dir(self.slug, turn.challenge))
+        if notes is not None and notes != state["notes"] and state["baseline"]:
+            changed = True
+        state["notes"], state["baseline"] = notes, True
+        if active is not None and active.challenge == turn.challenge:
+            log_dir = Path(active.log_dir or Path(active.run_dir) / "agent")
+            for name in checks.TRANSCRIPTS:
+                path = str(log_dir / name)
+                digests, state["offsets"][path] = checks.new_commands(path, state["offsets"].get(path, 0))
+                for digest in digests:
+                    if digest not in state["seen"]:
+                        changed = True
+                        if len(state["seen"]) < SEEN_CAP:
+                            state["seen"].add(digest)
+        if changed:
+            state["last_at"] = self.clock()
+        with self.lock:
+            self._progress = state
+
+    def _recent_progress(self, turn: Turn, now: float) -> bool:
+        state = self._progress
+        return (state is not None and state["key"] == (turn.challenge, turn.turn_n) and state["last_at"] is not None
+                and now - state["last_at"] <= self.settings.queue.progress_window_s)
+
     # ------------------------------------------------------------ the driver
 
     def _drive(self) -> None:
@@ -982,11 +1116,25 @@ class Controller:
             except Exception as error:
                 job = None
                 self._event("controller_error", text=f"queue: {type(error).__name__}: {error}")
+            self._settle_kept(job)
             if job is None:
                 self._wake.wait(self.poll_s)
                 self._wake.clear()
                 continue
             self._guarded_turn(job)
+        self._settle_kept(None)
+
+    def _settle_kept(self, job: dict | None) -> None:
+        """A container kept at its turn's end (``_end_turn``) is used by the next turn only if the queue picked that
+        same challenge; otherwise (another challenge, nothing, a pause, the shutdown) it is stopped now."""
+        with self.lock:
+            kept, self._kept = self._kept, None
+            if kept is None:
+                return
+            if job is not None and job.get("challenge") == kept and not self._stopping.is_set():
+                self._reuse = kept
+                return
+        self._release_container(kept, "queue")
 
     def _guarded_turn(self, job: dict) -> None:
         try:
@@ -1083,8 +1231,9 @@ class Controller:
         except (HTBError, Refused) as error:
             self._event("htb_error", text=f"event details: {error}", method="details")
 
-    def _skip(self, cid: str, item: dict, now: float) -> tuple[str | None, float | None]:
-        """Why the queue would not pick the challenge now (``None`` = eligible), and ``retry_after`` for cooldowns."""
+    def _skip(self, cid: str, item: dict, now: float, turn_limit: bool = True) -> tuple[str | None, float | None]:
+        """Why the queue would not pick the challenge now (``None`` = eligible), and ``retry_after`` for cooldowns.
+        ``turn_limit=False``: ``max_turns_per_challenge`` is ignored (``_rows``: nothing under the limit can run)."""
         if self.gate.is_solved(cid):
             return "solved", None
         if self.gate.wrong_count(cid) >= self.settings.wrong_cap:
@@ -1092,7 +1241,7 @@ class Controller:
         if cid in self.owner_stopped:
             return "owner_stopped", None
         limit = self.settings.queue.max_turns_per_challenge
-        if limit and self.turns.get(cid, 0) >= limit and self.pinned != cid:
+        if turn_limit and limit and self.turns.get(cid, 0) >= limit and self.pinned != cid:
             return "max_turns", None
         if self.imported.get(cid, {}).get("has_files") and not item.get("files") and cid not in self.downloaded:
             if not self._can("download") or self._backoff.get(("files", cid), 0) > now:
@@ -1109,6 +1258,9 @@ class Controller:
         return None, None
 
     def _rows(self, now: float) -> dict[str, dict]:
+        """Every challenge's eligibility. When nothing is eligible under ``max_turns_per_challenge``, the challenges
+        over it are judged again without it: the limit then only orders the queue (fewest turns first), it never
+        leaves the queue idle while an unsolved, not on hold, not owner-stopped challenge could run."""
         items = self.store.challenges()
         rows = {}
         with self.lock:
@@ -1116,6 +1268,11 @@ class Controller:
                 skip, retry_after = self._skip(item["id"], item, now)
                 rows[item["id"]] = {"item": item, "skip_reason": skip, "eligible": skip is None,
                                     "retry_after": retry_after}
+            if not any(row["eligible"] for row in rows.values()):
+                for cid, row in rows.items():
+                    if row["skip_reason"] == "max_turns":
+                        skip, retry_after = self._skip(cid, row["item"], now, turn_limit=False)
+                        row.update(skip_reason=skip, eligible=skip is None, retry_after=retry_after)
         return rows
 
     def _order(self, rows: dict[str, dict]) -> list[str]:
@@ -1335,11 +1492,15 @@ class Controller:
             if which != "all" and str(remote.htb_id) != str(which):
                 continue
             key = str(remote.htb_id)
+            difficulty = config.normalise_difficulty(getattr(remote, "difficulty", None))
             if key in existing:
                 cid = existing[key]
                 fields = {k: getattr(remote, k) for k in ("solves", "points") if getattr(remote, k) is not None}
+                if difficulty is not None:
+                    fields["htb_difficulty"] = difficulty
                 if refresh and fields:
                     self.store.update_challenge(cid, **fields)
+                    self._refresh_difficulty(cid)  # an owner override stays first
                     refreshed += 1
             elif add:
                 base = re.sub(r"[^a-z0-9]+", "-", str(remote.name or "").lower()).strip("-")[:30].strip("-") or "htb"
@@ -1350,6 +1511,9 @@ class Controller:
                                          description=remote.description or "", htb_id=remote.htb_id, source="htb",
                                          has_container=bool(remote.has_container), points=remote.points,
                                          solves=remote.solves)
+                if difficulty is not None:
+                    self.store.update_challenge(cid, htb_difficulty=difficulty)
+                self._refresh_difficulty(cid)
                 self._ledger("imported", challenge=cid, htb_id=remote.htb_id, has_files=bool(remote.has_files))
                 with self.lock:
                     self.imported[cid] = {"htb_id": remote.htb_id, "has_files": bool(remote.has_files)}
@@ -1363,6 +1527,76 @@ class Controller:
                 self._download(cid)
                 fetched += 1
         return f"{len(added)} imported ({', '.join(added) or 'none new'}), {refreshed} refreshed, {fetched} downloaded"
+
+    # ------------------------------------------------------------ difficulty, box, parallel mode
+
+    def _difficulty(self, item: dict) -> tuple[str, str]:
+        """``(difficulty, source)``: the owner's override, else ``config.resolve_difficulty`` (HTB's field, points,
+        solves, the default)."""
+        owner = self.difficulty_owner.get(item.get("id"))
+        if owner in config.DIFFICULTIES:
+            return owner, "owner"
+        return config.resolve_difficulty(self.settings.queue, item.get("htb_difficulty"), item.get("points"),
+                                         item.get("solves"))
+
+    def _refresh_difficulty(self, cid: str) -> tuple[str, str] | None:
+        """Write the challenge record's ``difficulty``/``difficulty_source`` when they changed; the resolution."""
+        item = self.store.challenge(cid)
+        if item is None:
+            return None
+        resolved = self._difficulty(item)
+        if (item.get("difficulty"), item.get("difficulty_source")) != resolved:
+            self.store.update_challenge(cid, difficulty=resolved[0], difficulty_source=resolved[1])
+        return resolved
+
+    def _parallel_for(self, item: dict, agent: str | None, attempt_n: int) -> bool:
+        """Parallel mode for the challenge's ``attempt_n``-th attempt on ``agent``: Codex lanes only; the owner's
+        on/off, else (``queue.parallel_pwn``) pwn + insane from the first attempt, pwn + hard from the second."""
+        if agent != "codex":
+            return False
+        mode = self.parallel_mode.get(item.get("id"), "auto")
+        if mode != "auto":
+            return mode == "on"
+        if not self.settings.queue.parallel_pwn or normalise_category(item.get("category")) != "pwn":
+            return False
+        difficulty = self._difficulty(item)[0]
+        return difficulty == "insane" or (difficulty == "hard" and attempt_n >= 2)
+
+    def _next_parallel(self, item: dict, now: float) -> bool:
+        """Whether the challenge's next attempt would be parallel (the first free lane of its next turn)."""
+        lane = next((x for x in self._rotation(item, self.turns.get(item["id"], 0))
+                     if x in self.settings.lanes and not self._limited(self._agent(x), now)), None)
+        return self._parallel_for(item, self._agent(lane) if lane else None, self.attempts_n.get(item["id"], 0) + 1)
+
+    def _set_deadline_live(self, turn: Turn) -> None:
+        live = self.live.get(turn.challenge)
+        if live is not None and turn.last_attempt and live.get("attempt_id") == turn.last_attempt:
+            live["attempt_deadline_at"] = turn.deadline
+
+    def _box_over(self, turn: Turn, attempt_id: str) -> bool:
+        """At or after the turn's box deadline: True (the attempt ends, ``time_box``) unless the turn has an extension
+        left and the attempt showed progress in the last ``progress_window_s`` (``_recent_progress``); then the box
+        grows by ``extend_s`` (a ``box_extended`` line, written first, and event) and False."""
+        now = self.clock()
+        queue = self.settings.queue
+        with self.lock:
+            if now < turn.deadline:
+                return False
+            if turn.extensions >= queue.max_extensions or not self._recent_progress(turn, now):
+                return True
+            added = queue.extend_s
+            deadline = turn.deadline + added
+            self._ledger("box_extended", challenge=turn.challenge, turn_n=turn.turn_n, by="progress", added_s=added,
+                         extensions=turn.extensions + 1, deadline_at=deadline, attempt_id=attempt_id)
+            turn.granted_s += added
+            turn.extensions += 1
+            self._set_deadline_live(turn)
+            n = turn.extensions
+        self._event("box_extended", challenge=turn.challenge, attempt_id=attempt_id,
+                    text=f"{turn.challenge}: progress in the last {queue.progress_window_s}s; time box extended by "
+                         f"{added}s (extension {n} of {queue.max_extensions})",
+                    by="progress", added_s=added, extensions=n, deadline_at=deadline)
+        return False
 
     # ------------------------------------------------------------ turns and attempts
 
@@ -1384,9 +1618,8 @@ class Controller:
         if reason in ("queue", "pin"):
             if self.paused or not settings.queue.enabled:
                 return "the queue is paused"
-            item = self.store.challenge(cid)
-            with self.lock:
-                skip = self._skip(cid, item, now)[0] if item is not None else "the challenge is gone"
+            row = self._rows(now).get(cid)
+            skip = row["skip_reason"] if row is not None else "the challenge is gone"
             if skip:
                 return f"it is no longer eligible ({skip})"
         return None
@@ -1397,22 +1630,30 @@ class Controller:
     def _run_turn(self, challenge: str, reason: str, lane: str | None = None, note: str | None = None,
                   attempt_id: str | None = None, resume: Turn | None = None) -> None:
         cid = challenge
+        with self.lock:
+            reused, self._reuse = self._reuse == cid, None  # its container outlived its previous turn (_end_turn)
         item = self.store.challenge(cid)
         if item is None:
             return
         if resume is None:
             if problem := self._launch_problem(cid, reason):
+                if reused:
+                    self._release_container(cid, "queue")
                 self._skipped(cid, reason, problem)
                 return
             with self.lock:
-                had_container = bool(self.container_running.get(cid))
+                had_container = bool(self.container_running.get(cid)) and not reused
             if not self._prepare(cid, item):
+                if reused:
+                    self._release_container(cid, "queue")
                 return
             if problem := self._launch_problem(cid, reason):  # a solve, hold, pause or deadline during preparation
                 if not had_container:
                     self._release_container(cid, "queue")
                 self._skipped(cid, reason, problem)
                 return
+            difficulty, difficulty_source = self._refresh_difficulty(cid) or (self.settings.queue.default_difficulty,
+                                                                              "default")
             item = self.store.challenge(cid)
             unpin = False
             with self.lock:
@@ -1420,7 +1661,8 @@ class Controller:
                 order = self._rotation(item, k)
                 if lane:
                     order = [lane] + [x for x in order if x != lane]
-                turn = Turn(cid, k, self.clock(), self.settings.queue.time_box_s, order, hint=note)
+                turn = Turn(cid, k, self.clock(), self.settings.queue.box_for(difficulty), order, hint=note,
+                            difficulty=difficulty)
                 self.turns[cid] = k + 1
                 self.current = turn
                 if self.pinned == cid:
@@ -1428,10 +1670,12 @@ class Controller:
             if unpin:
                 self._ledger("queue", action="unpin", challenge=cid)
             self._ledger("turn_started", challenge=cid, turn_n=k, box_start=turn.box_start, box_s=turn.box_s,
-                         lanes=order, reason=reason)
+                         lanes=order, reason=reason, difficulty=difficulty, difficulty_source=difficulty_source,
+                         deadline_at=turn.deadline, container_reused=reused)
             self._event("turn_started", challenge=cid, text=f"turn {k + 1} of {cid} ({reason}); time box "
-                                                            f"{turn.box_s}s; lanes {', '.join(order)}",
-                        turn_n=k, box_s=turn.box_s)
+                                                            f"{turn.box_s}s ({difficulty}); lanes {', '.join(order)}"
+                                                            + ("; same container" if reused else ""),
+                        turn_n=k, box_s=turn.box_s, difficulty=difficulty)
             first = lane or self._next_lane(turn)
             why = f"the previous turn on this challenge ended ({self.last_end.get(cid)})" if k else None
             attempt_reason = "start" if reason == "start" else "queue"
@@ -1461,14 +1705,14 @@ class Controller:
                 self._park(turn)
                 return  # the turn stays open for auto_resume
             if turn.deadline - self.clock() < 1:
-                self._end_turn(turn, "timeout")
+                self._end_turn(turn, "timeout", may_keep=True)
                 return
             decision = self._attempt(turn, lane, attempt_reason, why, pre_id)
             if decision[0] == "stay":
                 self._park(turn)
                 return
             if decision[0] == "end":
-                self._end_turn(turn, decision[1], needs_owner=decision[2])
+                self._end_turn(turn, decision[1], needs_owner=decision[2], may_keep=True)
                 return
             _, lane, attempt_reason, why, pre_id = decision
 
@@ -1521,7 +1765,7 @@ class Controller:
             return ("end", "on_hold", False), notes
         if stop == "event_ended":
             return ("end", "event_ended", False), notes
-        if stop == "timeout":
+        if stop in ("timeout", "time_box"):
             return ("end", "timeout", False), notes
         if end_reason == "rate_limited":
             if not settings.auto_failover:
@@ -1575,20 +1819,43 @@ class Controller:
         for kind, data in notes:
             self._event(kind, challenge=cid, attempt_id=attempt_id, lane=lane, **data)
 
-    def _end_turn(self, turn: Turn, reason: str, needs_owner: bool = False, text: str = "") -> None:
+    def _keeps_container(self, cid: str, reason: str) -> bool:
+        """At the end of a driver turn: the queue would pick this same challenge next (nothing else waits, so its next
+        turn starts at once), so its running container is kept for that turn."""
+        if reason in ("solved", "on_hold", "owner_stopped", "event_ended") or self._stopping.is_set():
+            return False
+        settings, now = self.settings, self.clock()
+        with self.lock:
+            if (self._pending_start is not None or self.paused or not settings.queue.enabled
+                    or not self.container_running.get(cid) or not self.targets.get(cid)):
+                return False
+        if settings.ends_at is not None and now >= settings.ends_at:
+            return False
+        order = self._order(self._rows(now))
+        return bool(order) and order[0] == cid
+
+    def _end_turn(self, turn: Turn, reason: str, needs_owner: bool = False, text: str = "",
+                  may_keep: bool = False) -> None:
         cid = turn.challenge
         # the container first: while the turn is open in the ledger its cleanup is pending (a restart closes the turn
-        # and stops the container then)
-        self._release_container(cid, "queue")
-        self._ledger("turn_ended", challenge=cid, turn_n=turn.turn_n, reason=reason)
+        # and stops the container then). Kept (``may_keep``, the driver's own turns) when the same challenge runs next:
+        # the driver stops it if the queue then picks something else (``_settle_kept``), recovery after a crash.
+        keep = may_keep and self._keeps_container(cid, reason)
+        if not keep:
+            self._release_container(cid, "queue")
+        self._ledger("turn_ended", challenge=cid, turn_n=turn.turn_n, reason=reason,
+                     **({"container_kept": True} if keep else {}))
         with self.lock:
             self.last_end[cid] = reason
             if self.current is turn:
                 self.current = None
             if self._next is not None and self._next["challenge"] == cid:
                 self._next = None  # a hint or switch the turn's end overtook
+            if keep:
+                self._kept = cid
         self._event("turn_ended", challenge=cid, text=f"turn {turn.turn_n + 1} of {cid} ended: {reason}"
-                    + (f" ({text})" if text else ""), turn_n=turn.turn_n, reason=reason)
+                    + (f" ({text})" if text else "") + ("; nothing else waits: its container stays for its next turn"
+                                                        if keep else ""), turn_n=turn.turn_n, reason=reason)
         if needs_owner:
             self._event("needs_owner", challenge=cid, text=f"{cid}: the attempt ended in an error; the queue moves on")
 
@@ -1608,7 +1875,11 @@ class Controller:
                          + ", ".join(str(v)[:200] for v in bad[:20]))
         return "\n".join(parts) if parts else None
 
-    def _stop_reason(self, attempt_id: str, cid: str, deadline: float | None = None) -> str | None:
+    def _stop_reason(self, attempt_id: str, cid: str, deadline: float | None = None,
+                     turn: Turn | None = None) -> str | None:
+        """Why the attempt must stop now, or None. With ``turn`` (the running attempt's stop callback): ``time_box``
+        at the turn's current box deadline, after any extension it earns (``_box_over``). With only ``deadline``:
+        ``timeout`` ``TURN_GRACE_S`` after it."""
         with self.lock:
             requested = self._stops.get(attempt_id)
         if requested:
@@ -1625,6 +1896,8 @@ class Controller:
         ends_at = self.settings.ends_at
         if ends_at is not None and now >= ends_at:
             return "event_ended"
+        if turn is not None:
+            return "time_box" if self._box_over(turn, attempt_id) else None
         if deadline is not None and now >= deadline + TURN_GRACE_S:
             return "timeout"  # the turn's box is over, whatever the runner's own timer says
         return None
@@ -1641,47 +1914,57 @@ class Controller:
         run_dir = self.root / "attempts" / attempt_id
         n = self.attempts_n.get(cid, 0) + 1
         note = self._note(cid, n, why, turn.hint)
+        parallel = self._parallel_for(item, agent, n)
+        if parallel:  # Codex's multi-agent feature for this attempt only (the lane's own env stays as it is)
+            lane = {**lane, "env": {**dict(lane.get("env") or {}), SUBAGENTS_ENV: "on"}}
         now = self.clock()
         with self._instance_lock:  # a new instance either comes before this read or sees this attempt (rebind)
             instance_n = self.store.current_instance(cid)
             attempt = Attempt(cid, attempt_id, run_dir, instance_n=instance_n, lane=lane_name)
             self._ledger("attempt_started", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
                          instance_n=instance_n, reason=reason, turn_n=turn.turn_n, deadline_at=deadline,
-                         note_sha256=hashlib.sha256(note.encode()).hexdigest() if note else None)
+                         note_sha256=hashlib.sha256(note.encode()).hexdigest() if note else None, parallel=parallel)
             with self.lock:
                 self.attempts_n[cid] = n
                 turn.tried[lane_name] = turn.tried.get(lane_name, 0) + 1
                 turn.last_lane, turn.last_attempt, turn.decision = lane_name, attempt_id, None
                 self.live[cid] = {"lane": lane_name, "attempt_id": attempt_id, "attempt_started_at": now,
-                                  "attempt_deadline_at": deadline, "last_note": why}
+                                  "attempt_deadline_at": deadline, "last_note": why, "parallel": parallel}
                 self.active = attempt
         self._event("attempt_started", challenge=cid, attempt_id=attempt_id, lane=lane_name,
                     text=f"attempt {n} on {cid}: {lane_name} ({reason}), {max(0, int(deadline - now))}s"
-                         + (f"; {why}" if why else ""), attempt_n=n, instance_n=instance_n, reason=reason,
-                    turn_n=turn.turn_n)
+                         + ("; parallel (subagents)" if parallel else "") + (f"; {why}" if why else ""),
+                    attempt_n=n, instance_n=instance_n, reason=reason, turn_n=turn.turn_n, parallel=parallel)
         try:
             htb = HtbAttempt(meta={k: item.get(k) or "" for k in ("id", "name", "category", "description")},
                              files=tuple(item.get("files") or ()), workdir=self._prepare_workdir(cid, item),
                              event_name=str(self.store.event.get("name") or self.slug),
                              context=settings.context_for(str(self.store.event.get("name") or self.slug)),
-                             wait_s=settings.wait_s, submissions=self.root / "controller-submissions.jsonl")
+                             wait_s=settings.wait_s, submissions=self.root / "controller-submissions.jsonl",
+                             parallel=prompt.PARALLEL[agent] if parallel else None)
             with _ENV_LOCK, evaluate.lane_environment(lane):
                 adapter = self.load_adapter(agent)
             # right before the worker starts: shutdown, solve, hold, deadline, and what is left of the box now
-            stop = self._stop_reason(attempt_id, cid, deadline)
-            time_limit = int(deadline - self.clock())
-            if stop is None and time_limit < 1:
+            stop = self._stop_reason(attempt_id, cid, turn.deadline)
+            left = int(turn.deadline - self.clock())
+            if stop is None and left < 1:
                 stop = "timeout"
             if stop is not None:
                 record = {"attempt_id": attempt_id, "not_launched": stop}
                 with self.lock:
                     self._stops.setdefault(attempt_id, stop)
             else:
+                # The adapter's own timer is only a backstop: the stop callback ends the worker at the turn's current
+                # (possibly extended) box deadline, so it is launched with all the time the turn could reach.
+                queue = settings.queue
+                time_limit = left + max(0, queue.max_extensions - turn.extensions) * queue.extend_s + OWNER_HEADROOM_S
+                if settings.ends_at is not None:
+                    time_limit = max(1, min(time_limit, int(settings.ends_at - self.clock())))
                 record = run_attempt(challenge=cid, agent=agent, model=lane["model"], effort=lane.get("effort"),
                                      set_name="htb", adapter=adapter, runs_root=self.root / "attempts",
                                      attempt_id=attempt_id, agent_env=dict(lane.get("env") or {}),
                                      time_limit_s=time_limit, prompt_note=note, htb=htb,
-                                     stop_when=lambda _run_dir: self._stop_reason(attempt_id, cid, deadline),
+                                     stop_when=lambda _run_dir: self._stop_reason(attempt_id, cid, turn=turn),
                                      **settings.kit_for(item.get("category") or "", agent))
         except Exception as error:
             record = {"attempt_id": attempt_id, "runner_error": self.redactor.capped(f"{type(error).__name__}: {error}")}
@@ -1706,7 +1989,7 @@ class Controller:
         with self.lock:
             if refused == "vendor":
                 self.blocked_vendor[agent] = {"since": self.clock(), "challenge": cid}
-            elif end_reason in ("finished", "timeout"):
+            elif end_reason in ("finished", "timeout") or stop == "time_box":
                 self.blocked_vendor.pop(agent, None)
         result = record.get("result") or {}
         duration = round(float(result.get("ended_at") or 0) - float(result.get("started_at") or 0), 1) if result else 0
@@ -1715,7 +1998,7 @@ class Controller:
                                                                                    else "")
                     + (f", stopped ({stop})" if stop else "")
                     + (f"; {record['runner_error']}" if record.get("runner_error") else ""),
-                    end_reason=end_reason, refused=refused, duration_s=duration, stop=stop)
+                    end_reason=end_reason, refused=refused, duration_s=duration, stop=stop, parallel=parallel)
         self._apply(turn, lane_name, facts, decision, notes, attempt_id)
         return decision
 
@@ -1751,19 +2034,28 @@ class Controller:
                 else:
                     state = "idle"
                 probe = self.probe.get(cid) or {}
+                difficulty, difficulty_source = self._difficulty(row["item"])
+                turn = self.current if running and self.current is not None and self.current.challenge == cid else None
+                if active is not None and active.challenge == cid:
+                    parallel = bool(live.get("parallel"))
+                elif row["skip_reason"] in ("solved", "on_hold"):
+                    parallel = False
+                else:
+                    parallel = self._next_parallel(row["item"], now)
                 challenges[cid] = {
                     "state": state, "lane": live.get("lane"), "attempt_id": live.get("attempt_id"),
                     "attempt_n": self.attempts_n.get(cid, 0), "instance_n": self.instances.get(cid, 1),
                     "resumes": self.resumes.get(cid, 0), "turns": self.turns.get(cid, 0),
-                    "time_limit_s": (self.current.box_s if running and self.current else
-                                     self.settings.queue.time_box_s),
+                    "time_limit_s": turn.box_s if turn else self.settings.queue.box_for(difficulty),
                     "attempt_started_at": live.get("attempt_started_at"),
                     "attempt_deadline_at": live.get("attempt_deadline_at"),
                     "last_activity_at": activity if active is not None and active.challenge == cid else None,
                     "retry_after": row["retry_after"], "target": self.targets.get(cid),
                     "last_note": live.get("last_note"), "last_end": self.last_end.get(cid),
                     "eligible": row["eligible"], "skip_reason": row["skip_reason"],
-                    "target_ok": probe.get("ok"), "target_checked_at": probe.get("checked_at")}
+                    "target_ok": probe.get("ok"), "target_checked_at": probe.get("checked_at"),
+                    "difficulty": difficulty, "difficulty_source": difficulty_source,
+                    "box_extensions": turn.extensions if turn else 0, "parallel": parallel}
             vendors = {}
             for agent, cooldown in self.cooldowns.items():
                 if cooldown["until"] > now:
@@ -1902,7 +2194,9 @@ class Controller:
                 a = self.active
                 active = {"challenge": a.challenge, "attempt_id": a.attempt_id, "lane": a.lane,
                           "deadline_at": (self.live.get(a.challenge) or {}).get("attempt_deadline_at"),
-                          "box_deadline_at": self.current.deadline if self.current else None}
+                          "box_deadline_at": self.current.deadline if self.current else None,
+                          "box_extensions": self.current.extensions if self.current else 0,
+                          "parallel": bool((self.live.get(a.challenge) or {}).get("parallel"))}
         held = sum(c["held_flags"] for c in snap["challenges"])
         queue, ctl = snap["queue"], snap["controller"]
         message = (f"{self.slug}: queue {queue['state']}; "
@@ -1976,6 +2270,7 @@ class Controller:
             self.store.set_instance(cid, 1, target)
             with self.lock:
                 self.instances[cid], self.targets[cid] = 1, target
+        self._refresh_difficulty(cid)
         self._event("challenge_added", challenge=cid, text=f"added {cid} ({category}, {len(record['files'])} file(s)"
                                                            + (f", target {target}" if target else "") + ")")
         return True, f"added {cid} ({category}, {len(record['files'])} file(s))", {"challenge": cid,
@@ -2168,6 +2463,9 @@ class Controller:
             if hasattr(self.client, "event_id"):
                 self.client.event_id = event_id
         keys = sorted(changes) + (["htb_event_id"] if event_id is not None else [])
+        if any(k.startswith("queue.") for k in keys):  # the difficulty tables may have changed
+            for item in self.store.challenges():
+                self._refresh_difficulty(item["id"])
         if keys:
             if settings.submit_mode == "auto":
                 self.gate.release("manual_mode")
@@ -2214,3 +2512,88 @@ class Controller:
         result = self.gate.record(self._text(args, "flag_id", 20), self._text(args, "verdict", 10),
                                   self._text(args, "expect_status", 20))
         return True, f"{result['flag_id']} recorded as {result['status']}", result
+
+    # -- the time box and parallel mode --
+
+    def _op_difficulty(self, args: dict, by: str):
+        """The owner's difficulty for a challenge (``auto`` removes the override). The next turn's base box follows it;
+        a running turn's deadline becomes its start + the new base + the extensions already granted, never earlier
+        than now."""
+        cid = self._cid(args)
+        value = args.get("difficulty")
+        if value not in (*config.DIFFICULTIES, "auto"):
+            raise Refused(f"difficulty must be one of {', '.join(config.DIFFICULTIES)} or auto")
+        self._ledger("difficulty_set", challenge=cid, difficulty=None if value == "auto" else value)
+        with self.lock:
+            if value == "auto":
+                self.difficulty_owner.pop(cid, None)
+            else:
+                self.difficulty_owner[cid] = value
+        difficulty, source = self._refresh_difficulty(cid)
+        changed = None
+        with self.lock:
+            turn = self.current if self.current is not None and self.current.challenge == cid else None
+            if turn is not None:
+                extras = turn.granted_s + turn.owner_s
+                box_s = max(self.settings.queue.box_for(difficulty), int(self.clock() - turn.box_start - extras) + 1)
+                if box_s != turn.box_s:
+                    self._ledger("box_changed", challenge=cid, turn_n=turn.turn_n, box_s=box_s,
+                                 deadline_at=turn.box_start + box_s + extras, difficulty=difficulty)
+                    turn.box_s = box_s
+                    self._set_deadline_live(turn)
+                    changed = (box_s, turn.deadline)
+        if changed:
+            self._event("box_changed", challenge=cid, text=f"{cid}: difficulty {difficulty} ({source}); the running "
+                                                           f"turn's base box is now {changed[0]}s",
+                        box_s=changed[0], deadline_at=changed[1], difficulty=difficulty)
+        return True, (f"{cid}: difficulty {difficulty} ({source})"
+                      + (f"; the running turn's box is now {changed[0]}s" if changed else
+                         "; applies from its next turn")), {
+            "difficulty": difficulty, "difficulty_source": source,
+            "box_deadline_at": changed[1] if changed else None}
+
+    def _op_extend(self, args: dict, by: str):
+        """Add minutes (1-240) to the running turn's box now; not counted against ``max_extensions``, never past
+        ``ends_at``. Refused unless ``attempt_id`` names the attempt running on the challenge."""
+        cid = self._cid(args)
+        attempt_id = self._text(args, "attempt_id", 100)
+        minutes = self._int(args, "minutes")
+        if not 1 <= minutes <= EXTEND_MAX_MIN:
+            raise Refused(f"minutes must be 1-{EXTEND_MAX_MIN}")
+        ends_at = self.settings.ends_at
+        with self.lock:
+            self._running_on(cid, attempt_id)
+            turn = self.current
+            if turn is None or turn.challenge != cid:
+                raise Refused(f"no turn of {cid} is running")
+            added = minutes * 60
+            if ends_at is not None:
+                added = min(added, int(ends_at - turn.deadline))
+            if added < 1:
+                raise Refused(f"the box of {cid} already reaches the event's end (ends_at)")
+            deadline = turn.deadline + added
+            self._ledger("box_extended", challenge=cid, turn_n=turn.turn_n, by="owner", added_s=added,
+                         extensions=turn.extensions, deadline_at=deadline, attempt_id=attempt_id)
+            turn.owner_s += added
+            self._set_deadline_live(turn)
+        self._event("box_extended", challenge=cid, attempt_id=attempt_id,
+                    text=f"{cid}: time box extended by {added}s ({by})", by="owner", added_s=added,
+                    extensions=turn.extensions, deadline_at=deadline)
+        amount = f"{added // 60} min" + (f" {added % 60} s" if added % 60 else "")
+        return True, f"{cid}: time box extended by {amount}", {"added_s": added, "box_deadline_at": deadline}
+
+    def _op_parallel(self, args: dict, by: str):
+        """The owner's parallel mode for a challenge: on, off or auto (the rule); applies from its next attempt."""
+        cid = self._cid(args)
+        mode = args.get("mode")
+        if mode not in PARALLEL_MODES:
+            raise Refused(f"mode must be one of {', '.join(PARALLEL_MODES)}")
+        self._ledger("parallel_set", challenge=cid, mode=mode)
+        with self.lock:
+            if mode == "auto":
+                self.parallel_mode.pop(cid, None)
+            else:
+                self.parallel_mode[cid] = mode
+        return True, (f"{cid}: parallel mode {mode} from its next attempt (Codex lanes only"
+                      + ("; queue.parallel_pwn is off, so auto never applies" if mode == "auto"
+                         and not self.settings.queue.parallel_pwn else "") + ")"), {"mode": mode}

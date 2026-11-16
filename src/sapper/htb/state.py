@@ -58,6 +58,7 @@ REJECT_REASONS = ("sanity", "decoy", "no_provenance")
 UNKNOWN_KINDS = ("no_reply", "unparsed_reply")
 VENDORS = ("claude", "codex", "deepseek")
 SKIP_REASONS = ("solved", "on_hold", "max_turns", "no_files", "no_target", "owner_stopped", "cooldown")
+DIFFICULTY_SOURCES = ("owner", "htb", "points", "solves", "default")
 QUEUE_STATES = ("running", "paused", "idle")
 
 
@@ -356,12 +357,15 @@ class Store:
             return record
 
     def update_challenge(self, challenge: str, **fields) -> dict:
-        """Change metadata (e.g. solves, points after a refresh); ``files`` is re-listed from ``files/``."""
+        """Change metadata (e.g. solves, points after a refresh; ``htb_difficulty`` = HTB's own field, normalised;
+        ``difficulty`` and ``difficulty_source`` = the controller's resolution); ``files`` is re-listed from
+        ``files/``."""
         with self.lock:
             record = self.challenge(challenge)
             if record is None:
                 raise ValueError(f"no challenge {challenge}")
-            bad = set(fields) - {"name", "category", "description", "htb_id", "has_container", "points", "solves"}
+            bad = set(fields) - {"name", "category", "description", "htb_id", "has_container", "points", "solves",
+                                 "htb_difficulty", "difficulty", "difficulty_source"}
             if bad:
                 raise ValueError(f"cannot change {sorted(bad)}")
             record.update(fields)
@@ -500,7 +504,9 @@ class Store:
         limited_until, since, challenge}}, ``queue`` {state, pinned, current, box_deadline_at, next}, ``challenges``
         {id: {state, lane, attempt_id, attempt_n, instance_n, resumes, turns, time_limit_s, attempt_started_at,
         attempt_deadline_at, last_activity_at, retry_after, target, last_note, last_end, eligible, skip_reason,
-        target_ok, target_checked_at}}."""
+        target_ok, target_checked_at, difficulty, difficulty_source, box_extensions, parallel}}. Without them a row's
+        difficulty is the challenge record's (else ``default_difficulty``, source ``default``), ``box_extensions`` 0
+        and ``parallel`` false."""
         runtime = runtime or {}
         fold = fold or self.fold_flags()
         settings = self.settings
@@ -549,7 +555,13 @@ class Store:
                    "auto_submit": settings.submit_mode == "auto" and client_ok and hold is None,
                    "hold_reason": hold, "turns": turns, "solves": item.get("solves"), "points": item.get("points"),
                    "eligible": bool(live.get("eligible")), "skip_reason": live.get("skip_reason"),
-                   "target_ok": live.get("target_ok"), "target_checked_at": live.get("target_checked_at")}
+                   "target_ok": live.get("target_ok"), "target_checked_at": live.get("target_checked_at"),
+                   "difficulty": str(live.get("difficulty") or item.get("difficulty")
+                                     or settings.queue.default_difficulty),
+                   "difficulty_source": str(live.get("difficulty_source") or (item.get("difficulty_source")
+                                                                              if item.get("difficulty") else None)
+                                            or "default"),
+                   "box_extensions": int(live.get("box_extensions") or 0), "parallel": bool(live.get("parallel"))}
             for key in ("target", "last_note", "last_end"):
                 value = live.get(key)
                 row[key] = self.redactor.capped(value, TEXT_CAP) if value is not None else None

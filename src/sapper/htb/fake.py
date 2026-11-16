@@ -6,7 +6,8 @@ so a controller and a test can share it. It holds::
     {"event": {"id": 1, "name": "Drill", "flag_format": "HTB{...}"},
      "teams": [{"id": 7, "name": "sapper"}], "scores": [{"team": "sapper", "points": 0, "rank": 1}],
      "challenges": [{"htb_id": 101, "name": "Web 1", "category": "web", "description": "...", "points": 100,
-                     "solves": 12, "has_container": true, "files": "files/web1", "flag": "HTB{...}"}],
+                     "solves": 12, "has_container": true, "files": "files/web1", "flag": "HTB{...}",
+                     "difficulty": "Easy"}],
      "solved": [], "all_solves": [], "containers": {}, "knobs": {}, "calls": []}
 
 A ``scores`` row may also have ``team_id``, ``solves`` and ``last_solve_at``. ``all_solves`` lists every team's solves
@@ -186,7 +187,8 @@ class FakeClient:
             if str(event.get("id")) != str(event_id):
                 raise HTBError(f"no event {event_id} (fake)")
             keys = ("htb_id", "name", "category", "description", "points", "solves", "has_container")
-            challenges = [Challenge(*(self._r(c.get(k)) for k in keys), bool(c.get("files")))
+            challenges = [Challenge(*(self._r(c.get(k)) for k in keys), bool(c.get("files")),
+                                    self._r(c.get("difficulty")))
                           for c in state.get("challenges", [])]
             return EventDetails(event_id, self._r(event.get("name")), self._r(event.get("flag_format")), challenges)
 

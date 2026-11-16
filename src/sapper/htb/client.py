@@ -101,6 +101,7 @@ class Challenge:
     solves: int | None
     has_container: bool | None
     has_files: bool | None
+    difficulty: str | None = None   # HTB's own wording ("Easy", "Hard", ...); the controller normalises it
 
 
 @dataclass
@@ -705,7 +706,8 @@ class RealClient:
             f = self._fields("details", item)
             out.append(Challenge(self._ident(f.get("htb_id")), self._text(f.get("name")), self._text(f.get("category")),
                                  self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
-                                 _bool(f.get("has_container")), _bool(f.get("has_files"))))
+                                 _bool(f.get("has_container")), _bool(f.get("has_files")),
+                                 self._text(f.get("difficulty")) if f.get("difficulty") is not None else None))
         flag_format = mapping_mod.get(payload, row.get("flag_format", "")) if row.get("flag_format") else None
         return EventDetails(event_id, self._text(mapping_mod.get(payload, row.get("name", ""))) if row.get("name") else None,
                             self._text(flag_format) if flag_format else None, out)

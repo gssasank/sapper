@@ -65,6 +65,7 @@ class HtbAttempt:
     context: str | None = None  # the prompt's context statement; None = prompt.HTB_CONTEXT for event_name
     wait_s: float = 25          # how long sapper-submit waits for a verdict
     submissions: Path           # a controller-only path the Watcher reads; nobody writes it
+    parallel: str | None = None  # the parallel-mode paragraph (prompt.PARALLEL[agent]) placed before the rules, or None
 
 
 def read_target(workdir: Path) -> str | None:
@@ -270,7 +271,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     flag gate decides). The Watcher reads ``htb.submissions``, a controller-only file, so nothing the
     worker writes can stop the attempt. ``sapper-submit`` gets the HTB config (``sapper.submit``):
     candidates and verdicts in ``<run dir>/htb/``, waiting up to ``htb.wait_s`` for a verdict. The
-    prompt is ``prompt.build_htb`` (with the kit's card, if any); ``prompt_note`` still applies;
+    prompt is ``prompt.build_htb`` (with the kit's card and ``htb.parallel``, if any); ``prompt_note`` still applies;
     ``prompt_variant`` and ``followup_prompt`` are refused. Kits and ``stop_when`` work as on the
     study sets, except that ``kits.STUDY_ENV`` is not applied and the egress check allows the host
     in ``./TARGET`` and is informational (``record["egress"]["informational"]``).
@@ -371,7 +372,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         card = (kits.card_for(kit_def, card_only) if card_override is None else card_override) if kit else None
         if htb:
             text = prompt.build_htb(meta, files, htb.event_name, card, htb.context,
-                                    target=bool((target_text or "").strip()))
+                                    target=bool((target_text or "").strip()), parallel=htb.parallel)
         elif kit:
             text = prompt.build_study(meta, files, server, card)
         elif prompt_variant in prompt.PARAGRAPHS:

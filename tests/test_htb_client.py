@@ -202,7 +202,7 @@ def default_tools(dl_url="http://127.0.0.1:9", extra=None):
     def retrieve_ctf(ctf_id: int) -> dict:
         return {"name": "Drill", "flag_format": "HTB{...}", "challenges": [
             {"id": 101, "name": "Web 1", "category": {"name": "Web"}, "description": "find it", "points": "100",
-             "solves": 4, "has_docker": 1, "has_download": True},
+             "solves": 4, "has_docker": 1, "has_download": True, "difficulty": "Very Easy"},
             {"id": 102, "name": "Crypto 1", "category": "Crypto", "description": "math", "points": None,
              "solves": None, "has_docker": False, "has_download": "true"}]}
 
@@ -311,7 +311,7 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     details = client.details(1)
     assert stub.called("retrieve_ctf")[-1]["arguments"] == {"ctf_id": 1}
     assert details.flag_format == "HTB{...}" and details.name == "Drill"
-    assert details.challenges[0] == hc.Challenge(101, "Web 1", "Web", "find it", 100, 4, True, True)
+    assert details.challenges[0] == hc.Challenge(101, "Web 1", "Web", "find it", 100, 4, True, True, "Very Easy")
     assert details.challenges[1] == hc.Challenge(102, "Crypto 1", "Crypto", "math", None, None, False, True)
     assert client.challenge_solves(101) == 2
     assert client.team_solves(1) == {101}

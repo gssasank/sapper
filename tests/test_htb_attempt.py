@@ -352,6 +352,15 @@ def test_build_htb_files_only_and_custom_context():
     assert "AI Native" not in custom
 
 
+def test_build_htb_parallel_paragraph_sits_just_before_the_rules():
+    plain = prompt.build_htb(META, [], "Test CTF", card="CARD TEXT")
+    text = prompt.build_htb(META, [], "Test CTF", card="CARD TEXT", parallel=prompt.PARALLEL["codex"])
+    head, rules = text.split(prompt.HTB_RULES)
+    assert head.endswith("Never ask questions: nobody will answer.\n\n" + prompt.PARALLEL["codex"] + "\n\n")
+    assert text.replace(prompt.PARALLEL["codex"] + "\n\n", "") == plain
+    assert prompt.build_htb(META, [], "Test CTF", parallel="  ") == prompt.build_htb(META, [], "Test CTF")
+
+
 # ---------------------------------------------------------------- DeepSeek: the pid file is worker-writable (W4)
 
 

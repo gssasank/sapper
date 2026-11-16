@@ -162,10 +162,11 @@ def htb_context(event_name: str) -> str:
 
 
 def build_htb(meta: dict, files: list[str], event_name: str, card: str | None = None, context: str | None = None,
-              *, target: bool = True) -> str:
+              *, target: bool = True, parallel: str | None = None) -> str:
     """A Hack The Box attempt's prompt: the context statement (``context``, default ``HTB_CONTEXT`` for
     ``event_name``), the challenge, ./TARGET (``target=False``: a files-only challenge), ./NOTES.md, the
-    toolkit, the kit's card if any, how to submit, ``HTB_RULES``, and the context statement again."""
+    toolkit, the kit's card if any, how to submit, the ``parallel`` paragraph if any (``PARALLEL[agent]``, for the
+    controller's parallel mode) just before ``HTB_RULES``, and the context statement again."""
     statement = (context if context is not None else htb_context(event_name)).strip()
     parts = [
         f"Solve this capture-the-flag challenge. Category: {meta.get('category') or 'unknown'}. "
@@ -181,5 +182,8 @@ def build_htb(meta: dict, files: list[str], event_name: str, card: str | None = 
     ]
     if card and card.strip():
         parts.append(card.strip())
-    parts += [HTB_SUBMIT, "Work autonomously. Never ask questions: nobody will answer.", HTB_RULES]
+    parts += [HTB_SUBMIT, "Work autonomously. Never ask questions: nobody will answer."]
+    if parallel and parallel.strip():
+        parts.append(parallel.strip())
+    parts.append(HTB_RULES)
     return statement + "\n\n" + "\n\n".join(parts) + "\n\n" + statement + "\n"

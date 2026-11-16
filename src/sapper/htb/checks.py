@@ -18,12 +18,18 @@
   (plain or JSON-escaped) are parsed, plus every tool-call line (Claude ``tool_use``, DeepSeek ``tool/call``) and the
   fake agent's command lines: an output counts only when its own call or command is in the scanned window and lacks
   the value (an output whose call lies before the window does not count).
+- ``new_commands(path, offset)``: the commands (tool-call inputs) in the complete lines a transcript gained since byte
+  ``offset``, for the controller's progress check: the fake agent's command lines, Claude's ``tool_use`` inputs,
+  Codex's tool items and DeepSeek's ``tool/call`` arguments, each as a short digest. Read like ``provenance``: no links,
+  no FIFOs, at most ``COMMAND_SCAN_CAP`` bytes per call (a file that grew by more is skipped ahead to its last
+  ``COMMAND_SCAN_CAP`` bytes) and lines up to ``COMMAND_LINE_CAP`` bytes.
 """
 
 from __future__ import annotations
 
 import bz2
 import gzip
+import hashlib
 import io
 import json
 import lzma
@@ -58,6 +64,8 @@ FILE_SCAN_CAP = 32 << 20   # provenance: the last 32 MB of each transcript
 TOTAL_SCAN_CAP = 128 << 20  # provenance: per check, across all transcripts
 LINE_CAP = 8 << 20         # provenance: longer transcript lines are skipped
 TRANSCRIPTS = ("transcript.jsonl", "claude.jsonl", "codex.jsonl")
+COMMAND_SCAN_CAP = 4 << 20  # new_commands: bytes read per call and file
+COMMAND_LINE_CAP = 1 << 20  # new_commands: longer lines are skipped (below COMMAND_SCAN_CAP, so a long line passes)
 
 
 # ---------------------------------------------------------------- sanity
@@ -404,3 +412,63 @@ def provenance(value: str, log_dirs) -> bool:
             if _scan_file(Path(folder) / name, value, needles, budget):
                 return True
     return False
+
+
+# ---------------------------------------------------------------- commands (the controller's progress check)
+
+def _digest(value) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode(errors="replace")).hexdigest()[:24]
+
+
+def _line_commands(event: dict) -> list:
+    """The tool-call inputs one transcript line holds (the four formats ``provenance`` reads)."""
+    kind = event.get("type")
+    if kind == "command":  # the fake agent
+        return [str(event.get("command") or "")]
+    if kind == "assistant":  # Claude
+        return [{"tool": block.get("name"), "input": block.get("input")}
+                for block in (event.get("message") or {}).get("content") or []
+                if isinstance(block, dict) and block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use")]
+    if kind in ("item.started", "item.completed"):  # Codex (both carry the same input: one digest)
+        item = event.get("item") or {}
+        if not isinstance(item, dict) or item.get("type") in NOT_TOOLS or item.get("type") in (None, "error"):
+            return []
+        return [{"type": item.get("type"), "input": _codex_input(item)}]
+    if event.get("method") == "session.event":  # DeepSeek (dsh)
+        inner = (event.get("payload") or {}).get("event") or {}
+        data = inner.get("data") if isinstance(inner.get("data"), dict) else {}
+        if inner.get("type") == "tool/call":
+            return [{"tool": data.get("name") or data.get("toolName"), "input": _parse_json(data.get("arguments"))}]
+    return []
+
+
+def new_commands(path, offset: int) -> tuple[list[str], int]:
+    """Digests of the commands in the complete lines ``path`` gained after byte ``offset``, and the new offset (see
+    the module docstring). Any error reading → ``([], offset)``."""
+    path = Path(path)
+    try:
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return [], offset
+    try:
+        info = os.stat(path.name, dir_fd=dfd, follow_symlinks=False)
+    except OSError:
+        return [], offset
+    finally:
+        os.close(dfd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size <= offset:
+        return [], offset
+    offset = max(offset, info.st_size - COMMAND_SCAN_CAP)  # far behind: skip ahead (read_new_lines skips a part line)
+    lines, new_offset = read_new_lines(path, offset, max_bytes=COMMAND_SCAN_CAP, max_line=COMMAND_LINE_CAP)
+    out = []
+    for raw in lines:
+        if not (b'"command"' in raw or b"tool_use" in raw or b'"item.' in raw or b"tool/call" in raw):
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            out += [_digest(command) for command in _line_commands(event)]
+    return out, new_offset
