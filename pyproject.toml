@@ -9,6 +9,7 @@ dependencies = [
     "langfuse==5.0.4",
     "mcp==2.3.0",
     "pyyaml==6.0.3",
+    "referencing==0.37.0",
 ]
 
 [project.scripts]

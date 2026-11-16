@@ -1016,6 +1016,7 @@ dependencies = [
     { name = "langfuse" },
     { name = "mcp" },
     { name = "pyyaml" },
+    { name = "referencing" },
 ]
 
 [package.dev-dependencies]
@@ -1030,6 +1031,7 @@ requires-dist = [
     { name = "langfuse", specifier = "==5.0.4" },
     { name = "mcp", specifier = "==2.3.0" },
     { name = "pyyaml", specifier = "==6.0.3" },
+    { name = "referencing", specifier = "==0.37.0" },
 ]
 
 [package.metadata.requires-dev]
