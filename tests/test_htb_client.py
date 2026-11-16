@@ -188,28 +188,38 @@ class Downloads:
 
 
 def default_tools(dl_url="http://127.0.0.1:9", extra=None):
-    """Tools with the mapping's assumed names and arguments."""
+    """Tools with HTB's real names and arguments (tools/list, 2026-11-15). A tool with no return annotation that
+    returns JSON text replies with that text and no structuredContent: list_ctf_events' real bare-list reply."""
 
-    def list_ctf_events() -> dict:
-        return {"data": [{"id": 1, "name": "Drill", "start_date": "2026-11-20", "end_date": "2026-11-21"}]}
+    def list_ctf_events():
+        return json.dumps([{"id": 1, "name": "Drill", "starts_at": "2026-11-20T10:00:00.000000Z",
+                            "ends_at": "2026-11-21T10:00:00.000000Z", "status": "Ongoing", "mcp_access_mode": "allowed",
+                            "team_mode": "team", "team_size": 4, "format": "jeopardy", "slug": "drill", "players": 12,
+                            "hasJoined": True, "joinedTeam": None, "canPlay": True, "canJoin": False, "isPaused": False,
+                            "hide_scoreboard": False}])
 
-    def retrieve_ctf(id: int) -> dict:
+    def retrieve_ctf(ctf_id: int) -> dict:
         return {"name": "Drill", "flag_format": "HTB{...}", "challenges": [
             {"id": 101, "name": "Web 1", "category": {"name": "Web"}, "description": "find it", "points": "100",
              "solves": 4, "has_docker": 1, "has_download": True},
             {"id": 102, "name": "Crypto 1", "category": "Crypto", "description": "math", "points": None,
              "solves": None, "has_docker": False, "has_download": "true"}]}
 
-    def get_challenge_solves(challenge_id: int) -> dict:
+    def retrieve_ctf_solves_for_challenge(challenge_id: int) -> dict:
         return {"solves": [{"team": "a"}, {"team": "b"}]}
 
-    def get_team_solves(ctf_id: int, team_id: int) -> dict:
+    def retrieve_ctf_solves_for_team(ctf_id: int, team_id: int) -> dict:
         return {"data": [{"challenge_id": 101}]}
 
-    def get_ctf_scores(id: int) -> dict:
+    def retrieve_ctf_solves(ctf_id: int):
+        return json.dumps([{"team_id": 7, "team_name": "sapper", "challenge_id": 101, "challenge_name": "Web 1",
+                            "solved_at": "2026-11-20T10:05:00Z"},
+                           {"team_id": "9", "team_name": "rival", "challenge_id": 102, "challenge_name": "Crypto 1"}])
+
+    def retrieve_ctf_scores(ctf_id: int) -> dict:
         return {"data": [{"name": "sapper", "points": 100, "position": 1}]}
 
-    def get_my_teams() -> dict:
+    def retrieve_my_teams() -> dict:
         return {"data": [{"id": 7, "name": "sapper"}]}
 
     def get_download_link(challenge_id: int) -> dict:
@@ -224,13 +234,14 @@ def default_tools(dl_url="http://127.0.0.1:9", extra=None):
     def container_status(challenge_id: int) -> dict:
         return {"status": "running", "target": "10.10.0.5:31337"}
 
-    def submit_flag(challenge_id: int, flag: str, ctf_id: int) -> Verdict:
+    def submit_flag(challenge_id: int, flag: str) -> Verdict:
         good = flag == "HTB{right}"
         return {"status": "correct" if good else "incorrect", "message": "Correct flag!" if good else "Incorrect flag"}
 
-    tools = {f.__name__: f for f in (list_ctf_events, retrieve_ctf, get_challenge_solves, get_team_solves,
-                                     get_ctf_scores, get_my_teams, get_download_link, start_container,
-                                     stop_container, container_status, submit_flag)}
+    tools = {f.__name__: f for f in (list_ctf_events, retrieve_ctf, retrieve_ctf_solves_for_challenge,
+                                     retrieve_ctf_solves_for_team, retrieve_ctf_solves, retrieve_ctf_scores,
+                                     retrieve_my_teams, get_download_link, start_container, stop_container,
+                                     container_status, submit_flag)}
     tools.update(extra or {})
     return tools
 
@@ -290,18 +301,24 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     assert {t["name"] for t in tools} >= {"submit_flag", "retrieve_ctf"}
     submit_tool = next(t for t in tools if t["name"] == "submit_flag")
     assert CANARY_TOKEN not in json.dumps(tools) and "[redacted]" in submit_tool["description"]
-    assert set(submit_tool["input_schema"]["properties"]) == {"challenge_id", "flag", "ctf_id"}
+    assert set(submit_tool["input_schema"]["properties"]) == {"challenge_id", "flag"}
     assert client.state == "ok" and all(v is None for v in client.checks.values())
     assert stub.auth and all(a == f"Bearer {CANARY_TOKEN}" for a in stub.auth)
 
-    assert client.events() == [hc.Event(1, "Drill", "2026-11-20", "2026-11-21")]
+    assert client.events() == [hc.Event(1, "Drill", "2026-11-20T10:00:00.000000Z", "2026-11-21T10:00:00.000000Z",
+                                        "Ongoing", "allowed", True)]
     details = client.details(1)
+    assert stub.called("retrieve_ctf")[-1]["arguments"] == {"ctf_id": 1}
     assert details.flag_format == "HTB{...}" and details.name == "Drill"
     assert details.challenges[0] == hc.Challenge(101, "Web 1", "Web", "find it", 100, 4, True, True)
     assert details.challenges[1] == hc.Challenge(102, "Crypto 1", "Crypto", "math", None, None, False, True)
     assert client.challenge_solves(101) == 2
     assert client.team_solves(1) == {101}
-    assert stub.called("get_team_solves")[-1]["arguments"] == {"ctf_id": 1, "team_id": 7}  # team from Get My Teams
+    assert stub.called("retrieve_ctf_solves_for_team")[-1]["arguments"] == {"ctf_id": 1, "team_id": 7}  # team from Get My Teams
+    assert client.all_solves(1) == [
+        {"team_id": 7, "team_name": "sapper", "challenge_id": 101, "challenge_name": "Web 1", "at": "2026-11-20T10:05:00Z"},
+        {"team_id": 9, "team_name": "rival", "challenge_id": 102, "challenge_name": "Crypto 1", "at": None}]
+    assert stub.called("retrieve_ctf_solves")[-1]["arguments"] == {"ctf_id": 1}
     assert client.scores(1) == [hc.ScoreRow("sapper", 100, 1)]
     assert client.my_teams() == [hc.Team(7, "sapper")]
     assert client.container_start(101) == hc.ContainerStatus("running", "10.10.0.5:31337")
@@ -314,7 +331,9 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     assert (wrong.outcome, wrong.kind, wrong.text) == ("incorrect", None, "Incorrect flag")
     right = client.submit(101, "HTB{right}")
     assert (right.outcome, right.kind) == ("correct", None)
-    assert stub.called("submit_flag")[-1]["arguments"] == {"challenge_id": 101, "flag": "HTB{right}", "ctf_id": 1}
+    assert stub.called("submit_flag")[-1]["arguments"] == {"challenge_id": 101, "flag": "HTB{right}"}
+    eventless = real(stub.url, event_id=None).submit(101, "HTB{right}")  # submit needs no event id
+    assert (eventless.outcome, eventless.kind) == ("correct", None)
 
 
 def test_outcome_phases(stubs, tmp_path):
@@ -324,7 +343,7 @@ def test_outcome_phases(stubs, tmp_path):
 
     state = {"reply": None, "raise": False}
 
-    def submit_flag(challenge_id: int, flag: str, ctf_id: int) -> dict:
+    def submit_flag(challenge_id: int, flag: str) -> dict:
         if state["raise"]:
             raise RuntimeError("database on fire")
         return state["reply"] or {"status": "incorrect", "message": "Incorrect flag"}
@@ -366,23 +385,23 @@ def test_outcome_phases(stubs, tmp_path):
 
 
 def test_mapping_mismatch(stubs, tmp_path):
-    def submit_flag(challenge_id: int, flag: str) -> dict:   # no ctf_id
+    def submit_flag(challenge_id: int, value: str) -> dict:   # no flag argument
         return {"status": "correct"}
 
     def container_status(challenge_id: int, region: str) -> dict:   # requires an argument we do not send
         return {"status": "running"}
 
     tools = default_tools(extra={"submit_flag": submit_flag, "container_status": container_status})
-    del tools["get_ctf_scores"]
+    del tools["retrieve_ctf_scores"]
     stub = stubs(tools)
     client = real(stub.url)
-    with pytest.raises(hc.MappingMismatch, match="^mapping mismatch: scores → get_ctf_scores: not offered"):
+    with pytest.raises(hc.MappingMismatch, match="^mapping mismatch: scores → retrieve_ctf_scores: not offered"):
         client.scores(1)
     with pytest.raises(hc.MappingMismatch, match="^mapping mismatch: container_status → container_status: it requires argument 'region'"):
         client.container_status(101)
     result = client.submit(101, "HTB{right}")
     assert result.outcome == "not_sent"
-    assert result.text.startswith("mapping mismatch: submit → submit_flag: argument 'ctf_id' is not in its input schema")
+    assert result.text.startswith("mapping mismatch: submit → submit_flag: argument 'flag' is not in its input schema")
     assert not stub.called("submit_flag") and not stub.called("container_status")
     assert client.state == "mapping_mismatch" and "scores" in client.reason
     assert client.events()[0].name == "Drill"  # the others still work
@@ -488,7 +507,7 @@ def test_submit_sent_at_transport_boundary(stubs, monkeypatch):
 
 
 def test_arguments_checked_against_input_schema(stubs):
-    def submit_flag(challenge_id: bool, flag: bool, ctf_id: bool) -> dict:   # the names fit, the types do not
+    def submit_flag(challenge_id: bool, flag: bool) -> dict:   # the names fit, the types do not
         return {"status": "correct"}
 
     def container_status(challenge_id: bool) -> dict:
@@ -524,7 +543,7 @@ def test_input_schema_ref_never_fetched(stubs, monkeypatch):
     submit_tool = next(t for t in client._tools if t["name"] == "submit_flag")
     for ref in ("#/$defs/missing", "http://schemas.example.invalid/flag.json"):
         submit_tool["input_schema"] = {"type": "object", "properties": {
-            "challenge_id": {"type": "integer"}, "flag": {"$ref": ref}, "ctf_id": {"type": "integer"}}}
+            "challenge_id": {"type": "integer"}, "flag": {"$ref": ref}}}
         result = client.submit(101, CANARY_FLAG)
         assert (result.outcome, result.kind) == ("not_sent", None), ref
         assert result.text == "mapping mismatch: submit → submit_flag: its input schema has an unresolvable $ref"
@@ -546,7 +565,7 @@ def test_join_not_exposed(stubs, tmp_path):
     client = real(stub.url)
     client.tools()
     for call in (client.events, client.my_teams, lambda: client.details(1), lambda: client.team_solves(1),
-                 lambda: client.scores(1), lambda: client.submit(101, "HTB{x}")):
+                 lambda: client.all_solves(1), lambda: client.scores(1), lambda: client.submit(101, "HTB{x}")):
         call()
     assert not stub.called("join_ctf_event")
     assert not [name for name in dir(client) if "join" in name.lower()]
@@ -617,15 +636,15 @@ def test_canary_never_leaks(stubs, downloads, tmp_path, monkeypatch, capfd, capl
     token_file.chmod(0o600)
     reflect = {"on": True}
 
-    def submit_flag(challenge_id: int, flag: str, ctf_id: int) -> dict:
+    def submit_flag(challenge_id: int, flag: str) -> dict:
         if reflect["on"]:
             return {"message": f"Incorrect flag {flag} for {CANARY_TOKEN}"}
         return {"status": "incorrect", "message": "no"}
 
-    def get_ctf_scores(id: int) -> dict:
+    def retrieve_ctf_scores(ctf_id: int) -> dict:
         raise RuntimeError(f"library broke near {CANARY_TOKEN}")  # (the flag is not known to Sapper yet here)
 
-    stub = stubs(default_tools(downloads.url, {"submit_flag": submit_flag, "get_ctf_scores": get_ctf_scores}),
+    stub = stubs(default_tools(downloads.url, {"submit_flag": submit_flag, "retrieve_ctf_scores": retrieve_ctf_scores}),
                  descriptions={"retrieve_ctf": f"Details (auth {CANARY_TOKEN})"})
     monkeypatch.setenv("SAPPER_DATA_DIR", str(data))
     monkeypatch.setenv("SAPPER_HTB_TOKEN_FILE", str(token_file))
@@ -726,13 +745,15 @@ def fake_state(tmp_path, monkeypatch):
             {"htb_id": 101, "name": "Web 1", "category": "web", "description": "d", "points": 100, "solves": 3,
              "has_container": True, "files": "files/web1", "flag": "HTB{web}"},
             {"htb_id": 102, "name": "Pwn 1", "category": "pwn", "description": "d", "points": 200, "solves": 1,
-             "has_container": True, "flag": "HTB{pwn}"}]})
+             "has_container": True, "flag": "HTB{pwn}"}],
+        "all_solves": [{"team_id": 9, "team_name": "rival", "challenge_id": 102, "challenge_name": "Pwn 1",
+                        "at": "2026-11-20T10:05:00Z"}]})
     monkeypatch.setenv("SAPPER_HTB_FAKE", str(path))
     monkeypatch.setenv("SAPPER_HTB_CLIENT", "fake")
     return path
 
 
-def test_fake_client(fake_state, tmp_path):
+def test_fake_client(fake_state, tmp_path, capsys):
     client = hc.make_client(token=Secret(CANARY_TOKEN))
     assert client.kind == "fake" and client.tools() and client.state == "ok"
     assert client.events()[0].name == "Drill"
@@ -755,6 +776,13 @@ def test_fake_client(fake_state, tmp_path):
     assert client.submit(101, "HTB{nope}").outcome == "incorrect"
     assert client.submit(101, "HTB{web}").outcome == "correct"
     assert client.team_solves(1) == {101} and client.challenge_solves(101) == 4
+    rival, ours = client.all_solves(1)
+    assert rival["team_name"] == "rival" and rival["challenge_id"] == 102
+    assert {k: ours[k] for k in ("team_id", "team_name", "challenge_id", "challenge_name")} == {
+        "team_id": 7, "team_name": "sapper", "challenge_id": 101, "challenge_name": "Web 1"} and ours["at"]
+    capsys.readouterr()
+    assert cli.main(["htb", "info", "all_solves", "--id", "1"]) == 0
+    assert json.loads(capsys.readouterr().out) == [rival, ours]  # plain dicts, not strings
 
     def submits():
         return len(fake.calls(fake_state, "submit"))
@@ -796,3 +824,5 @@ def test_fake_client(fake_state, tmp_path):
     assert none.state == "down"
     with pytest.raises(hc.Unavailable, match="disabled"):
         none.details(1)
+    with pytest.raises(hc.Unavailable, match="disabled"):
+        none.all_solves(1)

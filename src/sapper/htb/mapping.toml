@@ -1,7 +1,9 @@
 # HTB's official MCP server, as Sapper's client calls it: the ONLY place HTB tool names, argument names and result
-# keys live (Plan 008 §4). Every row is a guess until a real tools/list and real replies have been seen
-# (`uv run sapper htb tools --refresh`); then fix the names and set `verified = true` only for rows whose replies were
-# seen. Join CTF Event is never mapped: the loader refuses any tool whose name contains "join".
+# keys live (Plan 008 §4). Tool names and arguments match HTB's real tools/list (read 2026-11-15). Result keys are
+# confirmed only where a reply has been seen: `verified = true` marks those rows (so far only events); every other
+# row's result keys are still guesses, to fix and verify when its first real reply is seen
+# (`uv run sapper htb tools --refresh` shows the tool list). Join CTF Event is never mapped: the loader refuses any
+# tool whose name contains "join".
 #
 # Per method:
 #   tool      the HTB tool name
@@ -11,48 +13,64 @@
 #   result keys are dotted paths into the reply (structuredContent, else JSON in the text); "" is the whole reply
 
 [events]
+# reply seen (2026-11-15): a bare JSON list of events
 tool = "list_ctf_events"
-verified = false
-list = "data"
-fields = { id = "id", name = "name", starts_at = "start_date", ends_at = "end_date" }
+verified = true
+list = ""
+fields = { id = "id", name = "name", starts_at = "starts_at", ends_at = "ends_at", status = "status", mcp_access_mode = "mcp_access_mode", has_joined = "hasJoined" }
 
 [details]
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
 tool = "retrieve_ctf"
 verified = false
-args = { event_id = "id" }
+args = { event_id = "ctf_id" }
 name = "name"
 flag_format = "flag_format"
 challenges = "challenges"
 fields = { htb_id = "id", name = "name", category = "category", description = "description", points = "points", solves = "solves", has_container = "has_docker", has_files = "has_download" }
 
 [challenge_solves]
-tool = "get_challenge_solves"
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+tool = "retrieve_ctf_solves_for_challenge"
 verified = false
 args = { htb_id = "challenge_id" }
 count = "solves"          # a number, or a list (its length is used)
 
 [team_solves]
-tool = "get_team_solves"
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+tool = "retrieve_ctf_solves_for_team"
 verified = false
 args = { event_id = "ctf_id" }
 context = { team_id = "team_id" }
 list = "data"
 fields = { htb_id = "challenge_id" }
 
-[scores]
-tool = "get_ctf_scores"
+[all_solves]
+# every team's solves in the event (for a scoreboard file)
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+tool = "retrieve_ctf_solves"
 verified = false
-args = { event_id = "id" }
+args = { event_id = "ctf_id" }
+list = ""                 # a guess from events' bare list
+fields = { team_id = "team_id", team_name = "team_name", challenge_id = "challenge_id", challenge_name = "challenge_name", at = "solved_at" }
+
+[scores]
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+tool = "retrieve_ctf_scores"
+verified = false
+args = { event_id = "ctf_id" }
 list = "data"
 fields = { team = "name", points = "points", rank = "position" }
 
 [my_teams]
-tool = "get_my_teams"
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+tool = "retrieve_my_teams"
 verified = false
 list = "data"
 fields = { id = "id", name = "name" }
 
 [download]
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
 tool = "get_download_link"
 verified = false
 args = { htb_id = "challenge_id" }
@@ -60,6 +78,7 @@ url = "url"
 filename = "filename"     # optional; else the link's own file name
 
 [container_start]
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
 tool = "start_container"
 verified = false
 args = { htb_id = "challenge_id" }
@@ -69,6 +88,7 @@ host = "ip"
 port = "port"
 
 [container_stop]
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
 tool = "stop_container"
 verified = false
 args = { htb_id = "challenge_id" }
@@ -78,6 +98,7 @@ host = "ip"
 port = "port"
 
 [container_status]
+# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
 tool = "container_status"
 verified = false
 args = { htb_id = "challenge_id" }
@@ -87,10 +108,11 @@ host = "ip"
 port = "port"
 
 [submit]
+# tool and arguments confirmed by tools/list (2026-11-15): no event id argument; HTB's server base64-encodes the flag
+# itself, so the client sends it plain. The verdict keys and rules below are still guesses.
 tool = "submit_flag"
 verified = false
 args = { htb_id = "challenge_id", flag = "flag" }
-context = { event_id = "ctf_id" }
 # Typed verdict, used when the reply has this key: a value in one list decides (a boolean: true = correct).
 status_key = "status"
 correct_values = ["correct"]

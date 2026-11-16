@@ -7,9 +7,10 @@ so a controller and a test can share it. It holds::
      "teams": [{"id": 7, "name": "sapper"}], "scores": [{"team": "sapper", "points": 0, "rank": 1}],
      "challenges": [{"htb_id": 101, "name": "Web 1", "category": "web", "description": "...", "points": 100,
                      "solves": 12, "has_container": true, "files": "files/web1", "flag": "HTB{...}"}],
-     "solved": [], "containers": {}, "knobs": {}, "calls": []}
+     "solved": [], "all_solves": [], "containers": {}, "knobs": {}, "calls": []}
 
-``files`` is a folder (relative to the state file) whose regular files a download copies. One container runs at a
+``all_solves`` lists every team's solves (``team_id``, ``team_name``, ``challenge_id``, ``challenge_name``, ``at``);
+a correct submit adds our team's (the client's ``team_id``, else the first of ``teams``). ``files`` is a folder (relative to the state file) whose regular files a download copies. One container runs at a
 time. ``calls`` records every call HTB "received" (method, arguments; a flag only as its SHA-256).
 
 Knobs (``knobs`` in the file, or ``set_knob``): ``true`` (always), a count of calls, or a dict with ``times`` and
@@ -49,7 +50,7 @@ def _locked(path: Path):
     with open(path, "r+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         state = json.load(handle)
-        for key, empty in (("knobs", {}), ("calls", []), ("solved", []), ("containers", {})):
+        for key, empty in (("knobs", {}), ("calls", []), ("solved", []), ("all_solves", []), ("containers", {})):
             state.setdefault(key, empty)
         try:
             yield state
@@ -169,7 +170,8 @@ class FakeClient:
     def events(self) -> list[Event]:
         with self._call("events") as state:
             event = state["event"]
-            return [Event(event.get("id"), event.get("name"), event.get("starts_at"), event.get("ends_at"))]
+            return [Event(event.get("id"), event.get("name"), event.get("starts_at"), event.get("ends_at"),
+                          event.get("status"), event.get("mcp_access_mode"), event.get("has_joined"))]
 
     def details(self, event_id) -> EventDetails:
         with self._call("details", event_id=event_id) as state:
@@ -188,6 +190,11 @@ class FakeClient:
     def team_solves(self, event_id) -> set:
         with self._call("team_solves", event_id=event_id) as state:
             return set(state["solved"])
+
+    def all_solves(self, event_id) -> list[dict]:
+        with self._call("all_solves", event_id=event_id) as state:
+            keys = ("team_id", "team_name", "challenge_id", "challenge_name", "at")
+            return [{k: s.get(k) for k in keys} for s in state["all_solves"]]
 
     def scores(self, event_id) -> list[ScoreRow]:
         with self._call("scores", event_id=event_id) as state:
@@ -265,6 +272,11 @@ class FakeClient:
             if correct and htb_id not in state["solved"]:
                 state["solved"].append(htb_id)
                 challenge["solves"] = int(challenge.get("solves") or 0) + 1
+                teams = state.get("teams") or [{}]
+                team = next((t for t in teams if str(t.get("id")) == str(self.team_id)), teams[0])
+                state["all_solves"].append({"team_id": team.get("id"), "team_name": team.get("name"),
+                                            "challenge_id": htb_id, "challenge_name": challenge.get("name"),
+                                            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
             if _knob(state, "timeout_after_send"):
                 return SubmitResult("unknown", "no_reply", "HTB call failed: ReadTimeout (fake)")
             if _knob(state, "unparsed_reply"):

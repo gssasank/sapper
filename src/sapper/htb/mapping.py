@@ -19,7 +19,7 @@ MAPPING_FILE = Path(__file__).with_name("mapping.toml")
 # method -> its own parameters (each must be mapped in `args`)
 PARAMS = {
     "events": (), "details": ("event_id",), "challenge_solves": ("htb_id",), "team_solves": ("event_id",),
-    "scores": ("event_id",), "my_teams": (), "download": ("htb_id",), "container_start": ("htb_id",),
+    "all_solves": ("event_id",), "scores": ("event_id",), "my_teams": (), "download": ("htb_id",), "container_start": ("htb_id",),
     "container_stop": ("htb_id",), "container_status": ("htb_id",), "submit": ("htb_id", "flag"),
 }
 CONTEXT = ("event_id", "team_id")
