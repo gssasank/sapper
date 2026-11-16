@@ -28,11 +28,13 @@ to the page never starts a probe. No key or token ever enters a result, an error
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import select
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -341,7 +343,103 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ProbeError(f"balance: {BALANCE_HOST} answered with a redirect")
 
 
-def probe_deepseek(deadline: float, read_key=None, opener=None) -> dict:
+class _Deadline:
+    """One request's deadline watchdog: a timer for the time left that shuts down the request's connection, so
+    whatever the request is doing then (TLS handshake, headers, chunk framing, body) fails at once.
+
+    Each TCP socket is recorded as a ``dup()`` the watchdog owns: a shutdown through any descriptor stops the whole
+    connection (also after TLS has taken the socket over), and the duplicate stays open, so its number cannot be
+    reused, until ``cancel()``. ``cancel()`` stops and joins the timer first and only then closes the duplicates, so
+    no timer thread is left and no closed descriptor is touched. A socket recorded after the deadline is shut down at
+    once. Name resolution happens before any socket exists and cannot be interrupted; a reply that completes late is
+    refused by the caller."""
+
+    def __init__(self, deadline: float):
+        self.deadline = deadline
+        self._lock = threading.Lock()
+        self._sockets: list[socket.socket] = []
+        self.fired = False
+        self._timer = threading.Timer(max(0.0, deadline - time.monotonic()), self._fire)
+        self._timer.daemon = True
+
+    def start(self) -> None:
+        self._timer.start()
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+        if self._timer.is_alive():
+            self._timer.join()
+        with self._lock:
+            sockets, self._sockets = self._sockets, []
+        for sock in sockets:
+            sock.close()
+
+    @property
+    def passed(self) -> bool:
+        return self.fired or time.monotonic() > self.deadline
+
+    @staticmethod
+    def _shut(sock: socket.socket) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # not connected (any more): nothing to stop
+
+    def _fire(self) -> None:
+        with self._lock:
+            self.fired = True
+            for sock in self._sockets:
+                self._shut(sock)
+
+    def _record(self, sock: socket.socket) -> None:
+        own = sock.dup()
+        with self._lock:
+            self._sockets.append(own)
+            if self.fired:
+                self._shut(own)
+
+    def connection(self, cls):
+        """An ``http.client`` connection class for ``AbstractHTTPHandler.do_open`` whose TCP socket is recorded."""
+        def make(host, **kwargs):
+            conn = cls(host, **kwargs)
+            create = conn._create_connection
+
+            def recorded(*args, **kw):
+                sock = create(*args, **kw)
+                self._record(sock)
+                return sock
+            conn._create_connection = recorded
+            return conn
+        return make
+
+
+class _GuardedHTTPS(urllib.request.HTTPSHandler):
+    def __init__(self, guard: _Deadline, context: ssl.SSLContext):
+        super().__init__(context=context)
+        self.guard = guard
+
+    def https_open(self, req):
+        return self.do_open(self.guard.connection(http.client.HTTPSConnection), req, context=self._context)
+
+
+class _GuardedHTTP(urllib.request.HTTPHandler):
+    def __init__(self, guard: _Deadline):
+        super().__init__()
+        self.guard = guard
+
+    def http_open(self, req):
+        return self.do_open(self.guard.connection(http.client.HTTPConnection), req)
+
+
+def _balance_opener(guard: _Deadline):
+    """TLS verified (the default context), no redirect followed, every socket under the deadline watchdog."""
+    return urllib.request.build_opener(_GuardedHTTPS(guard, ssl.create_default_context()), _GuardedHTTP(guard),
+                                       _NoRedirect())
+
+
+def probe_deepseek(deadline: float, read_key=None, opener=None, url: str = BALANCE_URL) -> dict:
+    """The DeepSeek balance. ``opener`` and ``url`` exist for tests only (a stand-in, or a loopback server); the real
+    call is ``BALANCE_URL`` through ``_balance_opener``."""
     if read_key is None:
         from ..agents import deepseek
 
@@ -351,22 +449,29 @@ def probe_deepseek(deadline: float, read_key=None, opener=None) -> dict:
         key = read_key()
     except Exception as error:  # the key's text must never reach a message
         raise ProbeError(f"balance: no DeepSeek key ({type(error).__name__})") from None
-    opener = opener or urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context()),
-                                                   _NoRedirect())
-    request = urllib.request.Request(BALANCE_URL, headers={"Authorization": f"Bearer {key}",
-                                                           "Accept": "application/json"})
+    late = ProbeError(f"balance: no complete reply from {BALANCE_HOST} within the deadline")
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise ProbeError("balance: no time left")
+        raise late
+    guard = _Deadline(deadline)
+    opener = opener or _balance_opener(guard)
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}", "Accept": "application/json"})
+    guard.start()
     try:
         with opener.open(request, timeout=min(remaining, 30)) as reply:
-            body = _read_by(reply, deadline)
+            body = reply.read(BALANCE_CAP + 1)
     except ProbeError:
         raise
     except urllib.error.HTTPError as error:
         raise ProbeError(f"balance: HTTP {error.code} from {BALANCE_HOST}") from None
     except Exception as error:
+        if guard.passed:
+            raise late from None
         raise ProbeError(f"balance: {type(error).__name__} talking to {BALANCE_HOST}") from None
+    finally:
+        guard.cancel()
+    if guard.passed:
+        raise late
     if len(body) > BALANCE_CAP:
         raise ProbeError(f"balance: reply larger than {BALANCE_CAP} bytes")
     try:
@@ -374,28 +479,6 @@ def probe_deepseek(deadline: float, read_key=None, opener=None) -> dict:
     except ValueError:
         raise ProbeError("balance: reply is not JSON") from None
     return parse_balance(data)
-
-
-def _read_by(reply, deadline: float) -> bytes:
-    """At most ``BALANCE_CAP + 1`` bytes of ``reply``, finished before ``deadline``: each read waits at most the time
-    left (the socket's timeout is set to it before every read, and ``read1`` makes one receive at most), and a reply
-    that is complete only after the deadline is refused."""
-    sock = getattr(getattr(getattr(reply, "fp", None), "raw", None), "_sock", None)
-    read = getattr(reply, "read1", None) or reply.read
-    body = b""
-    while len(body) <= BALANCE_CAP:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise ProbeError(f"balance: no complete reply from {BALANCE_HOST} within the deadline")
-        if sock is not None:
-            sock.settimeout(remaining)
-        chunk = read(8192)
-        if not chunk:
-            break
-        body += chunk
-    if time.monotonic() > deadline:
-        raise ProbeError(f"balance: no complete reply from {BALANCE_HOST} within the deadline")
-    return body
 
 
 DEFAULT_PROBES = {"claude": probe_claude, "codex": probe_codex, "deepseek": probe_deepseek}

@@ -4,11 +4,13 @@ code. Offline: every probe and the key reader are stubbed (no claude, no codex, 
 127.0.0.1. Scoreboard tests come with PR 2."""
 
 import http.client
+import http.server
 import json
 import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -882,13 +884,16 @@ class FakeOpener:
 
 
 class SlowReply(FakeReply):
-    def __init__(self, body: bytes, delay: float, step: int):
-        super().__init__(body)
-        self.delay, self.step = delay, step
+    """A stand-in reply that is complete only after ``delay`` seconds."""
 
-    def read1(self, n):
+    def __init__(self, body: bytes, delay: float):
+        super().__init__(body)
+        self.delay = delay
+
+    def read(self, n):
         time.sleep(self.delay)
-        return self.read(min(n, self.step))
+        self.delay = 0
+        return super().read(n)
 
 
 class SlowOpener(FakeOpener):
@@ -900,16 +905,101 @@ class SlowOpener(FakeOpener):
         return self.slow
 
 
-def test_the_balance_probe_keeps_its_deadline():  # Sol r1 S3
+class RawServer:
+    """A loopback TCP server that answers one request with ``head``, then sends ``body`` one byte every ``gap_s``."""
+
+    def __init__(self, head: bytes, body: bytes, gap_s: float):
+        self.head, self.body, self.gap_s = head, body, gap_s
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        conn, _ = self.listener.accept()
+        with conn:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(4096)
+            try:
+                conn.sendall(self.head)
+                for i in range(len(self.body)):
+                    if self.done.wait(self.gap_s):
+                        return
+                    conn.sendall(self.body[i:i + 1])
+            except OSError:
+                return  # the client cut the connection: what the deadline should do
+
+    def close(self):
+        self.done.set()
+        self.listener.close()
+        self.thread.join(5)
+
+
+def timers_alive() -> list:
+    return [t for t in threading.enumerate() if isinstance(t, threading.Timer) and t.is_alive()]
+
+
+def test_the_balance_probe_keeps_its_deadline():  # Sol r1 S3, r2 S3
     body = json.dumps(BALANCE).encode()
-    late = SlowOpener(SlowReply(body, delay=0.6, step=len(body)))  # complete, but after the deadline
+    late = SlowOpener(SlowReply(body, delay=0.6))  # complete, but after the deadline
     with pytest.raises(usage.ProbeError, match="deadline"):
         usage.probe_deepseek(time.monotonic() + 0.4, read_key=lambda: "k", opener=late)
-    began = time.monotonic()
-    trickle = SlowOpener(SlowReply(b" " * 10000, delay=0.1, step=1))  # one byte at a time, never complete
-    with pytest.raises(usage.ProbeError, match="deadline"):
-        usage.probe_deepseek(time.monotonic() + 0.5, read_key=lambda: "k", opener=trickle)
-    assert time.monotonic() - began < 1.5
+    cases = {  # a body that trickles, and a chunk header that trickles in byte by byte
+        "body": (b"HTTP/1.1 200 OK\r\nContent-Length: 10000\r\n\r\n", b" " * 10000),
+        "chunk header": (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", b"1" * 1000)}
+    for name, (head, trickle) in cases.items():
+        server = RawServer(head, trickle, gap_s=0.05)
+        try:
+            began = time.monotonic()
+            with pytest.raises(usage.ProbeError, match="deadline"):
+                usage.probe_deepseek(time.monotonic() + 0.6, read_key=lambda: "k",
+                                     url=f"http://127.0.0.1:{server.port}/user/balance")
+            assert time.monotonic() - began < 1.2, name
+        finally:
+            server.close()
+    assert timers_alive() == []
+
+
+def test_the_balance_probe_reads_a_normal_reply_and_refuses_a_redirect():  # Sol r2 S6
+    seen = []
+
+    class Balance(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.headers.get("Authorization"))
+            if self.path == "/moved":
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:1/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            data = json.dumps(BALANCE).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Balance)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        got = usage.probe_deepseek(time.monotonic() + 5, read_key=lambda: "k-test", url=f"{base}/user/balance")
+        assert got == {"balance": 18.42, "currency": "USD", "available": True, "out_of_balance": False}
+        assert seen == ["Bearer k-test"]
+        with pytest.raises(usage.ProbeError, match="redirect"):
+            usage.probe_deepseek(time.monotonic() + 5, read_key=lambda: "k-test", url=f"{base}/moved")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert timers_alive() == []
+    real = usage._balance_opener(usage._Deadline(time.monotonic() + 1)).handlers
+    https = next(h for h in real if isinstance(h, usage._GuardedHTTPS))
+    assert https._context.verify_mode == ssl.CERT_REQUIRED and https._context.check_hostname
+    assert any(isinstance(h, usage._NoRedirect) for h in real)
 
 
 def test_the_balance_probe_with_a_stubbed_key_and_network():
