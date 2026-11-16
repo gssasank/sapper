@@ -283,6 +283,13 @@ def _htb_serve(args) -> int:
     return controller.serve()
 
 
+def _htb_mcp(args) -> int:
+    """The Sapper MCP server on stdio until the client closes it. Stdout carries only the protocol."""
+    from .htb import mcp_server
+
+    return mcp_server.main(args.event)
+
+
 def _htb_print(op: str, data: dict) -> None:
     """Short plain text for the replies that carry rows."""
     import time
@@ -623,6 +630,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", choices=["pause", "resume", "pin", "unpin"])
     p.add_argument("challenge", nargs="?", default=None)
     p.set_defaults(func=lambda a: _htb_request(a, "queue", {"action": a.action, "challenge": a.challenge}))
+    p = htb_sub.add_parser("mcp", help="the Sapper MCP server on stdio, for a chat thread (stateless; no token)")
+    p.add_argument("--event", default=None, help="the event (default: the last controller started here)")
+    p.set_defaults(func=_htb_mcp)
     p = htb_sub.add_parser("view-check", help="run one harmless command in the real HTB worker view and check what it hides")
     p.add_argument("--event", default=None, help="also check this event's control socket path")
     p.set_defaults(func=_htb_view_check)
