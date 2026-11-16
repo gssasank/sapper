@@ -57,6 +57,8 @@ HELD_REASONS = ("manual_mode", "wrong_cap", "unknown", "client_unavailable", "ca
 REJECT_REASONS = ("sanity", "decoy", "no_provenance")
 UNKNOWN_KINDS = ("no_reply", "unparsed_reply")
 VENDORS = ("claude", "codex", "deepseek")
+SKIP_REASONS = ("solved", "on_hold", "max_turns", "no_files", "no_target", "owner_stopped", "cooldown")
+QUEUE_STATES = ("running", "paused", "idle")
 
 
 def check_id(value, what: str = "id") -> str:
@@ -497,7 +499,8 @@ class Store:
         heartbeat_at, version, htb_client, htb_client_state, htb_client_reason}, ``vendors`` {agent: {health,
         limited_until, since, challenge}}, ``queue`` {state, pinned, current, box_deadline_at, next}, ``challenges``
         {id: {state, lane, attempt_id, attempt_n, instance_n, resumes, turns, time_limit_s, attempt_started_at,
-        attempt_deadline_at, last_activity_at, retry_after, target, last_note, last_end}}."""
+        attempt_deadline_at, last_activity_at, retry_after, target, last_note, last_end, eligible, skip_reason,
+        target_ok, target_checked_at}}."""
         runtime = runtime or {}
         fold = fold or self.fold_flags()
         settings = self.settings
@@ -544,7 +547,9 @@ class Store:
                    "last_activity_at": live.get("last_activity_at"), "solved_at": fold.solved.get(cid),
                    "retry_after": live.get("retry_after"), "target": live.get("target"),
                    "auto_submit": settings.submit_mode == "auto" and client_ok and hold is None,
-                   "hold_reason": hold, "turns": turns, "solves": item.get("solves"), "points": item.get("points")}
+                   "hold_reason": hold, "turns": turns, "solves": item.get("solves"), "points": item.get("points"),
+                   "eligible": bool(live.get("eligible")), "skip_reason": live.get("skip_reason"),
+                   "target_ok": live.get("target_ok"), "target_checked_at": live.get("target_checked_at")}
             for key in ("target", "last_note", "last_end"):
                 value = live.get(key)
                 row[key] = self.redactor.capped(value, TEXT_CAP) if value is not None else None

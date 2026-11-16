@@ -273,6 +273,146 @@ def _htb_info(args) -> int:
     return 0
 
 
+def _htb_serve(args) -> int:
+    """Run the HTB controller in the foreground until Ctrl-C, SIGTERM or SIGHUP."""
+    from .htb.controller import Controller
+
+    controller = Controller(args.event, name=args.name, htb_event_id=args.htb_event_id, settings_path=args.settings)
+    print(f"sapper htb: controller for event {args.event} (socket {controller.socket_path}); Ctrl-C stops it",
+          flush=True)
+    return controller.serve()
+
+
+def _htb_print(op: str, data: dict) -> None:
+    """Short plain text for the replies that carry rows."""
+    import time
+
+    def when(t):
+        return time.strftime("%H:%M:%S", time.localtime(t)) if t else "-"
+
+    if op == "status":
+        queue = data.get("queue") or {}
+        print(f"queue: {queue.get('state')}; current {queue.get('current') or '-'}; pinned {queue.get('pinned') or '-'};"
+              f" box ends {when(queue.get('box_deadline_at'))}; next {', '.join(queue.get('next') or []) or '-'}")
+        for row in data.get("challenges") or []:
+            skip = row.get("skip_reason") or ("eligible" if row.get("eligible") else "")
+            print(f"  {row['id']:24} {row['category']:9} {row['state']:11} turns {row.get('turns', 0)} "
+                  f"wrong {row['wrong_flags']} held {row['held_flags']}  {row.get('lane') or '-':22} {skip}")
+        for agent, vendor in (data.get("vendors") or {}).items():
+            if vendor.get("health") != "ok":
+                print(f"  vendor {agent}: {vendor['health']} until {when(vendor.get('limited_until'))}")
+    elif op == "events":
+        for event in data.get("events") or []:
+            print(f"  {event['seq']:5} {when(event['at'])} {event['type']:16} {event.get('challenge') or '-':20} "
+                  f"{event.get('text') or ''}")
+    elif op == "flags":
+        for flag in data.get("flags") or []:
+            print(f"  {flag['flag_id']:5} {flag['challenge']:20} {flag['status']:10} {flag.get('reason') or '-':16} "
+                  f"{flag.get('value')!r} (untrusted)")
+    elif op == "settings":
+        print(json.dumps(data.get("settings"), indent=2))
+
+
+def _htb_request(args, op: str, payload: dict) -> int:
+    from .htb import control
+
+    try:
+        reply = control.call(op, payload, event=args.event)
+    except control.ControllerDown as error:
+        print(f"sapper: {error}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(reply, indent=2))
+    else:
+        print(reply.get("message", ""))
+        if reply.get("ok"):
+            _htb_print(op, reply.get("data") or {})
+    return 0 if reply.get("ok") else 1
+
+
+def _htb_status(args) -> int:
+    from .htb import control
+
+    try:
+        reply = control.call("status", {}, event=args.event)
+    except control.ControllerDown:
+        reply = None
+    if reply is not None:
+        print(json.dumps(reply, indent=2) if args.json else reply.get("message", ""))
+        if not args.json and reply.get("ok"):
+            _htb_print("status", reply.get("data") or {})
+        return 0 if reply.get("ok") else 1
+    try:
+        state = control.read_state(args.event)
+    except control.ControllerDown as error:
+        print(f"sapper: {error}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(state, indent=2))
+    else:
+        print(state["message"])
+        if state["state"]:
+            _htb_print("status", state["state"])
+    return 0 if state["running"] else 1
+
+
+def _settings_changes(items: list[str]) -> dict:
+    changes = {}
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise ValueError(f"settings take KEY=VALUE (a JSON value; null removes an override), not {item!r}")
+        try:
+            changes[key] = json.loads(value)
+        except ValueError:
+            changes[key] = value
+    return changes
+
+
+def _htb_view_check(args) -> int:
+    """One harmless command through the real HTB worker view: the token, the control socket, /run/WSL and /mnt/c
+    must be invisible inside it, and /etc/resolv.conf readable. Exit 1 if anything is visible."""
+    import os
+    import shutil
+    import subprocess
+
+    from . import sandbox
+    from .agents.base import AttemptSpec
+    from .htb import token
+
+    stamp = f"check-{os.getpid()}"
+    run_dir = paths.data_dir() / "runs" / "htb" / ".view-check" / stamp
+    workdir = paths.data_dir() / "work" / "htb" / ".view-check" / stamp
+    for folder in (run_dir / "agent", workdir):
+        folder.mkdir(parents=True, mode=0o700)
+    spec = AttemptSpec(attempt_id=stamp, challenge="view-check", workdir=workdir, log_dir=run_dir / "agent",
+                       prompt="", time_limit_s=10, model="none")
+    sockets = sorted({str(p) for p in (paths.data_dir() / "runs" / "htb").glob("*/control.sock")})
+    if args.event:
+        sockets.append(str(paths.htb_dir(args.event) / "control.sock"))
+    hidden = [str(paths.config_dir() / "htb-mcp-token"), str(token.token_file()), *sockets]
+    script = ('for p in "$@"; do test -e "$p" && echo "visible $p" || echo "absent $p"; done; '
+              'echo "runwsl $(ls -A /run/WSL 2>/dev/null | wc -l)"; '
+              'test -e /mnt/c && echo "mntc visible" || echo "mntc hidden"; '
+              'head -c 1 /etc/resolv.conf >/dev/null 2>&1 && echo "dns readable" || echo "dns unreadable"')
+    try:
+        out = subprocess.run(sandbox.wrap(spec) + ["bash", "-c", script, "view-check", *hidden],
+                             capture_output=True, text=True, timeout=60)
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        shutil.rmtree(workdir, ignore_errors=True)
+        shutil.rmtree(sandbox.tmp_dir(spec), ignore_errors=True)
+    lines = out.stdout.splitlines()
+    problems = [line for line in lines if line.startswith("visible ") or line in ("mntc visible", "dns unreadable")]
+    problems += [line for line in lines if line.startswith("runwsl ") and line != "runwsl 0"]
+    if out.returncode != 0 or not lines:
+        problems.append(f"the view did not run (exit {out.returncode}): {out.stderr.strip()[:300]}")
+    for line in lines:
+        print(("FAIL " if line in problems else "ok   ") + line)
+    print("view check: " + ("FAILED" if problems else "passed"))
+    return 1 if problems else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sapper", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -380,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("out")
     p.set_defaults(func=lambda a: (print(_uptake().summary(Path(a.out))), 0)[1])
 
-    p = sub.add_parser("htb", help="Hack The Box: read-only views through HTB's MCP server (Plan 008)")
+    p = sub.add_parser("htb", help="Hack The Box (Plan 008): the controller, its commands and read-only HTB views")
     htb_sub = p.add_subparsers(dest="htb_command", required=True)
     p = htb_sub.add_parser("tools", help="HTB's tools/list (redacted) and the mapping check; saved in runs/htb/htb-tools.json")
     p.add_argument("--refresh", action="store_true", help="ask HTB again (default: the saved copy, if there is one)")
@@ -389,6 +529,103 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("what", choices=list(HTB_INFO))
     p.add_argument("--id", default=None, help="the event id (details, scores, team_solves, all_solves) or challenge id")
     p.set_defaults(func=_htb_info)
+    p = htb_sub.add_parser("serve", help="run the HTB controller (queue, attempts, flag gate, control socket)")
+    p.add_argument("--event", required=True, help="the event's slug (a-z, 0-9, '-')")
+    p.add_argument("--name", default=None, help="the event's name (when the event folder is created)")
+    p.add_argument("--htb-event-id", type=int, default=None, help="HTB's event id (fixed once set)")
+    p.add_argument("--settings", default=None, metavar="FILE", help="another settings file (default: htb.toml)")
+    p.set_defaults(func=_htb_serve)
+
+    def control_parser(name: str, help_text: str):
+        q = htb_sub.add_parser(name, help=help_text)
+        q.add_argument("--event", default=None, help="the event (default: the last controller started here)")
+        q.add_argument("--json", action="store_true", help="print the controller's raw reply")
+        return q
+
+    p = control_parser("status", "the controller's status (from state.json when it is down)")
+    p.set_defaults(func=_htb_status)
+    p = control_parser("add", "add a challenge by hand")
+    p.add_argument("id")
+    p.add_argument("--category", required=True)
+    p.add_argument("--name", default=None)
+    p.add_argument("--description", default=None)
+    p.add_argument("--target", default=None, help="host:port, nc host port or a URL")
+    p.add_argument("--file", action="append", default=[], help="a player file (repeatable)")
+    p.add_argument("--container", action="store_true", help="the challenge has a container")
+    p.set_defaults(func=lambda a: _htb_request(a, "challenge_add", {
+        "id": a.id, "category": a.category, "name": a.name, "description": a.description, "target": a.target,
+        "files": [str(Path(f).resolve()) for f in a.file], "has_container": a.container}))
+    p = control_parser("import", "import challenges from HTB's event details")
+    p.add_argument("htb_challenge_id", nargs="?", default="all", help="an HTB challenge id, or all (default)")
+    p.add_argument("--no-download", action="store_true", help="do not download the files")
+    p.set_defaults(func=lambda a: _htb_request(a, "challenge_import", {
+        "htb_challenge_id": int(a.htb_challenge_id) if a.htb_challenge_id.isdigit() else a.htb_challenge_id,
+        "download": not a.no_download}))
+    p = control_parser("start", "start a turn on a challenge now (refused while another runs)")
+    p.add_argument("challenge")
+    p.add_argument("--lane", default=None)
+    p.add_argument("--note", default=None)
+    p.set_defaults(func=lambda a: _htb_request(a, "start", {"challenge": a.challenge, "lane": a.lane, "note": a.note}))
+    p = control_parser("stop", "stop the running attempt; the challenge stays out of the queue until started or pinned")
+    p.add_argument("challenge")
+    p.add_argument("attempt_id")
+    p.set_defaults(func=lambda a: _htb_request(a, "stop", {"challenge": a.challenge, "attempt_id": a.attempt_id}))
+    p = control_parser("hint", "restart the running attempt on the same lane with a note (same time box)")
+    p.add_argument("challenge")
+    p.add_argument("note")
+    p.add_argument("--attempt-id", default=None, help="required when an attempt runs on the challenge")
+    p.set_defaults(func=lambda a: _htb_request(a, "hint", {"challenge": a.challenge, "note": a.note,
+                                                           "attempt_id": a.attempt_id}))
+    p = control_parser("switch", "restart the running attempt on another lane (same time box)")
+    p.add_argument("challenge")
+    p.add_argument("lane")
+    p.add_argument("--attempt-id", default=None, help="required when an attempt runs on the challenge")
+    p.add_argument("--note", default=None)
+    p.set_defaults(func=lambda a: _htb_request(a, "switch", {"challenge": a.challenge, "lane": a.lane,
+                                                             "attempt_id": a.attempt_id, "note": a.note}))
+    p = control_parser("target", "set a challenge's target (a new instance; TARGET rewritten; no restart)")
+    p.add_argument("challenge")
+    p.add_argument("target")
+    p.add_argument("--expect-instance", type=int, required=True)
+    p.set_defaults(func=lambda a: _htb_request(a, "target", {"challenge": a.challenge, "target": a.target,
+                                                             "expect_instance": a.expect_instance}))
+    p = control_parser("container", "start or stop a challenge's container through HTB")
+    p.add_argument("challenge")
+    p.add_argument("action", choices=["start", "stop"])
+    p.add_argument("--expect-instance", type=int, required=True)
+    p.set_defaults(func=lambda a: _htb_request(a, "container", {"challenge": a.challenge, "action": a.action,
+                                                                "expect_instance": a.expect_instance}))
+    p = control_parser("events", "the event log")
+    p.add_argument("--challenge", default=None)
+    p.add_argument("--since", type=int, default=0, help="only events after this seq")
+    p.add_argument("--limit", type=int, default=50)
+    p.set_defaults(func=lambda a: _htb_request(a, "events", {"challenge": a.challenge, "since_seq": a.since,
+                                                             "limit": a.limit}))
+    p = control_parser("flags", "flag records WITH their values (untrusted data)")
+    p.add_argument("--challenge", default=None)
+    p.add_argument("--status", default=None)
+    p.set_defaults(func=lambda a: _htb_request(a, "flags", {"challenge": a.challenge, "status": a.status}))
+    p = control_parser("approve", "send a held or rejected flag (an owner override)")
+    p.add_argument("flag_id")
+    p.add_argument("--confirm-stale-instance", action="store_true")
+    p.set_defaults(func=lambda a: _htb_request(a, "flag_approve", {
+        "flag_id": a.flag_id, "confirm_stale_instance": a.confirm_stale_instance}))
+    p = control_parser("record", "record your own verdict on a held, unknown or rejected flag")
+    p.add_argument("flag_id")
+    p.add_argument("verdict", choices=["ok", "bad"])
+    p.add_argument("--expect-status", required=True)
+    p.set_defaults(func=lambda a: _htb_request(a, "flag_record", {"flag_id": a.flag_id, "verdict": a.verdict,
+                                                                  "expect_status": a.expect_status}))
+    p = control_parser("settings", "show settings, or change them: KEY=VALUE ... (JSON values; null removes)")
+    p.add_argument("changes", nargs="*")
+    p.set_defaults(func=lambda a: _htb_request(a, "settings", {"changes": _settings_changes(a.changes)}))
+    p = control_parser("queue", "pause, resume, pin <challenge> or unpin the automatic queue")
+    p.add_argument("action", choices=["pause", "resume", "pin", "unpin"])
+    p.add_argument("challenge", nargs="?", default=None)
+    p.set_defaults(func=lambda a: _htb_request(a, "queue", {"action": a.action, "challenge": a.challenge}))
+    p = htb_sub.add_parser("view-check", help="run one harmless command in the real HTB worker view and check what it hides")
+    p.add_argument("--event", default=None, help="also check this event's control socket path")
+    p.set_defaults(func=_htb_view_check)
 
     p = sub.add_parser("doctor", help="check that the machine is ready")
     p.add_argument("--agent", default=None, help="make this agent's checks required")
