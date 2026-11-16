@@ -1012,6 +1012,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "deepseek-harness-sdk" },
+    { name = "jsonschema" },
     { name = "langfuse" },
     { name = "mcp" },
     { name = "pyyaml" },
@@ -1025,6 +1026,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "deepseek-harness-sdk", specifier = "==0.2.1rc2" },
+    { name = "jsonschema", specifier = "==4.26.0" },
     { name = "langfuse", specifier = "==5.0.4" },
     { name = "mcp", specifier = "==2.3.0" },
     { name = "pyyaml", specifier = "==6.0.3" },

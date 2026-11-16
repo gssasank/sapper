@@ -227,7 +227,7 @@ def verdict(rows: mapping_mod.Mapping, payload, text: str, flag: str | None = No
         return None
     message = mapping_mod.get(payload, row["message_key"]) if row.get("message_key") and isinstance(payload, dict) else None
     message = mask_flag(message if isinstance(message, str) else text, flag)
-    good, bad = bool(rows.correct_re.search(message)), bool(rows.incorrect_re.search(message))
+    good, bad = bool(rows.correct_re.fullmatch(message)), bool(rows.incorrect_re.fullmatch(message))
     return "correct" if good and not bad else "incorrect" if bad and not good else None
 
 
@@ -469,6 +469,8 @@ class RealClient:
     def _validate(self, method: str, arguments: dict) -> None:
         """Refuse arguments that HTB's advertised input schema rejects (types included), before anything is sent."""
         import jsonschema
+        from referencing import Registry
+        from referencing.exceptions import Unresolvable
 
         tool = self.mapping.rows[method]["tool"]
         offered = next((t for t in self._tools or [] if t.get("name") == tool), None)
@@ -476,9 +478,16 @@ class RealClient:
         try:
             cls = jsonschema.validators.validator_for(schema)
             cls.check_schema(schema)
-            error = jsonschema.exceptions.best_match(cls(schema).iter_errors(arguments))
+            # An explicit empty registry, as the SDK does for output schemas: a $ref resolves within the schema
+            # document (and the bundled metaschemas) or not at all, never by fetching a URL.
+            error = jsonschema.exceptions.best_match(cls(schema, registry=Registry()).iter_errors(arguments))
         except jsonschema.exceptions.SchemaError:
             raise MappingMismatch(mapping_mod.mismatch(method, tool, "its input schema is not valid JSON Schema")) from None
+        except Unresolvable:
+            raise MappingMismatch(mapping_mod.mismatch(method, tool, "its input schema has an unresolvable $ref")) from None
+        except Exception as failure:  # any other validator-side failure: refuse, never raise out of submit()
+            what = f"its input schema could not be checked ({type(failure).__name__})"
+            raise MappingMismatch(mapping_mod.mismatch(method, tool, what)) from None
         if error is not None:  # name the argument and the rule, never the value (it may be the flag)
             where = ".".join(str(p) for p in error.absolute_path)
             rule = f"{error.validator} {json.dumps(error.validator_value, default=str)}"

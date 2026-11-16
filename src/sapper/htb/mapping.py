@@ -99,11 +99,11 @@ def _verdict_rules(row: dict) -> tuple[re.Pattern | None, re.Pattern | None, str
     for name, own, other in (("correct_when", good_examples, bad_examples),
                              ("incorrect_when", bad_examples, good_examples)):
         rule = compiled[name]
-        if missed := [e for e in own if not rule.search(e)]:
+        if missed := [e for e in own if not rule.fullmatch(e)]:
             return None, None, f"{name} does not match its own example {missed[0]!r}"
-        if hit := [e for e in other if rule.search(e)]:
+        if hit := [e for e in other if rule.fullmatch(e)]:
             return None, None, f"{name} also matches the other rule's example {hit[0]!r}"
-        if hit := [e for e in row.get("unknown_examples", []) if rule.search(e)]:
+        if hit := [e for e in row.get("unknown_examples", []) if rule.fullmatch(e)]:
             return None, None, f"{name} matches the unknown example {hit[0]!r}"
     return compiled["correct_when"], compiled["incorrect_when"], None
 

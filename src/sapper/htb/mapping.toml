@@ -108,4 +108,5 @@ correct_examples = ["Correct flag!", "Congratulations! Challenge solved."]
 incorrect_examples = ["Incorrect flag", "Wrong flag, try again", "That flag is not correct"]
 unknown_examples = ["Challenge not solved", "Submission queued: HTB{correct}", "Invalid API token",
                     "Not correct", "Correct flag! HTB{x}", "Incorrect flag HTB{x}", "HTB{this_is_correct}",
-                    "HTB{incorrect}", "Flag HTB{correct} received", "Submission pending", "Rate limited, try again"]
+                    "HTB{incorrect}", "Flag HTB{correct} received", "Submission pending", "Rate limited, try again",
+                    "Correct flag!\nSubmission pending"]

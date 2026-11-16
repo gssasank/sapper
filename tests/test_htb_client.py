@@ -418,6 +418,18 @@ def test_verdict_rules_refuse_ambiguous():
             assert hc.verdict(rows, {"message": reply}, reply, flag) is None, (flag, reply)
         assert hc.verdict(rows, {"status": flag}, "", flag) is None, flag
     assert hc.verdict(rows, {"message": "Correct flag!"}, "", "HTB{correct}") == "correct"
+
+
+def test_verdict_rules_match_whole_message(tmp_path):
+    rows = mapping.load()
+    multi = "Correct flag!\nSubmission pending"
+    assert multi in rows.rows["submit"]["unknown_examples"] and hc.verdict(rows, {"message": multi}, multi) is None
+    flagged = {name: "(?im)" + rows.rows["submit"][name][len("(?i)"):] for name in ("correct_when", "incorrect_when")}
+    loose = custom_mapping(tmp_path, **flagged)  # per-line ^…$ still match only the whole message
+    assert not loose.disabled and hc.verdict(loose, {"message": multi}, multi) is None
+    assert hc.verdict(loose, {"message": "Correct flag!"}, "") == "correct"
+    own = custom_mapping(tmp_path, **flagged, correct_examples=[multi])  # an example the rule cannot fully match
+    assert "does not match its own example" in own.disabled["submit"]
     assert hc.verdict(rows, {"message": "Wrong flag, try again"}, "", "HTB{incorrect}") == "incorrect"
     assert hc.verdict(rows, {"status": "correct", "message": "Challenge not solved"}, "", "HTB{x}") == "correct"
 
@@ -492,6 +504,31 @@ def test_arguments_checked_against_input_schema(stubs):
         client.container_status(101)
     assert not stub.called("submit_flag") and not stub.called("container_status")
     assert client.container_start(101).state == "running"  # a fitting schema still works
+
+
+def test_input_schema_ref_never_fetched(stubs, monkeypatch):
+    import socket
+    import urllib.request
+
+    fetched = []
+
+    def no_network(*args, **kwargs):  # recorded, not just raised: referencing would wrap the error as Unresolvable
+        fetched.append(args)
+        raise OSError("schema validation tried to fetch a $ref")
+
+    stub = stubs(default_tools())
+    client = real(stub.url)
+    client.tools()
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    submit_tool = next(t for t in client._tools if t["name"] == "submit_flag")
+    for ref in ("#/$defs/missing", "http://schemas.example.invalid/flag.json"):
+        submit_tool["input_schema"] = {"type": "object", "properties": {
+            "challenge_id": {"type": "integer"}, "flag": {"$ref": ref}, "ctf_id": {"type": "integer"}}}
+        result = client.submit(101, CANARY_FLAG)
+        assert (result.outcome, result.kind) == ("not_sent", None), ref
+        assert result.text == "mapping mismatch: submit → submit_flag: its input schema has an unresolvable $ref"
+    assert not fetched and not stub.called("submit_flag")
 
 
 def test_tools_strip_url_queries(stubs):
