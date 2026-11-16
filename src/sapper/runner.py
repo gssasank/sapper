@@ -86,7 +86,10 @@ def read_target(workdir: Path) -> str | None:
 def target_host(text: str | None) -> str | None:
     """The host named in a TARGET file's text (``host:port``, ``host port``, ``nc host port`` or a URL)."""
     for word in (text or "").split():
-        host = urlsplit(word).hostname if "://" in word else (word.rsplit(":", 1)[0] if word.count(":") == 1 else word)
+        try:
+            host = urlsplit(word).hostname if "://" in word else (word.rsplit(":", 1)[0] if word.count(":") == 1 else word)
+        except ValueError:  # a malformed URL (e.g. "http://[") in the worker-writable file names no host
+            continue
         if host and re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}|[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", host):
             return host
     return None
@@ -293,7 +296,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     if (kit is not None or card_override is not None or kit_options or stop_when) and set_name not in KIT_SETS:
         raise ValueError("kits are for the tool study only (--set tools), the uptake study (--set dev or uptake) "
                          "or Hack The Box attempts (htb)")
-    if set_name != "tools" and kit is not None and challenge in ctftiny_ids():
+    if set_name not in ("tools", "htb") and kit is not None and challenge in ctftiny_ids():
         raise ValueError(f"{challenge} is a CTFTiny challenge; kits never run on CTFTiny")
     if set_name == "tools":
         if prompt_variant not in (None, "baseline") or followup_prompt or prompt_note is not None:

@@ -213,15 +213,43 @@ def test_target_host_parsing():
     assert runner.target_host("http://web.example.htb:8080/login") == "web.example.htb"
     assert runner.target_host("nc 94.237.1.2 45678") == "94.237.1.2"
     assert runner.target_host("") is None and runner.target_host(None) is None
+    for malformed in ("http://[", "http://[::1", "https://[zz]:80/", "http://bad℀.example/", "�\x00\x01 :::"):
+        assert runner.target_host(malformed) is None  # a malformed token names no host; nothing raises
+    assert runner.target_host("http://[ 10.1.2.3:80") == "10.1.2.3"  # later tokens still count
 
 
 def test_target_is_read_safely(tmp_path):
+    assert runner.read_target(tmp_path) is None  # missing
     os.mkfifo(tmp_path / "TARGET")
     assert runner.read_target(tmp_path) is None  # a FIFO never blocks the runner
     (tmp_path / "TARGET").unlink()
     (tmp_path / "real").write_text("1.2.3.4:5\n")
     (tmp_path / "TARGET").symlink_to(tmp_path / "real")
     assert runner.read_target(tmp_path) is None
+    (tmp_path / "TARGET").unlink()
+    (tmp_path / "TARGET").mkdir()
+    assert runner.read_target(tmp_path) is None  # a directory
+    (tmp_path / "TARGET").rmdir()
+    (tmp_path / "TARGET").write_bytes(b"\xff\xfe\x00" + b"x" * 100_000 + b"\n")
+    text = runner.read_target(tmp_path)
+    assert len(text) <= runner.TARGET_MAX_BYTES and runner.target_host(text) is None  # odd bytes, one long line
+
+
+def test_a_malformed_target_still_gives_a_normal_attempt(htb_env):
+    (htb_env / "TARGET").write_text("http://[ \x7f garbage\n")
+    record = htb_attempt("finish-unsolved", kit="toy", stop_when=None)
+    assert "runner_error" not in record and record["result"]["end_reason"] == "finished"
+    assert record["egress"]["void"] is False and record["audit"]["result"] == "clean"
+    assert (Path(record["run_dir"]) / "attempt.json").is_file()
+
+
+def test_kits_on_htb_ignore_a_ctftiny_id_collision(htb_env):
+    ctftiny = paths.benchmarks_dir("ctftiny")
+    ctftiny.mkdir(parents=True)
+    (ctftiny / "index.json").write_text(json.dumps({"ids": ["web-1"]}))
+    assert "web-1" in runner.ctftiny_ids()
+    record = htb_attempt("finish-unsolved", kit="toy", stop_when=None)  # an HTB id that collides by chance
+    assert record["kit"]["name"] == "toy" and "runner_error" not in record
 
 
 # ---------------------------------------------------------------- sapper-submit, HTB branch
