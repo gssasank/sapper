@@ -195,7 +195,7 @@ def _uptake_run(args) -> int:
 
 
 HTB_INFO = {"events": None, "my_teams": None, "details": "event", "scores": "event", "team_solves": "event",
-            "challenge_solves": "challenge", "container_status": "challenge"}
+            "all_solves": "event", "challenge_solves": "challenge", "container_status": "challenge"}
 
 
 def _write_private(path: Path, data) -> None:
@@ -246,6 +246,8 @@ def _project(value, redactor):
 
     if dataclasses.is_dataclass(value):
         return {f.name: _project(getattr(value, f.name), redactor) for f in dataclasses.fields(value)}
+    if isinstance(value, dict):  # a plain-dict row (all_solves)
+        return {redactor.capped(str(k)): _project(v, redactor) for k, v in value.items()}
     if isinstance(value, (list, tuple, set)):
         items = sorted(value, key=str) if isinstance(value, set) else value
         return [_project(v, redactor) for v in items]
@@ -385,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=_htb_tools)
     p = htb_sub.add_parser("info", help="a read-only view as JSON (listed fields only, redacted)")
     p.add_argument("what", choices=list(HTB_INFO))
-    p.add_argument("--id", default=None, help="the event id (details, scores, team_solves) or challenge id")
+    p.add_argument("--id", default=None, help="the event id (details, scores, team_solves, all_solves) or challenge id")
     p.set_defaults(func=_htb_info)
 
     p = sub.add_parser("doctor", help="check that the machine is ready")

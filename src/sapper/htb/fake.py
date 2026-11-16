@@ -7,10 +7,12 @@ so a controller and a test can share it. It holds::
      "teams": [{"id": 7, "name": "sapper"}], "scores": [{"team": "sapper", "points": 0, "rank": 1}],
      "challenges": [{"htb_id": 101, "name": "Web 1", "category": "web", "description": "...", "points": 100,
                      "solves": 12, "has_container": true, "files": "files/web1", "flag": "HTB{...}"}],
-     "solved": [], "containers": {}, "knobs": {}, "calls": []}
+     "solved": [], "all_solves": [], "containers": {}, "knobs": {}, "calls": []}
 
-``files`` is a folder (relative to the state file) whose regular files a download copies. One container runs at a
-time. ``calls`` records every call HTB "received" (method, arguments; a flag only as its SHA-256).
+``all_solves`` lists every team's solves (``team_id``, ``team_name``, ``challenge_id``, ``challenge_name``, ``at``);
+a correct submit adds our team's (the client's ``team_id``, else the first of ``teams``). ``files`` is a folder (relative to the state file) whose regular files a download copies. One container runs at a
+time. ``calls`` records every call HTB "received" (method, arguments; a flag only as its SHA-256). Every string a
+method returns passes through the redactor, as with the real client.
 
 Knobs (``knobs`` in the file, or ``set_knob``): ``true`` (always), a count of calls, or a dict with ``times`` and
 options. ``down`` (every call fails; submit → not_sent), ``fail_before_send`` (submit → not_sent, not received),
@@ -49,7 +51,7 @@ def _locked(path: Path):
     with open(path, "r+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         state = json.load(handle)
-        for key, empty in (("knobs", {}), ("calls", []), ("solved", []), ("containers", {})):
+        for key, empty in (("knobs", {}), ("calls", []), ("solved", []), ("all_solves", []), ("containers", {})):
             state.setdefault(key, empty)
         try:
             yield state
@@ -144,6 +146,10 @@ class FakeClient:
                 state["calls"].append({"method": method, "args": args, "at": time.time()})
             yield state
 
+    def _r(self, value):
+        """A value from the state file as returned: a string through the redactor (HTB text may echo secrets)."""
+        return self.redactor.redact(value) if isinstance(value, str) else value
+
     @staticmethod
     def _challenge(state: dict, htb_id) -> dict:
         for item in state.get("challenges", []):
@@ -169,33 +175,40 @@ class FakeClient:
     def events(self) -> list[Event]:
         with self._call("events") as state:
             event = state["event"]
-            return [Event(event.get("id"), event.get("name"), event.get("starts_at"), event.get("ends_at"))]
+            keys = ("id", "name", "starts_at", "ends_at", "status", "mcp_access_mode", "has_joined")
+            return [Event(*(self._r(event.get(k)) for k in keys))]
 
     def details(self, event_id) -> EventDetails:
         with self._call("details", event_id=event_id) as state:
             event = state["event"]
             if str(event.get("id")) != str(event_id):
                 raise HTBError(f"no event {event_id} (fake)")
-            challenges = [Challenge(c.get("htb_id"), c.get("name"), c.get("category"), c.get("description"),
-                                    c.get("points"), c.get("solves"), c.get("has_container"), bool(c.get("files")))
+            keys = ("htb_id", "name", "category", "description", "points", "solves", "has_container")
+            challenges = [Challenge(*(self._r(c.get(k)) for k in keys), bool(c.get("files")))
                           for c in state.get("challenges", [])]
-            return EventDetails(event_id, event.get("name"), event.get("flag_format"), challenges)
+            return EventDetails(event_id, self._r(event.get("name")), self._r(event.get("flag_format")), challenges)
 
     def challenge_solves(self, htb_id) -> int | None:
         with self._call("challenge_solves", htb_id=htb_id) as state:
-            return self._challenge(state, htb_id).get("solves")
+            return self._r(self._challenge(state, htb_id).get("solves"))
 
     def team_solves(self, event_id) -> set:
         with self._call("team_solves", event_id=event_id) as state:
-            return set(state["solved"])
+            return {self._r(i) for i in state["solved"]}
+
+    def all_solves(self, event_id) -> list[dict]:
+        with self._call("all_solves", event_id=event_id) as state:
+            keys = ("team_id", "team_name", "challenge_id", "challenge_name", "at")
+            return [{k: self._r(s.get(k)) for k in keys} for s in state["all_solves"]]
 
     def scores(self, event_id) -> list[ScoreRow]:
         with self._call("scores", event_id=event_id) as state:
-            return [ScoreRow(r.get("team"), r.get("points"), r.get("rank")) for r in state.get("scores", [])]
+            return [ScoreRow(self._r(r.get("team")), self._r(r.get("points")), self._r(r.get("rank")))
+                    for r in state.get("scores", [])]
 
     def my_teams(self) -> list[Team]:
         with self._call("my_teams") as state:
-            return [Team(t.get("id"), t.get("name")) for t in state.get("teams", [])]
+            return [Team(self._r(t.get("id")), self._r(t.get("name"))) for t in state.get("teams", [])]
 
     def download(self, htb_id, dest_dir) -> list[str]:
         with self._call("download", htb_id=htb_id) as state:
@@ -228,7 +241,7 @@ class FakeClient:
             port = 30000 + len(state["calls"]) % 30000
             box = {"state": "running", "target": f"{state.get('target_host', '127.0.0.1')}:{port}"}
             state["containers"][str(htb_id)] = box
-            return ContainerStatus(box["state"], box["target"])
+            return ContainerStatus(self._r(box["state"]), self._r(box["target"]))
 
     def container_stop(self, htb_id) -> ContainerStatus:
         with self._call("container_stop", htb_id=htb_id) as state:
@@ -243,7 +256,7 @@ class FakeClient:
             if box and _knob(state, "instance_dies"):
                 state["containers"].pop(str(htb_id))
                 box = None
-            return ContainerStatus(box["state"], box["target"]) if box else ContainerStatus("stopped", None)
+            return ContainerStatus(self._r(box["state"]), self._r(box["target"])) if box else ContainerStatus("stopped", None)
 
     def submit(self, htb_id, flag: str) -> SubmitResult:
         self.redactor.add(flag)
@@ -265,6 +278,11 @@ class FakeClient:
             if correct and htb_id not in state["solved"]:
                 state["solved"].append(htb_id)
                 challenge["solves"] = int(challenge.get("solves") or 0) + 1
+                teams = state.get("teams") or [{}]
+                team = next((t for t in teams if str(t.get("id")) == str(self.team_id)), teams[0])
+                state["all_solves"].append({"team_id": team.get("id"), "team_name": team.get("name"),
+                                            "challenge_id": htb_id, "challenge_name": challenge.get("name"),
+                                            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
             if _knob(state, "timeout_after_send"):
                 return SubmitResult("unknown", "no_reply", "HTB call failed: ReadTimeout (fake)")
             if _knob(state, "unparsed_reply"):
