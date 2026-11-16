@@ -13,15 +13,25 @@ thread, writing it through ``Store.write_json`` (atomic, 0600). The document (sc
 rank come last, in HTB's order); ``team_count`` is how many rows the scores call returned. ``solves`` holds the newest
 300, newest first (times HTB gives as a number or an ISO 8601 string are compared; any other come after, latest in the
 reply first); ``challenge_id`` is our challenge id when the solve's HTB challenge id is one of the event's challenges,
-else null. ``our_team`` comes from Get My Teams when it lists exactly one team; otherwise it is null and, if nothing
-else failed, ``error`` says why (``ok`` stays true). Every string passes through the store's redactor and is capped
-at 300 characters; a field HTB does not give is null. A failed fetch (any exception: client down, mapping mismatch,
-``HTBError``, an unexpected reply) keeps the last good ``teams``, ``solves``, ``team_count``, ``our_team`` and
-``last_ok_at``, and sets ``ok`` false, ``error`` and ``fetched_at`` (the failed attempt's time).
+else null. ``teams`` lists a team id HTB repeats once (its best-ranked row); ``team_count`` still counts every row.
+
+``ok`` true means ``teams``, ``solves`` and ``team_count`` are fresh from this fetch (``scores`` and ``all_solves`` both
+answered) and ``last_ok_at`` is its time. ``our_team`` only says which row is ours: it comes from Get My Teams, asked
+until it once lists exactly one team, and is then kept. While it is not known, a fetch whose scores and solves succeed
+is still ``ok`` (written, ``last_ok_at`` advanced) with ``our_team`` as known before (null if never known) and
+``error`` saying why (``our team unknown: ...``: Get My Teams failed or listed some other number of teams). A failed
+fetch (``scores`` or ``all_solves`` raising, or an unexpected reply: client down, mapping mismatch, ``HTBError``)
+keeps the last good ``teams``, ``solves``, ``team_count``, ``our_team`` and ``last_ok_at``, and sets ``ok`` false,
+``error`` and ``fetched_at`` (the failed attempt's time). Every string passes through the store's redactor, loses
+any URL query string (a signed link need not be known to the redactor) and is capped at 300 characters; a field HTB
+does not give is null. The previous file is read back through the same checks (types, caps, redaction); a malformed
+one is ignored as a whole.
 
 The loop writes nothing while ``scoreboard_refresh_s`` is 0, the event has no ``htb_event_id`` or the client is not
 usable (client ``none``, or no client could be built); the first fetch is ``first_s`` after start, then one every
-``refresh_s``. It never starts, stops, submits or joins anything.
+``refresh_s`` (also after an error). A stop is honoured between the client calls, and a document is written only if,
+under the store's lock, the loop is still not stopping and ``scoreboard_refresh_s`` is still above 0. It never
+starts, stops, submits or joins anything.
 """
 
 from __future__ import annotations
@@ -33,6 +43,7 @@ import time
 from datetime import datetime, timezone
 
 from .client import DisabledClient, HTBError
+from .redact import cap, strip_queries
 
 FILE = "scoreboard.json"
 SCHEMA = 1
@@ -45,7 +56,7 @@ KEPT = ("team_count", "our_team", "teams", "solves", "last_ok_at")
 
 
 def _text(redactor, value) -> str | None:
-    return None if value is None else redactor.capped(str(value), TEXT_CAP)
+    return None if value is None else cap(strip_queries(redactor.redact(str(value))), TEXT_CAP)
 
 
 def _ident(redactor, value):
@@ -68,11 +79,18 @@ def _when(redactor, value):
 
 
 def _epoch(value) -> float | None:
-    """``value`` (a number or an ISO 8601 string) as seconds since the epoch, for ordering; None if neither."""
+    """``value`` (a number, a number as text, or an ISO 8601 string) as seconds since the epoch, for ordering; None
+    if none of these. The real adapter gives a numeric time as text."""
     if isinstance(value, float):
         return value
     if not isinstance(value, str):
         return None
+    try:
+        number = float(value)
+    except ValueError:
+        pass
+    else:
+        return number if math.isfinite(number) else None
     try:
         parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
@@ -85,15 +103,55 @@ def _failure(what: str, error: BaseException) -> str:
     return f"{what}: {detail}"
 
 
+def _scalar(value) -> bool:
+    return value is None or isinstance(value, (str, int, float))
+
+
+def _row(redactor, item, keys: dict) -> dict:
+    """A cached row through the same checks as a fresh one; ValueError if it is not a dict of plain values."""
+    if not isinstance(item, dict) or not all(_scalar(item.get(k)) for k in keys):
+        raise ValueError("malformed row")
+    return {k: clean(redactor, item.get(k)) for k, clean in keys.items()}
+
+
+_TEAM = {"rank": lambda _r, v: _count(v), "id": _ident, "name": _text, "points": lambda _r, v: _count(v),
+         "solves": lambda _r, v: _count(v), "last_solve_at": _when}
+_SOLVE = {"at": _when, "team_id": _ident, "team_name": _text, "challenge_id": _text, "challenge_name": _text}
+
+
+def _cached(redactor, previous) -> dict:
+    """The kept fields of the previous document, checked and cleaned like fresh data; {} if it is malformed."""
+    if not isinstance(previous, dict) or previous.get("schema") != SCHEMA:
+        return {}
+    try:
+        last_ok, count, ours = previous.get("last_ok_at"), previous.get("team_count"), previous.get("our_team")
+        teams, solves = previous.get("teams") or [], previous.get("solves") or []
+        if last_ok is not None and (isinstance(last_ok, bool) or not isinstance(last_ok, (int, float))
+                                    or not math.isfinite(last_ok)):
+            raise ValueError("last_ok_at")
+        if count is not None and _count(count) is None:
+            raise ValueError("team_count")
+        if not isinstance(teams, list) or not isinstance(solves, list):
+            raise ValueError("teams or solves")
+        return {"last_ok_at": None if last_ok is None else float(last_ok), "team_count": count,
+                "our_team": None if ours is None else _row(redactor, ours, {"id": _ident, "name": _text}),
+                "teams": [_row(redactor, t, _TEAM) for t in teams[:TOP + 2 * AROUND + 1]],
+                "solves": [_row(redactor, s, _SOLVE) for s in solves[:MAX_SOLVES]]}
+    except ValueError:
+        return {}
+
+
 def _our_team(redactor, client, previous: dict) -> tuple[dict | None, str | None]:
-    if previous.get("our_team"):
-        return previous["our_team"], None
+    """Our team (asked of Get My Teams only while it is not known) and, when it stays unknown, why."""
+    known = previous.get("our_team")
+    if known:
+        return known, None
     try:
         teams = list(client.my_teams())
     except Exception as error:
-        return None, _failure("my_teams", error)
+        return known, "our team unknown: " + _failure("my_teams", error)
     if len(teams) != 1:
-        return None, f"cannot tell our team: Get My Teams lists {len(teams)} team(s)"
+        return known, f"our team unknown: Get My Teams lists {len(teams)} team(s)"
     team = teams[0]
     return {"id": _ident(redactor, getattr(team, "id", None)), "name": _text(redactor, getattr(team, "name", None))}, None
 
@@ -105,6 +163,8 @@ def _teams(redactor, rows: list, ours: dict | None) -> list[dict]:
                 "name": _text(redactor, getattr(row, "team", None)), "points": _count(getattr(row, "points", None)),
                 "solves": _count(getattr(row, "solves", None)),
                 "last_solve_at": _when(redactor, getattr(row, "last_solve_at", None))} for row in ordered]
+    seen: set[str] = set()  # a team id HTB repeats: its first (best-ranked) row only
+    entries = [e for e in entries if e["id"] is None or (str(e["id"]) not in seen and not seen.add(str(e["id"])))]
     picks = set(range(min(TOP, len(entries))))
     position = None
     if ours is not None:
@@ -133,11 +193,22 @@ def _solves(redactor, solves: list, ours_by_htb: dict) -> list[dict]:
     return [s for _t, _i, s in keyed[:MAX_SOLVES]]
 
 
-def build(store, client, previous: dict | None, now: float, refresh_s: int) -> dict:
+class _Stopped(Exception):
+    pass
+
+
+def build(store, client, previous: dict | None, now: float, refresh_s: int,
+          stop: threading.Event | None = None) -> dict | None:
     """The scoreboard document after one fetch at ``now``; ``previous`` (the last document, or None) supplies the
-    last good data when the fetch fails and our team once it is known."""
+    last good data when the fetch fails and our team once it is known. None if ``stop`` is set between client
+    calls (the fetch is abandoned)."""
     redactor = store.redactor
-    previous = previous if isinstance(previous, dict) and previous.get("schema") == SCHEMA else {}
+
+    def check():
+        if stop is not None and stop.is_set():
+            raise _Stopped
+
+    previous = _cached(redactor, previous)
     doc = {"schema": SCHEMA, "written_at": now, "fetched_at": now, "ok": True, "error": None,
            "last_ok_at": previous.get("last_ok_at"), "refresh_s": refresh_s, "team_count": previous.get("team_count"),
            "our_team": previous.get("our_team"), "teams": list(previous.get("teams") or []),
@@ -145,15 +216,21 @@ def build(store, client, previous: dict | None, now: float, refresh_s: int) -> d
     event_id = store.event.get("htb_event_id")
     try:
         step = "scores"
+        check()
         rows = client.scores(event_id)
+        check()
         step = "all_solves"
         solves = client.all_solves(event_id)
+        check()
         step = "reply"
         if not isinstance(rows, list) or not isinstance(solves, list):
             raise HTBError("unexpected reply (not a list)")
-        ours, team_error = _our_team(redactor, client, previous)
+        ours, team_error = _our_team(redactor, client, previous)  # never a failed fetch: scores and solves are fresh
+        check()
         ours_by_htb = {str(c["htb_id"]): c["id"] for c in store.challenges() if c.get("htb_id") is not None}
         teams, recent = _teams(redactor, rows, ours), _solves(redactor, solves, ours_by_htb)
+    except _Stopped:
+        return None
     except Exception as error:
         doc.update(ok=False, error=_text(redactor, _failure(step, error)))
         return doc
@@ -176,19 +253,23 @@ def run(store, client, stop: threading.Event, refresh_s, *, first_s: float = FIR
         previous = store.read_json(FILE)  # the last run's file: its good data stays until a fetch succeeds
     except (OSError, ValueError):
         previous = None
-    next_at = time.monotonic() + first_s
+    next_at, period = time.monotonic() + first_s, 0
     while not stop.wait(tick_s):
         try:
             period = int(refresh_s() or 0)
             if period <= 0 or time.monotonic() < next_at or not usable(store, client):
                 continue
-            doc = build(store, client, previous, clock(), period)
-            if stop.is_set():
+            doc = build(store, client, previous, clock(), period, stop)
+            if doc is None:
                 return
-            store.write_json(FILE, doc)
+            with store.lock:  # the lock write_json takes: no write once stopping or turned off, even one waiting here
+                if stop.is_set():
+                    return
+                if int(refresh_s() or 0) <= 0:
+                    continue
+                store.write_json(FILE, doc)
             previous = doc
-            next_at = time.monotonic() + (every_s if every_s is not None else period)
         except Exception as error:  # never an event: one per refresh would flood the log; the thread keeps going
-            sys.stderr.write(store.redactor.capped(f"scoreboard.json not written: {type(error).__name__}: {error}")
-                             + "\n")
-            next_at = time.monotonic() + (every_s if every_s is not None else FIRST_S)
+            sys.stderr.write(cap(strip_queries(store.redactor.redact(
+                f"scoreboard.json not written: {type(error).__name__}: {error}"))) + "\n")
+        next_at = time.monotonic() + (every_s if every_s is not None else (period if period > 0 else FIRST_S))

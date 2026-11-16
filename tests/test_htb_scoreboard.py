@@ -137,7 +137,7 @@ def test_our_team_needs_exactly_one_team_and_is_asked_once(store):
     doc = scoreboard.build(store, Stub(board(3), teams=[Team(1, "a"), Team(2, "b")]), None, 1.0, 180)
     assert doc["ok"] and doc["our_team"] is None and "lists 2 team(s)" in doc["error"]
     doc = scoreboard.build(store, Stub(board(3), teams=Unavailable("HTB down")), None, 1.0, 180)
-    assert doc["ok"] and doc["our_team"] is None and doc["error"] == "my_teams: HTB down"
+    assert doc["ok"] and doc["our_team"] is None and doc["error"] == "our team unknown: my_teams: HTB down"
     stub = Stub(board(3))
     first = scoreboard.build(store, stub, None, 1.0, 180)
     second = scoreboard.build(store, stub, first, 2.0, 180)
@@ -181,8 +181,7 @@ def test_canary_secrets_never_reach_the_document(store):
     token, flag = "sapper-canary-token-sb-0123456789", "HTB{sc0reboard_canary_flag}"
     url = "https://files.example.test/x.zip?X-Amz-Signature=abcdef0123456789"
     store.redactor.add(token)
-    store.redactor.add(flag)
-    store.redactor.add(url)
+    store.redactor.add(flag)  # the signed URL is not registered: its query goes anyway
     dirty = f"{token} {flag} {url} " + "x" * 400
     rows = [ScoreRow(dirty, 1, 1, dirty, 1, dirty)]
     solves = [{"team_id": dirty, "team_name": dirty, "challenge_id": dirty, "challenge_name": dirty, "at": dirty}]
@@ -194,6 +193,177 @@ def test_canary_secrets_never_reach_the_document(store):
         text = json.dumps(out)
         assert token not in text and flag not in text and "abcdef0123456789" not in text and "[redacted]" in text
     assert len(doc["teams"][0]["name"]) == 300 and len(bad["error"]) == 300
+    assert "x.zip?[redacted]" in doc["solves"][0]["at"] and "x.zip?[redacted]" in bad["error"]
+
+
+def test_my_teams_failing_still_writes_fresh_scores_and_solves(store):
+    """S7: ``ok`` means scores and solves are fresh; our team stays as known before, with the reason in ``error``."""
+    old = {"schema": 1, "last_ok_at": 50.0, "team_count": 2, "our_team": None,
+           "teams": [{"rank": 1, "id": 1, "name": "old", "points": 1, "solves": 1, "last_solve_at": None}],
+           "solves": [{"at": 1.0, "team_id": 1, "team_name": "old", "challenge_id": None, "challenge_name": "o"}]}
+    stub = Stub(board(12, 11), [{"team_id": 5, "at": 9.0}], teams=Unavailable("HTB down"))
+    doc = scoreboard.build(store, stub, old, 100.0, 180)
+    assert doc["ok"] is True and doc["last_ok_at"] == 100.0 and doc["fetched_at"] == 100.0
+    assert doc["team_count"] == 12 and ranks(doc) == list(range(1, 11)) and doc["solves"][0]["team_id"] == 5
+    assert doc["our_team"] is None and doc["error"] == "our team unknown: my_teams: HTB down"
+    known = scoreboard.build(store, stub, {**old, "our_team": {"id": 7, "name": "us"}}, 200.0, 180)
+    assert known["our_team"] == {"id": 7, "name": "us"} and known["error"] is None  # once known, not asked again
+    assert ranks(known) == list(range(1, 13)) and stub.calls.count("my_teams") == 1
+
+
+@pytest.mark.parametrize("bad", [
+    {"teams": 42}, {"solves": {"a": 1}}, {"teams": [1]}, {"teams": [{"name": ["x"]}]}, {"our_team": "us"},
+    {"our_team": {"id": {"x": 1}}}, {"last_ok_at": "yesterday"}, {"last_ok_at": True}, {"team_count": 1.5},
+])
+def test_a_malformed_previous_file_is_ignored_as_a_whole(store, bad):
+    """S1: a malformed cache neither raises nor blocks recovery; none of it is kept."""
+    previous = {"schema": 1, "last_ok_at": 5.0, "team_count": 1, "our_team": {"id": 3, "name": "cached"},
+                "teams": [{"rank": 1, "id": 3, "name": "cached"}], "solves": [{"at": 1.0, "team_name": "cached"}],
+                **bad}
+    good = scoreboard.build(store, Stub(board(3)), previous, 10.0, 180)
+    assert good["ok"] and good["team_count"] == 3 and good["our_team"] == {"id": 7, "name": "us"}  # asked afresh
+    stub = Stub()
+    stub.replies["scores"] = Unavailable("down")
+    failed = scoreboard.build(store, stub, previous, 10.0, 180)
+    assert not failed["ok"] and "cached" not in json.dumps(failed)
+    assert (failed["teams"], failed["solves"], failed["team_count"], failed["our_team"], failed["last_ok_at"]) == (
+        [], [], None, None, None)
+
+
+def test_a_cached_file_is_redacted_and_capped_again(store):
+    """S1: strings read back from the previous file get the same redaction, query stripping and caps."""
+    flag = "HTB{c4ched_flag_value}"
+    store.redactor.add(flag)
+    dirty = f"{flag} https://f.example.test/a?sig=0ddba11cafe " + "y" * 400
+    previous = {"schema": 1, "last_ok_at": 5, "team_count": 1, "our_team": {"id": dirty, "name": dirty},
+                "teams": [{"rank": 1, "id": dirty, "name": dirty, "points": 3, "solves": 1, "last_solve_at": dirty}],
+                "solves": [{"at": dirty, "team_id": dirty, "team_name": dirty, "challenge_id": dirty,
+                            "challenge_name": dirty}] * (scoreboard.MAX_SOLVES + 5)}
+    stub = Stub()
+    stub.replies["scores"] = Unavailable("down")
+    failed = scoreboard.build(store, stub, previous, 10.0, 180)
+    ok = scoreboard.build(store, Stub(board(2)), previous, 11.0, 180)  # our team comes from the cache on success
+    for doc in (failed, ok):
+        text = json.dumps(doc)
+        leaked = [s for s in (flag, "0ddba11cafe") if s in text]  # (a long-string `not in` diff is very slow)
+        assert leaked == [] and "[redacted]" in text
+    assert len(failed["teams"][0]["name"]) == 300 and len(failed["solves"]) == scoreboard.MAX_SOLVES
+    assert failed["last_ok_at"] == 5.0 and failed["teams"][0]["points"] == 3
+    assert len(ok["our_team"]["name"]) == 300 and ok["our_team"]["name"].startswith("[redacted] https://f.example")
+
+
+def test_numeric_solve_times_from_the_real_adapter_are_ordered(store, monkeypatch):
+    """S3: RealClient.all_solves gives a numeric time as text; it is still ordered as a time."""
+    from sapper.htb.client import RealClient
+    from sapper.htb.token import Secret
+    monkeypatch.setenv("SAPPER_HTB_MCP_URL", "http://127.0.0.1:9/mcp")  # never used: _call is replaced
+    real = RealClient(Secret("sapper-canary-token-sb-0123456789"), event_id=1)
+    fields = real.mapping.rows["all_solves"]["fields"]
+    payload = [{fields["at"]: "2020-01-01T00:00:00Z", fields["challenge_name"]: f"old{i}"} for i in range(300)]
+    payload.append({fields["at"]: 1800000000, fields["challenge_name"]: "new"})
+    monkeypatch.setattr(real, "_call", lambda method, **values: payload)
+    solves = real.all_solves(1)
+    assert solves[-1]["at"] == "1800000000"  # the adapter's conversion
+    got = scoreboard.build(store, Stub(board(1), solves), None, 1.0, 180)["solves"]
+    assert len(got) == 300 and got[0]["challenge_name"] == "new" and got[0]["at"] == "1800000000"
+    assert scoreboard._epoch("nan") is None and scoreboard._epoch(" 17.5 ") == 17.5
+
+
+def test_a_team_id_htb_repeats_is_listed_once(store):
+    """S8: a repeated team id does not take a top-ten or neighbour slot twice."""
+    rows = board(15)
+    rows[1] = ScoreRow("team 1 again", 998, 2, 101, 1, None)  # rank 2 repeats rank 1's id
+    rows.append(ScoreRow("no id", 0, 16))
+    rows.append(ScoreRow("no id", 0, 17))  # rows without an id are never merged
+    doc = scoreboard.build(store, Stub(rows, teams=[Team(115, "team 15")]), None, 1.0, 180)
+    assert ranks(doc) == [1] + list(range(3, 12)) + [12, 13, 14, 15, 16, 17]
+    assert [t["id"] for t in doc["teams"]].count(101) == 1 and doc["team_count"] == 17
+
+
+def run_thread(store, client, stop, refresh, **kwargs):
+    thread = threading.Thread(target=scoreboard.run, args=(store, client, stop, refresh),
+                              kwargs={"first_s": 0, "tick_s": 0.01, **kwargs})
+    thread.start()
+    return thread
+
+
+def test_a_stop_during_scores_abandons_the_fetch(store):
+    """S4: no further client call once the stop is set mid-fetch."""
+    stop = threading.Event()
+
+    class Stopping(Stub):
+        def scores(self, event_id):
+            stop.set()
+            return super().scores(event_id)
+
+    stub = Stopping(board(3))
+    thread = run_thread(store, stub, stop, lambda: 120)
+    thread.join(5)
+    assert not thread.is_alive() and stub.calls == ["scores"] and not store.path(scoreboard.FILE).exists()
+    assert scoreboard.build(store, Stopping(board(3)), None, 1.0, 180, stop) is None
+
+
+def test_a_fetch_finished_after_turning_off_is_not_written(store):
+    """S5: ``scoreboard_refresh_s`` set to 0 while a fetch runs: that fetch is not written."""
+    refresh = [120]
+
+    class TurnsOff(Stub):
+        def scores(self, event_id):
+            refresh[0] = 0
+            return super().scores(event_id)
+
+    stop, stub = threading.Event(), TurnsOff(board(3))
+    thread = run_thread(store, stub, stop, lambda: refresh[0])
+    wait_for(lambda: "my_teams" in stub.calls, 5, "the fetch")
+    threading.Event().wait(0.2)
+    stop.set()
+    thread.join(5)
+    assert not thread.is_alive() and not store.path(scoreboard.FILE).exists()
+
+
+def test_a_write_waiting_for_the_lock_when_stopping_is_dropped(store):
+    """S5: the stop is checked under the store's lock, so a write queued behind it does not happen after shutdown."""
+    main = threading.current_thread()
+
+    class Gate:
+        def __init__(self, real):
+            self.real, self.waiting = real, threading.Event()
+
+        def __enter__(self):
+            if threading.current_thread() is not main:
+                self.waiting.set()
+            self.real.acquire()
+            return self
+
+        def __exit__(self, *exc):
+            self.real.release()
+
+    gate = Gate(store.lock)
+    store.lock = gate
+    stop = threading.Event()
+    with gate.real:  # the test holds the lock (as another writer would)
+        thread = run_thread(store, Stub(board(3)), stop, lambda: 120)
+        assert gate.waiting.wait(5)
+        stop.set()  # the shutdown begins while the scoreboard waits for the lock
+    thread.join(5)
+    assert not thread.is_alive() and not store.path(scoreboard.FILE).exists()
+
+
+def test_a_write_failure_keeps_the_refresh_interval(store, monkeypatch):
+    """S6: a failing write does not shorten the refresh: no fetch every few seconds."""
+    monkeypatch.setattr(scoreboard, "FIRST_S", 0.02)  # the old retry period, made short so a retry would show
+
+    def broken(name, data):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store, "write_json", broken)
+    stop, stub = threading.Event(), Stub(board(3))
+    thread = run_thread(store, stub, stop, lambda: 120)
+    wait_for(lambda: "my_teams" in stub.calls, 5, "the first fetch")
+    threading.Event().wait(0.5)
+    stop.set()
+    thread.join(5)
+    assert not thread.is_alive() and stub.calls.count("scores") == 1
 
 
 def test_written_through_the_store_atomically_and_private(store):
