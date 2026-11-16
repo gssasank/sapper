@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import http
 import json
+import math
 import os
 import re
 import tempfile
@@ -51,6 +52,9 @@ MAX_REDIRECTS = 3
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
 _URL = re.compile(r"https?://[^\s'\"<>()\[\]]+")
+# The longest wait any retry hint may ask for. The gate keeps a hint as an event-wide "do not send before" time that
+# survives restarts, so a huge (or infinite) hint from HTB must never block every later submission for the event.
+MAX_RETRY_AFTER = 300.0
 _RETRY_HINT = re.compile(r"(?i)(?:retry[-_ ]?after\D{0,5}|try again in\s+)(\d+(?:\.\d+)?)")
 
 
@@ -193,16 +197,24 @@ def _str(value) -> str | None:
     return str(value)
 
 
+def _capped_retry(seconds: float) -> float | None:
+    """``seconds`` capped at ``MAX_RETRY_AFTER``; None (no hint) if it is negative or not finite."""
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return min(seconds, MAX_RETRY_AFTER)
+
+
 def retry_after_seconds(value) -> float | None:
-    """A ``Retry-After`` header (seconds or an HTTP date) as seconds from now."""
-    if not value:
+    """A ``Retry-After`` value (seconds, or an HTTP date as seconds from now) capped at ``MAX_RETRY_AFTER``. None if
+    absent or unusable: not a number or string, a bool, unparseable, negative, infinite or NaN."""
+    if not value or isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
     try:
-        return max(0.0, float(value))
-    except ValueError:
+        return _capped_retry(float(value))
+    except (ValueError, OverflowError):
         pass
     try:
-        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+        return _capped_retry(max(0.0, parsedate_to_datetime(value).timestamp() - time.time()))
     except (TypeError, ValueError, IndexError, OverflowError):
         return None
 
@@ -238,10 +250,11 @@ def error_object(payload) -> dict | None:
     """``payload`` if it is HTB's error object, else None.
 
     The rule: a dict with a non-empty string ``error`` and an integer (not bool) ``status_code`` from 400 to 599, and
-    no key outside ``error``, ``status_code``, ``message``, ``detail``, ``retry_after``, where ``message`` and
-    ``detail`` (if present) are strings and ``retry_after`` (if present) a number or numeric string. A data reply that
-    merely carries an ``error`` field among its own keys (``challenges``, ``data``, ``status``...), an empty or null
-    ``error``, or a 2xx/absent ``status_code``, is data."""
+    no key outside ``error``, ``status_code``, ``message``, ``detail``, ``retry_after``. The optional fields' values
+    play no part: an unusable one (null, wrong type, non-numeric or non-finite hint) is ignored when the text and retry
+    hint are read, never a reason to treat the object as data. A data reply that merely carries an ``error`` field
+    among its own keys (``challenges``, ``data``, ``status``...), an empty or null ``error``, or a 2xx/absent
+    ``status_code``, is data."""
     if not isinstance(payload, dict) or not set(payload) <= _ERROR_KEYS:
         return None
     error, code = payload.get("error"), payload.get("status_code")
@@ -249,16 +262,6 @@ def error_object(payload) -> dict | None:
         return None
     if isinstance(code, bool) or not isinstance(code, int) or not 400 <= code <= 599:
         return None
-    if any(key in payload and not isinstance(payload[key], str) for key in ("message", "detail")):
-        return None
-    retry = payload.get("retry_after")
-    if retry is not None:
-        try:
-            if isinstance(retry, bool) or not isinstance(retry, (int, float, str)):
-                raise ValueError
-            float(retry)
-        except ValueError:
-            return None
     return payload
 
 
@@ -271,14 +274,16 @@ def _error_said(payload: dict) -> str:
 
 
 def _error_retry(payload: dict) -> float | None:
-    """A retry hint from the object's ``retry_after`` field, else from its text ("retry after 30", "try again in 30
-    seconds")."""
-    if payload.get("retry_after") is not None:
-        return retry_after_seconds(payload["retry_after"])
+    """A retry hint from the object's ``retry_after`` field if usable, else from its text ("retry after 30", "try again
+    in 30 seconds"); capped at ``MAX_RETRY_AFTER``, None if there is no usable hint."""
+    retry = retry_after_seconds(payload.get("retry_after"))
+    if retry is not None:
+        return retry
     for key in ("error", "message", "detail"):
-        match = _RETRY_HINT.search(payload.get(key) or "")
+        text = payload.get(key)
+        match = _RETRY_HINT.search(text) if isinstance(text, str) else None
         if match:
-            return float(match.group(1))
+            return _capped_retry(float(match.group(1)))
     return None
 
 

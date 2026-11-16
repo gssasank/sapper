@@ -53,6 +53,7 @@ class Stub:
             server.tool(name=name, description=(descriptions or {}).get(name, f"stub {name}"))(fn)
         app = server.streamable_http_app(streamable_http_path=MCP_PATH, json_response=True, stateless_http=True)
         self.fault = None      # None | 500 | 429 | "slow" | "reject" (401 on everything)
+        self.retry_header = b"7"  # the Retry-After header a 429 fault sends
         self.auth, self.calls = [], []
         stub = self
 
@@ -77,7 +78,7 @@ class Stub:
             if stub.fault == "reject":
                 return await _plain(send, 401, b"unauthorised")
             if is_call and stub.fault in (500, 429):
-                extra = [(b"retry-after", b"7")] if stub.fault == 429 else []
+                extra = [(b"retry-after", stub.retry_header)] if stub.fault == 429 else []
                 return await _plain(send, stub.fault, b"boom " + CANARY_TOKEN.encode(), extra)
             if is_call and stub.fault == "slow":
                 await asyncio.sleep(2)
@@ -1061,8 +1062,80 @@ def test_error_key_in_data_is_data(stubs):
     assert (result.outcome, result.kind) == ("incorrect", None)
     for body in ({"error": "", "status_code": 403}, {"error": "x", "status_code": 200}, {"error": "x"},
                  {"error": "x", "status_code": True}, {"error": "x", "status_code": "403"},
-                 {"error": "x", "status_code": 403, "data": []}, {"error": "x", "status_code": 403, "message": 5},
-                 {"error": "x", "status_code": 429, "retry_after": "soon"}, [HTB_403], "error"):
+                 {"error": "x", "status_code": 403, "data": []}, [HTB_403], "error"):
         assert hc.error_object(body) is None, body
     assert hc.error_object(HTB_403) is HTB_403
     assert hc.error_object({"error": "x", "status_code": 429, "message": "m", "detail": "d", "retry_after": "5"})
+    # An optional field with an unusable value is ignored, never a reason to treat the object as data.
+    for body in ({"error": "x", "status_code": 403, "message": 5}, {"error": "x", "status_code": 403, "detail": None},
+                 {"error": "x", "status_code": 403, "message": None, "detail": ["d"]},
+                 {"error": "x", "status_code": 429, "retry_after": "soon"},
+                 {"error": "x", "status_code": 429, "retry_after": None}, {"error": "x", "status_code": 429, "retry_after": True},
+                 {"error": "x", "status_code": 429, "retry_after": {"s": 5}}, {"error": "x", "status_code": 429, "retry_after": "Infinity"}):
+        assert hc.error_object(body) is body, body
+
+
+def test_error_object_unusable_optional_fields(stubs, tmp_path):
+    """HTB's refusal with a null detail and a message that reads like a verdict is still an error: never incorrect,
+    and a container stop raises rather than looking successful."""
+    body = {"error": "upstream refused", "status_code": 403, "message": "Incorrect flag", "detail": None}
+    box = {"body": body}
+    stub = stubs(refusing_tools(box))
+    client = real(stub.url, team_id=7)
+    result = client.submit(101, "HTB{x}")
+    assert (result.outcome, result.kind, result.retry_after) == ("unknown", "unparsed_reply", None), result
+    assert result.text.startswith("submit: HTB refused (403 Forbidden)") and "upstream refused Incorrect flag" in result.text
+    with pytest.raises(hc.ErrorReply) as caught:
+        client.container_stop(101)
+    assert caught.value.status_code == 403 and "upstream refused Incorrect flag" in str(caught.value)
+    box["body"] = {"error": "slow down", "status_code": 429, "message": 5, "retry_after": "soon"}
+    with pytest.raises(hc.ErrorReply) as caught:
+        client.container_status(101)
+    assert caught.value.retry_after is None and str(caught.value) == (
+        "container_status: HTB rate limited (429 Too Many Requests); HTB said: slow down")
+    box["body"] = {"error": "slow down, retry after 9", "status_code": 429, "retry_after": None}  # falls back to the text
+    assert client.submit(101, "HTB{x}").retry_after == 9.0
+
+
+# Retry hints: (value, what the client returns). Negative or non-finite is no hint; anything huge is capped.
+RETRY_HINTS = [("Infinity", None), ("1e309", None), ("nan", None), ("-5", None), ("999999999", hc.MAX_RETRY_AFTER),
+               ("12", 12.0)]
+
+
+def test_retry_hint_capped_from_error_object(stubs):
+    assert hc.MAX_RETRY_AFTER == 300.0
+    box = {}
+    client = real(stubs(refusing_tools(box)).url, team_id=7)
+    numbers = [(float("inf"), None), (float("nan"), None), (-5, None), (999999999, hc.MAX_RETRY_AFTER), (12, 12.0)]
+    for value, expected in RETRY_HINTS + numbers:
+        assert hc.retry_after_seconds(value) == expected, value
+        box["body"] = {"error": "slow down", "status_code": 429, "retry_after": value}
+        result = client.submit(101, "HTB{x}")
+        assert (result.outcome, result.kind) == ("unknown", "no_reply") and result.retry_after == expected, (value, result)
+        with pytest.raises(hc.ErrorReply) as caught:
+            client.details(1)
+        assert caught.value.retry_after == expected, value
+    # The same hint in the error text.
+    for text, expected in (("retry after 999999999", hc.MAX_RETRY_AFTER), ("try again in 45 seconds", 45.0)):
+        box["body"] = {"error": text, "status_code": 429}
+        assert client.submit(101, "HTB{x}").retry_after == expected, text
+        with pytest.raises(hc.ErrorReply) as caught:
+            client.details(1)
+        assert caught.value.retry_after == expected, text
+    # An HTTP date far in the future is capped too; one in the past means now.
+    assert hc.retry_after_seconds("Fri, 31 Dec 9999 23:59:59 GMT") == hc.MAX_RETRY_AFTER
+    assert hc.retry_after_seconds("Thu, 01 Jan 1970 00:00:00 GMT") == 0.0
+
+
+def test_retry_hint_capped_from_header(stubs):
+    def submit_flag(challenge_id: int, flag: str) -> dict:
+        return {"status": "incorrect", "message": "Incorrect flag"}
+
+    stub = stubs(default_tools(extra={"submit_flag": submit_flag}))
+    client = real(stub.url)
+    client.tools()
+    stub.fault = 429
+    for value, expected in RETRY_HINTS:
+        stub.retry_header = value.encode()
+        result = client.submit(101, "HTB{x}")
+        assert (result.outcome, result.kind) == ("unknown", "no_reply") and result.retry_after == expected, (value, result)
