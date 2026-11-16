@@ -1647,6 +1647,75 @@ def test_a_resume_after_a_crash_continues_to_the_extended_deadline(env, monkeypa
     c.shutdown()
 
 
+def test_a_late_stop_callback_of_a_finished_attempt_never_extends_the_box(env, monkeypatch):
+    env.write_settings(queue={"time_box_s": 30, "max_extensions": 2, "extend_s": 10, "progress_window_s": 600})
+    seen = []
+    monkeypatch.setattr(ctl, "run_attempt", fake_run(seen))
+    now = [time.time()]
+    c = env.controller(client=DisabledClient("none", "off"), clock=lambda: now[0])
+    c.store.add_challenge("late", category="fin")
+    c._run_turn(challenge="late", reason="queue")
+    assert env.ledger("turn_ended", "late")[0]["reason"] == "finished"
+    c._progress = {"key": ("late", 0), "last_at": now[0]}  # the turn showed progress just now
+    now[0] += 31  # past the box: a callback still polling after the attempt ended
+    assert seen[0]["stop_when"](None) == "time_box"
+    assert not env.ledger("box_extended") and not env.events("box_extended")
+    c.shutdown()
+
+
+def test_a_failing_stop_callback_stops_the_attempt_and_ends_the_turn_as_an_error(env, monkeypatch):
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("cb", category="idle")  # the idle worker runs until something stops it
+
+    def boom(_turn, _attempt_id):
+        raise RuntimeError("box check broke")
+
+    monkeypatch.setattr(c, "_box_over", boom)
+    thread = threading.Thread(target=c._run_turn, kwargs={"challenge": "cb", "reason": "start"}, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive(), "the worker was not stopped"
+    (ended,) = env.ended("cb")
+    assert ended["stop"] == "callback_error" and ended["decision"] == {"action": "end", "reason": "error",
+                                                                       "needs_owner": True}
+    assert env.ledger("turn_ended", "cb")[0]["reason"] == "error" and env.events("needs_owner")
+    assert env.record(ended["attempt_id"])["stop_when"]["reason"] == "callback_error"
+    (error,) = [e for e in env.events("controller_error") if e.get("attempt_id") == ended["attempt_id"]]
+    assert error["data"]["error_type"] == "RuntimeError"
+    c.shutdown()
+
+
+def test_neither_extend_nor_progress_extends_an_attempt_that_is_stopping(env):
+    env.write_settings(queue={"time_box_s": 5, "max_extensions": 2, "extend_s": 10, "progress_window_s": 600})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("sx", category="idle")
+    for aid, how in (("aid-sx-0001", "time_box"), ("aid-sx-0002", "owner_stopped")):
+        turn = Turn("sx", 0, time.time() - 10, 5, ["idle-a"])
+        c.current, c.active, c._progress = turn, Attempt("sx", aid, env.event_dir / "attempts" / aid), None
+        if how == "time_box":
+            assert c._deadline_stop(aid, "sx", turn) == "time_box"  # no progress: the box is over
+        else:
+            assert c._op_stop({"challenge": "sx", "attempt_id": aid}, "cli")[0]
+        c._progress = {"key": ("sx", 0), "last_at": time.time()}  # progress now no longer earns an extension
+        with pytest.raises(ctl.Refused, match=f"already stopping \\({how}\\)"):
+            c._op_extend({"challenge": "sx", "attempt_id": aid, "minutes": 5}, "cli")
+        assert c._box_over(turn, aid) is True
+    assert not env.ledger("box_extended") and turn.deadline == turn.box_start + 5
+    c.current = c.active = None
+    c.shutdown()
+
+
+def test_turns_that_launch_no_worker_make_the_queue_back_off(env):
+    env.write_settings(queue={"time_box_s": 1})  # under a second is left once the turn exists: nothing launches
+    c = env.serve(client=DisabledClient("none", "off"))
+    assert env.call("challenge_add", id="tiny", category="idle")["ok"]
+    time.sleep(1.5)
+    turns = env.ledger("turn_started", "tiny")
+    assert 2 <= len(turns) <= 8, len(turns)  # poll_s (0.05 s) doubling, not a spin
+    assert all(t["reason"] == "timeout" for t in env.ledger("turn_ended", "tiny"))
+    assert not env.ledger("attempt_started") and not c._worker_until
+
+
 @pytest.mark.parametrize("ending", ["ends_at", "solve", "hold"])
 def test_the_last_challenge_standing_keeps_its_container_and_goes_on_until_it_ends(env, ending):
     chain = {"ends_at": ["idle-a", "idle-b"], "solve": ["idle-a", "solve"], "hold": ["idle-a", "wrong3"]}[ending]

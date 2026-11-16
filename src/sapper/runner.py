@@ -345,7 +345,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     if kit:
         kit_spec, kit_bin = kits.prepare(kit_def, card_only, attempt_id, kit_dir, attempt_id, **(kit_options or {}))
 
-    stop, interrupted = threading.Event(), threading.Event()
+    stop, interrupted, poll_done = threading.Event(), threading.Event(), threading.Event()
+    poller = None
     record: dict = {"attempt_id": attempt_id, "set": set_name, "challenge": challenge, "agent": agent,
                     "model": model, "effort": effort, "time_limit_s": time_limit_s,
                     "prompt_variant": "htb" if htb else ("study" if kit else prompt_variant) or "baseline",
@@ -401,7 +402,9 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         start_mono = time.monotonic()
         record["deadline_at"] = time.time() + time_limit_s  # a correct flag checked after this does not count
         if stop_when is not None:
-            threading.Thread(target=_poll_stop_when, args=(stop_when, run_dir, stop, record), daemon=True).start()
+            poller = threading.Thread(target=_poll_stop_when, args=(stop_when, run_dir, stop, record),
+                                      kwargs={"done": poll_done}, daemon=True)
+            poller.start()
         result = _run_adapter(adapter, spec, stop, interrupted)
         end_mono = time.monotonic()
         record["agent_start_mono"], record["agent_end_mono"] = start_mono, end_mono
@@ -410,6 +413,9 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     except Exception as error:
         record["runner_error"] = f"{type(error).__name__}: {error}"
     finally:
+        poll_done.set()  # the stop_when poller never outlives the adapter (a late call could act on a finished attempt)
+        if poller is not None:
+            poller.join(timeout=STOP_GRACE_S)
         record["memory"] = sampler.finish()
         if net_watch is not None:
             net_watch.finish()
@@ -441,9 +447,14 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                    runs_root, allowed_mcp, allowed_hosts if htb else None)
 
 
-def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5) -> None:
-    """``run_attempt``'s ``stop_when``: poll until the attempt stops; a reason stops it and is recorded."""
-    while not stop.wait(every_s):
+def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5,
+                    done: threading.Event | None = None) -> None:
+    """``run_attempt``'s ``stop_when``: poll until the attempt stops (``stop``) or its adapter has returned (``done``);
+    a reason stops it and is recorded."""
+    done = done or threading.Event()
+    while not done.wait(every_s):
+        if stop.is_set():
+            return
         try:
             reason = stop_when(run_dir)
         except Exception as error:  # a broken condition must not end the attempt

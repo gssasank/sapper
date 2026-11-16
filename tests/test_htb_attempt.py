@@ -161,6 +161,16 @@ def test_a_worker_written_correct_line_stops_nothing(htb_env, monkeypatch):
     assert record["result"]["end_reason"] == "timeout" and record["stopped_by"] is None and record["solved"] is None
 
 
+def test_the_stop_when_poller_ends_with_the_attempt(htb_env):
+    calls = []
+    record = htb_attempt("finish-unsolved", stop_when=lambda d: calls.append(d))
+    assert record["result"]["end_reason"] == "finished" and "stop_when" not in record
+    assert not [t for t in threading.enumerate() if "_poll_stop_when" in t.name]  # joined, not left polling
+    n = len(calls)
+    time.sleep(0.7)
+    assert len(calls) == n
+
+
 def test_stop_when_stops_an_htb_attempt_with_and_without_a_kit(htb_env):
     plain = htb_attempt("idle")
     assert plain["stop_when"]["reason"] == "idle" and plain["result"]["end_reason"] == "stopped"

@@ -306,8 +306,11 @@ def test_spacing_and_one_in_flight_on_the_real_clock(h):
     while len(h.sends()) < 3 and time.time() < deadline:
         g.tick()
         time.sleep(0.02)
-    times = [c["at"] for c in h.sends()]
-    assert len(times) == 3 and all(b - a >= 0.29 for a, b in zip(times, times[1:]))
+    assert len(h.sends()) == 3
+    # what the gate guarantees: each send starts spacing_s after the previous `sending` line (flags.jsonl). The times
+    # the fake records its calls can come closer together when a call is delayed on its way to the fake.
+    times = [r["at"] for r in h.store.read_flags() if r["status"] == "sending"]
+    assert len(times) == 3 and all(b - a >= 0.3 - 1e-6 for a, b in zip(times, times[1:]))
 
 
 def test_never_two_sends_at_once(h):

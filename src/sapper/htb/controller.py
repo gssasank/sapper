@@ -36,10 +36,13 @@ points, else from solves, else ``default_difficulty`` (``config.resolve_difficul
 with its source and refreshed with the details (an owner override stays first). When the box runs out and the turn
 showed progress (the progress thread) in the last ``progress_window_s``, the box grows by ``extend_s``, at most
 ``max_extensions`` times per turn; the owner's ``extend`` adds minutes at once (not counted) and ``difficulty`` moves a
-running turn's base. A worker is launched with all the time the turn could reach (what is left of the box, the
-extensions left, 24 h of room for owner extends, but never past ``ends_at``): the adapter's timer is only a backstop,
-and the stop callback ends the worker at the current box deadline (stop ``time_box``, decided like ``timeout``). The
-k-th turn of a
+running turn's base. A worker is launched with what is left of the box, the extensions left and room for one
+maximal owner ``extend`` (``OWNER_HEADROOM_S``), never past ``ends_at``; no extension (progress or owner) moves the
+box past that launch limit. The adapter's timer is only a backstop: the stop callback ends the worker at the current
+box deadline (stop ``time_box``, decided like ``timeout``). Only the attempt running now (not one already stopping:
+a stop reason was returned or requested for it) can be extended. A stop callback that fails stops the attempt
+(``callback_error``, a ``controller_error`` event) and ends the turn as an ``error``. A turn that launched no worker
+makes the queue wait a little before the next one (``NO_LAUNCH_BACKOFF_S`` at most). The k-th turn of a
 challenge starts on ``chain[k mod len(chain)]`` (lanes whose agent is in a vendor cooldown are skipped; a category
 without a chain uses ``misc``'s). Inside a turn, when ``auto_failover`` (first match decides): (1) the gate says
 solved → the turn ends ``solved``; (2) an owner ``hint``/``switch`` → the next attempt starts in the same turn; an
@@ -167,7 +170,8 @@ PROGRESS_S = 10.0          # the progress sampler looks at NOTES.md and the tran
 NOTES_CAP = 1 << 20        # a NOTES.md larger than this (or not a regular file) never counts as progress
 SEEN_CAP = 20000           # distinct commands remembered per turn (digests); later ones still count, unremembered
 EXTEND_MAX_MIN = 240       # one owner `extend`: 1-240 minutes
-OWNER_HEADROOM_S = 86400   # with no ends_at, a worker is launched with this much room for owner `extend`s
+OWNER_HEADROOM_S = EXTEND_MAX_MIN * 60  # a worker's launch limit holds this much room for owner `extend`s
+NO_LAUNCH_BACKOFF_S = 30.0  # after turns that launched no worker the queue waits poll_s, doubling, at most this long
 LANE_RUNS = 2              # a lane runs at most twice per turn (a refusal retry, or a resume after a restart)
 TARGET_WAIT_S = 2.0        # `target` waits this long for a container action on the challenge, then is refused
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
@@ -393,7 +397,9 @@ class Controller:
         self.blocked: str | None = None             # why no attempt may start (recovery found survivors)
         self._pending_start: dict | None = None
         self._next: dict | None = None              # an owner hint/switch for the running challenge
-        self._stops: dict[str, str] = {}            # attempt id -> why the controller stops it
+        self._stops: dict[str, str] = {}            # attempt id -> why the controller stops it (latched: stopping)
+        self._worker_until: dict[str, float] = {}   # attempt id -> when its worker's own launch limit runs out
+        self._launches = 0                          # workers launched (a turn that launched none: the queue backs off)
         self._backoff: dict[tuple, float] = {}
         self._resume: Turn | None = None
         self._kept: str | None = None               # a challenge whose container outlived its turn (it runs next)
@@ -1110,6 +1116,7 @@ class Controller:
         if self._resume is not None:
             turn, self._resume = self._resume, None
             self._guarded_turn({"challenge": turn.challenge, "reason": "resume", "resume": turn})
+        idle = 0.0  # the backoff after turns that launched no worker (a box too short to start one): never a spin
         while not self._stopping.is_set():
             try:
                 job = self._next_job()
@@ -1121,7 +1128,13 @@ class Controller:
                 self._wake.wait(self.poll_s)
                 self._wake.clear()
                 continue
+            launches = self._launches
             self._guarded_turn(job)
+            if self._launches != launches:
+                idle = 0.0
+            else:
+                idle = min(NO_LAUNCH_BACKOFF_S, max(self.poll_s, idle * 2))
+                self._stopping.wait(idle)
         self._settle_kept(None)
 
     def _settle_kept(self, job: dict | None) -> None:
@@ -1582,10 +1595,17 @@ class Controller:
         with self.lock:
             if now < turn.deadline:
                 return False
+            active = self.active
+            if (active is None or active.attempt_id != attempt_id or self.current is not turn
+                    or attempt_id in self._stops):
+                return True  # a finished, replaced or stopping attempt (a late callback) is never extended
             if turn.extensions >= queue.max_extensions or not self._recent_progress(turn, now):
                 return True
             added = queue.extend_s
             deadline = turn.deadline + added
+            until = self._worker_until.get(attempt_id)
+            if until is not None and deadline > until:
+                return True  # past the worker's own launch limit: its timer would end it first
             self._ledger("box_extended", challenge=turn.challenge, turn_n=turn.turn_n, by="progress", added_s=added,
                          extensions=turn.extensions + 1, deadline_at=deadline, attempt_id=attempt_id)
             turn.granted_s += added
@@ -1767,6 +1787,8 @@ class Controller:
             return ("end", "event_ended", False), notes
         if stop in ("timeout", "time_box"):
             return ("end", "timeout", False), notes
+        if stop == "callback_error":
+            return ("end", "error", True), notes
         if end_reason == "rate_limited":
             if not settings.auto_failover:
                 return ("end", "rate_limited", False), notes
@@ -1902,9 +1924,36 @@ class Controller:
             return "timeout"  # the turn's box is over, whatever the runner's own timer says
         return None
 
+    def _deadline_stop(self, attempt_id: str, cid: str, turn: Turn) -> str | None:
+        """The running attempt's stop callback (the runner polls it): ``_stop_reason`` with the turn. It never raises:
+        a failure stops the attempt (``callback_error``: a ``controller_error`` event; the turn ends as an error). A
+        reason returned for the attempt running now is latched in ``_stops`` (it is stopping: no extension from then)."""
+        try:
+            reason = self._stop_reason(attempt_id, cid, turn=turn)
+        except Exception as error:
+            reason = "callback_error"
+            try:
+                self._event("controller_error", challenge=cid, attempt_id=attempt_id,
+                            text=f"{cid}: the time-box check failed ({type(error).__name__}: {error}); the attempt is "
+                                 f"stopped", error_type=type(error).__name__)
+            except Exception:
+                pass
+        if reason:
+            with self.lock:
+                if self.active is not None and self.active.attempt_id == attempt_id:
+                    self._stops.setdefault(attempt_id, reason)
+        return reason
+
     def _attempt(self, turn: Turn, lane_name: str, reason: str, why: str | None,
                  attempt_id: str | None) -> tuple:
-        """One attempt of the turn; its decision (``_decide``), written in its ``attempt_ended`` line first."""
+        """One attempt of the turn; its decision (``_decide``), written in its ``attempt_ended`` line first.
+
+        The worker's launch limit (its adapter's timer; the runner's backstop is 15 s later) is what is left of the box
+        + every progress extension the turn may still earn (``extend_s`` each) + ``OWNER_HEADROOM_S`` (one maximal owner
+        ``extend``), and never more than the time left until ``ends_at`` when that is set. So a worker whose stop
+        callback no longer works still ends within the box + its extensions + 4 h. No extension moves the box past
+        that limit (``_box_over``, ``_op_extend``); an owner ``difficulty`` that raises the running base past it is cut
+        there by the worker's own timer (``timeout``)."""
         cid, settings = turn.challenge, self.settings
         item = self.store.challenge(cid)
         lane = settings.lane(lane_name)
@@ -1960,17 +2009,21 @@ class Controller:
                 time_limit = left + max(0, queue.max_extensions - turn.extensions) * queue.extend_s + OWNER_HEADROOM_S
                 if settings.ends_at is not None:
                     time_limit = max(1, min(time_limit, int(settings.ends_at - self.clock())))
+                with self.lock:
+                    self._worker_until[attempt_id] = self.clock() + time_limit
+                    self._launches += 1
                 record = run_attempt(challenge=cid, agent=agent, model=lane["model"], effort=lane.get("effort"),
                                      set_name="htb", adapter=adapter, runs_root=self.root / "attempts",
                                      attempt_id=attempt_id, agent_env=dict(lane.get("env") or {}),
                                      time_limit_s=time_limit, prompt_note=note, htb=htb,
-                                     stop_when=lambda _run_dir: self._stop_reason(attempt_id, cid, turn=turn),
+                                     stop_when=lambda _run_dir: self._deadline_stop(attempt_id, cid, turn),
                                      **settings.kit_for(item.get("category") or "", agent))
         except Exception as error:
             record = {"attempt_id": attempt_id, "runner_error": self.redactor.capped(f"{type(error).__name__}: {error}")}
         finally:
             with self.lock:
                 self.active = None
+                self._worker_until.pop(attempt_id, None)
             if run_dir.is_dir():
                 try:
                     self.gate.drain(attempt)
@@ -2554,7 +2607,8 @@ class Controller:
 
     def _op_extend(self, args: dict, by: str):
         """Add minutes (1-240) to the running turn's box now; not counted against ``max_extensions``, never past
-        ``ends_at``. Refused unless ``attempt_id`` names the attempt running on the challenge."""
+        ``ends_at`` or the worker's launch limit (``_attempt``). Refused unless ``attempt_id`` names the attempt running
+        on the challenge and it is not already stopping (a stop reason was returned or requested for it)."""
         cid = self._cid(args)
         attempt_id = self._text(args, "attempt_id", 100)
         minutes = self._int(args, "minutes")
@@ -2566,11 +2620,17 @@ class Controller:
             turn = self.current
             if turn is None or turn.challenge != cid:
                 raise Refused(f"no turn of {cid} is running")
-            added = minutes * 60
-            if ends_at is not None:
-                added = min(added, int(ends_at - turn.deadline))
+            if attempt_id in self._stops:
+                raise Refused(f"{attempt_id} is already stopping ({self._stops[attempt_id]}); its box can no longer be "
+                              f"extended")
+            added, reach = minutes * 60, None
+            for at, what in ((ends_at, "the event's end (ends_at)"),
+                             (self._worker_until.get(attempt_id), "the time its worker was launched with; a longer "
+                                                                  "box needs a new turn")):
+                if at is not None and int(at - turn.deadline) < added:
+                    added, reach = int(at - turn.deadline), what
             if added < 1:
-                raise Refused(f"the box of {cid} already reaches the event's end (ends_at)")
+                raise Refused(f"the box of {cid} already reaches {reach}")
             deadline = turn.deadline + added
             self._ledger("box_extended", challenge=cid, turn_n=turn.turn_n, by="owner", added_s=added,
                          extensions=turn.extensions, deadline_at=deadline, attempt_id=attempt_id)
