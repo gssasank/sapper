@@ -347,6 +347,42 @@ def test_never_two_sends_at_once(h):
     assert counts["max"] == 1 and len(h.sends()) == 4
 
 
+def test_concurrent_ticks_reconcile_an_unknown_flag_once(h):
+    fake.set_knob(h.fake_path, "timeout_after_send", 1)
+    g = h.gate()
+    a = h.attempt()
+    h.found(a, "HTB{wrong_guess_0}")
+    g.intake(a)
+    g.tick()
+    assert status(g, "F1") == "unknown" and len(h.sends()) == 1
+    both = threading.Barrier(2, timeout=1)
+    calls = []
+
+    class Waiting:  # both ticks would be inside team_solves together, with the same due record
+        def __getattr__(self, name):
+            return getattr(h.client, name)
+
+        def team_solves(self, event_id):
+            calls.append(event_id)
+            try:
+                both.wait()
+            except threading.BrokenBarrierError:
+                pass
+            return h.client.team_solves(event_id)
+
+    g.set_client(Waiting())
+    threads = [threading.Thread(target=g.tick) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    record = g.fold.flags["F1"]
+    assert len(calls) == 1 and record["status"] == "unknown" and record["checks"] == 1  # one check, not both
+    h.clock.advance(11)
+    g.tick()
+    assert status(g, "F1") == "unknown" and len(h.sends()) == 1  # the second check waits for reconcile_s
+
+
 def test_retry_after_is_honoured(h):
     fake.set_knob(h.fake_path, "rate_limited", {"times": 1, "retry_after": 100})
     h.settings(wrong_cap=5, wrong_ceiling=5)
@@ -469,6 +505,42 @@ def test_decoy_incomplete_for_unreadable_archives(tmp_path):
     (tmp_path / "link.txt").symlink_to(tmp_path.parent / "elsewhere.txt")
     (tmp_path.parent / "elsewhere.txt").write_bytes(SAMPLE)
     assert checks.decoy(DECOY, tmp_path) == "clean"  # a link is never followed
+
+
+def test_decoy_archive_caps_count_metadata_members_and_unbounded_codecs(tmp_path, monkeypatch):
+    monkeypatch.setattr(checks, "MEMBER_CAP", 256 << 10)
+    monkeypatch.setattr(checks, "TOTAL_CAP", 1 << 20)
+    monkeypatch.setattr(checks, "CHUNK", 64 << 10)
+    buffer = io.BytesIO()  # a PAX header of 2 MB (zeros compress to almost nothing), then a member with the sample
+    with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+        info = tarfile.TarInfo("config.py")
+        info.size = len(SAMPLE)
+        info.pax_headers = {"comment": "0" * (2 << 20)}
+        archive.addfile(info, io.BytesIO(SAMPLE))
+    assert len(buffer.getvalue()) < 64 << 10
+    (tmp_path / "bomb.tar.gz").write_bytes(buffer.getvalue())
+    assert checks.decoy(DECOY, tmp_path) == "incomplete"  # the metadata hit the cap before tarfile could hold it
+    (tmp_path / "bomb.tar.gz").unlink()
+
+    monkeypatch.setattr(checks, "MEMBER_COUNT_CAP", 50)
+    many = io.BytesIO()
+    with zipfile.ZipFile(many, "w", zipfile.ZIP_DEFLATED) as archive:
+        for i in range(60):
+            archive.writestr(f"f{i}", b"x")
+        archive.writestr("config.py", SAMPLE)
+    (tmp_path / "many.zip").write_bytes(many.getvalue())
+    assert checks.decoy(DECOY, tmp_path) == "incomplete"
+    (tmp_path / "many.zip").unlink()
+
+    (tmp_path / "bz.zip").write_bytes(zipped_with("config.py", SAMPLE, zipfile.ZIP_BZIP2))
+    assert checks.decoy(DECOY, tmp_path) == "incomplete"  # zipfile inflates bz2 members without an output bound
+
+
+def zipped_with(name, data, method):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", method) as archive:
+        archive.writestr(name, data)
+    return buffer.getvalue()
 
 
 def test_decoy_in_a_container_challenge_is_rejected(h):
@@ -606,6 +678,22 @@ def test_provenance_per_transcript_format(tmp_path, vendor):
         assert checks.provenance(FLAG, [folder]) is expected, (vendor, case)
 
 
+@pytest.mark.parametrize("vendor", ["claude", "deepseek", "fake"])
+def test_provenance_needs_the_call_inside_the_scanned_window(tmp_path, monkeypatch, vendor):
+    name, lines, _fixture = VENDORS[vendor]
+    call, result = (json.dumps(x) + "\n" for x in lines(f"echo '{FLAG}'", FLAG + "\n"))  # a self-echo
+    folder = tmp_path / vendor
+    folder.mkdir()
+    (folder / name).write_text(call + result)
+    assert checks.provenance(FLAG, [folder]) is False
+    monkeypatch.setattr(checks, "FILE_SCAN_CAP", len(result.encode()))  # only the output is in the window
+    assert checks.provenance(FLAG, [folder]) is False  # its call is unknown: no proof the input lacked the flag
+    good_call, good_result = (json.dumps(x) + "\n" for x in lines(SOLVER, FLAG + "\n"))
+    (folder / name).write_text(good_call + good_result)
+    monkeypatch.setattr(checks, "FILE_SCAN_CAP", 1 << 20)
+    assert checks.provenance(FLAG, [folder]) is True  # the call is in the window and lacks the flag
+
+
 def test_provenance_reads_safely_and_within_caps(tmp_path, monkeypatch):
     hidden = tmp_path / "hidden"
     hidden.mkdir()
@@ -629,7 +717,14 @@ def test_provenance_reads_safely_and_within_caps(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- dedupe, pattern, manual, approval, record
 
 
-def test_dedupe_gets_the_earlier_message_and_one_htb_call(h):
+def check_output(attempt, flag_id, capsys):
+    """What ``sapper-submit --check <flag_id>`` prints in this attempt (it reads only its own verdicts.json)."""
+    from sapper import submit
+    submit._htb_check({"verdicts": str(attempt.run_dir / "htb" / "verdicts.json")}, flag_id)
+    return capsys.readouterr().out.strip()
+
+
+def test_dedupe_gets_the_earlier_message_and_one_htb_call(h, capsys):
     g = h.gate()
     a, b = h.attempt(), h.attempt()
     first = h.found(a, FLAG)
@@ -637,12 +732,66 @@ def test_dedupe_gets_the_earlier_message_and_one_htb_call(h):
     repeat = h.found(b, f"  {FLAG}  ")
     g.intake(b)
     assert status(g, "F2") == "duplicate" and g.fold.flags["F2"]["reason"] == "F1"
-    assert h.verdict(b, repeat) == {"flag_id": "F2", "status": "duplicate", "final": False,
-                                    "message": "already tried: pending F1: sent, no answer yet; run: sapper-submit "
-                                               "--check F1"}
+    pending = "pending F2: already tried as F1, sent, no answer yet; run: sapper-submit --check F2"
+    assert h.verdict(b, repeat) == {"flag_id": "F2", "status": "duplicate", "final": False, "message": pending}
+    assert check_output(b, "F2", capsys) == pending  # the prescribed command answers in b's own folder
     g.tick()
     assert h.verdict(b, repeat)["message"] == "already tried: correct" and h.verdict(b, repeat)["final"] is True
+    assert check_output(b, "F2", capsys) == "already tried: correct"
     assert h.verdict(a, first)["message"] == "correct" and len(h.sends()) == 1
+
+
+def test_one_value_is_sent_and_counted_once_whatever_the_path(h):
+    g = h.gate()
+    a, b = h.attempt(), h.attempt()
+    h.submit(a, "HTB{wrong_guess_0}")  # F1: rejected, no provenance yet
+    g.intake(a)
+    rid = h.found(b, "HTB{wrong_guess_0}")  # F2: the same value, printed now: passes (the rejected F1 does not block)
+    g.intake(b)
+    assert status(g, "F1") == "rejected" and status(g, "F2") == "queued"
+    with pytest.raises(Refused, match="same value as F2, which is queued"):
+        g.approve("F1")
+    with pytest.raises(Refused, match="same value as F2"):
+        g.record("F1", "bad", "rejected")
+    h.drive(g, 3)
+    assert status(g, "F2") == "incorrect" and len(h.sends()) == 1 and g.wrong_count("web-1") == 1
+    with pytest.raises(Refused, match="which is incorrect"):
+        g.approve("F1")
+    with pytest.raises(Refused, match="which is incorrect"):
+        g.record("F1", "bad", "rejected")
+    assert len(h.sends()) == 1 and g.wrong_count("web-1") == 1 and h.verdict(b, rid)["status"] == "incorrect"
+
+    # two rejected flags with one value: the first one approved owns it, the second can no longer be approved or recorded
+    h.submit(a, "HTB{wrong_guess_1}")
+    h.submit(b, "HTB{wrong_guess_1}")
+    g.intake(a)
+    g.intake(b)
+    assert status(g, "F3") == status(g, "F4") == "rejected"
+    g.approve("F3")
+    with pytest.raises(Refused, match="same value as F3"):
+        g.approve("F4")
+    with pytest.raises(Refused, match="same value as F3"):
+        g.record("F4", "bad", "rejected")
+    h.drive(g, 3)
+    assert status(g, "F3") == "incorrect" and len(h.sends()) == 2 and g.wrong_count("web-1") == 2
+
+    h2 = Gate(h.store, h.client, provenance_wait_s=0, clock=h.clock)  # a restart folds the same ownership
+    with pytest.raises(Refused, match="same value as F3"):
+        h2.approve("F4")
+    assert h2.fold.wrong == g.fold.wrong and h2.tick() is None and len(h.sends()) == 2
+
+
+def test_a_queued_non_owner_becomes_a_duplicate_at_send_time(h):
+    g = h.gate()
+    a = h.attempt()
+    h.found(a, "HTB{wrong_guess_0}")
+    g.intake(a)
+    stray = dict(g.fold.flags["F1"], flag_id="F2", request_id="r-stray")
+    h.store.append_flag(stray)
+    g.fold.apply(stray)  # two queued flags with one value (only possible through an old or hand-edited file)
+    h.drive(g, 3)
+    assert status(g, "F1") == "incorrect" and status(g, "F2") == "duplicate" and g.fold.flags["F2"]["reason"] == "F1"
+    assert len(h.sends()) == 1 and g.wrong_count("web-1") == 1
 
 
 def test_pattern_mismatch_is_logged_and_still_sent(h):

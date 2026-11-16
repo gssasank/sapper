@@ -3,13 +3,15 @@
 ``load(path=None, overrides=None)`` returns one validated ``Settings``. ``overrides`` are flat, dotted keys
 (``{"spacing_s": 5, "chain.crypto": ["mythos-low"], "queue.time_box_s": 1800}``); only the gate's numbers, the
 modes, ``starts_at``/``ends_at``, ``queue.*`` and ``chain.*`` can be overridden (lanes, kits and the context
-statement live in the file). Unknown keys, unknown lanes in a chain, bad types and a ``flag_regex`` that does not
-compile are a ``ConfigError``. ``update_overrides(store, changes)`` is the only writer of ``settings.json``: it merges
-``changes`` (a ``None`` value removes an override), validates the result and writes it through the store.
+statement live in the file). Unknown keys, unknown lanes in a chain, bad types, a number that is not finite (nan,
+inf; in the file or an override) and a ``flag_regex`` that does not compile are a ``ConfigError``.
+``update_overrides(store, changes)`` is the only writer of ``settings.json``: it merges ``changes`` (a ``None`` value
+removes an override), validates the result and writes it through the store.
 """
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -106,6 +108,8 @@ def _typed(value, kind, where: str, optional: bool = False):
     if value is None and optional:
         return None
     if kind is float and isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(value):  # nan disables every comparison, inf keeps a poll waiting forever
+            raise ConfigError(f"{where}: expected a finite number, got {value!r}")
         return float(value)
     if kind is int and isinstance(value, int) and not isinstance(value, bool):
         return value

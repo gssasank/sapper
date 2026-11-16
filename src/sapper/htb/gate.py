@@ -17,6 +17,13 @@ flag that was not rejected → ``duplicate``; challenge already solved → ``sup
 (``wrong_cap`` | ``manual_mode`` | ``client_unavailable``); else ``queued``. A value that does not match
 ``flag_regex`` is marked ``pattern_mismatch`` and logged, never held or rejected for it.
 
+**One value, one decision.** The first flag of a (challenge, value) that was not rejected owns it (``FlagFold.dedupe``);
+no other flag with that value is ever sent or counted: a later one is a ``duplicate`` at intake, ``approve`` and
+``record`` refuse a non-owner (naming the owner), and a non-owner found queued at send time becomes a ``duplicate``.
+The owner's own retries (``not_sent``, the one resend after ``no_reply``, an owner re-approval) are unaffected. A
+duplicate's verdict names its own flag id (``--check`` reads only its attempt's ``verdicts.json``) and the earlier
+flag's state in words; it is rewritten whenever the earlier flag changes, so it ends with the earlier flag's outcome.
+
 **Sending** (``tick``): one send in flight event-wide, at least ``spacing_s`` after the last ``sending`` line and
 not before a ``retry_after``; the oldest queued flag (owner-approved ones first) is checked again at send time
 (solved → ``superseded``; wrong cap, mode, client → ``held``; an older instance → ``held`` ``stale_instance``), its
@@ -25,6 +32,10 @@ supersedes its other queued flags; ``incorrect`` counts, and at ``wrong_cap`` ca
 flags; ``not_sent`` goes back to ``queued`` (at most 3 tries, then ``held`` ``client_unavailable``), never counted;
 ``unknown`` is never counted: ``team_solves`` is asked at once and again ``reconcile_s`` later (in later ticks);
 solved → ``correct``; unsolved after ``no_reply`` → one automatic resend; anything else → ``held`` (``unknown``).
+Concurrent ticks are safe: the send is reserved under the lock (``_in_flight`` and the fsynced ``sending`` line are set
+in one critical section, so a second tick sees a send in flight and the flag is no longer ``queued``), and the unknown
+flags a tick reconciles are reserved too (another tick skips them; an answer is applied only to the exact record it
+was asked for, never to one that changed meanwhile).
 
 **Durability.** ``flags.jsonl`` is the only authority: each transition is appended (fsynced) before anything else
 sees it, then an event is logged (flag id, never the value) and the attempt's ``htb/verdicts.json`` is rewritten
@@ -94,6 +105,7 @@ class Gate:
         self._lock = threading.RLock()
         self._intake_lock = threading.Lock()
         self._in_flight: str | None = None
+        self._reconciling: set[str] = set()  # unknown flags a tick is reconciling now (reserved under _lock)
         with self._lock:
             self.fold: FlagFold = store.fold_flags()
             for record in self.fold.flags.values():
@@ -147,6 +159,14 @@ class Gate:
             return "client_unavailable"  # a manual challenge with no HTB id: the owner pastes it and records
         return None
 
+    def _same_value_owner(self, record: dict) -> dict | None:
+        """The other flag that owns this flag's (challenge, value), if any: one value is sent or decided at most once
+        per challenge, by its owner (the first flag with that value that was not rejected or a duplicate)."""
+        owner = self.fold.dedupe.get((record["challenge"], record.get("value")))
+        if owner is None or owner == record["flag_id"]:
+            return None
+        return self.fold.flags.get(owner)
+
     # ------------------------------------------------------------ messages and verdicts
 
     def _message(self, record: dict) -> tuple[str, bool]:
@@ -168,11 +188,18 @@ class Gate:
             if record.get("reason") == "no_provenance":
                 return PROVENANCE_MESSAGE, True
             return f"rejected: {record.get('why') or 'not a flag'}; not sent", True
-        if status == "duplicate":
+        if status == "duplicate":  # in the duplicate's own words: --check works only on this attempt's flag ids
             earlier = self.fold.flags.get(record.get("reason") or "")
             if earlier is None:
                 return "already tried", True
-            message, final = self._message(earlier)
+            efid, estatus = earlier["flag_id"], earlier["status"]
+            if estatus in ("queued", "sending", "unknown"):
+                return (f"pending {fid}: already tried as {efid}, sent, no answer yet; "
+                        f"run: sapper-submit --check {fid}"), False
+            if estatus == "held":
+                return (f"held {fid}: already tried as {efid}; the operator will check it; keep working, "
+                        "do not resubmit"), True
+            message, final = self._message(earlier)  # decided: no flag id in these messages
             return f"already tried: {message}", final
         if status == "superseded":
             return "already solved: the challenge was solved with another flag; not sent", True
@@ -410,6 +437,8 @@ class Gate:
 
     def _send_problem(self, record: dict) -> tuple[str, str | None] | None:
         challenge = record["challenge"]
+        if (owner := self._same_value_owner(record)) is not None:
+            return "duplicate", owner["flag_id"]  # another flag already has this value: never a second send
         if challenge in self.fold.solved:
             return "superseded", None
         hold = self._hold_reason(challenge, override=bool(record.get("override")))
@@ -453,7 +482,8 @@ class Gate:
             with self._lock:
                 self._apply_result(sending, result, callbacks)
         finally:
-            self._in_flight = None
+            with self._lock:
+                self._in_flight = None
         self._run_callbacks(callbacks)
         return sending["flag_id"]
 
@@ -485,11 +515,19 @@ class Gate:
 
     def _reconcile(self) -> None:
         now = self.clock()
-        with self._lock:
-            due = [r["flag_id"] for r in self.fold.flags.values()
-                   if r["status"] == "unknown" and (r.get("next_try_at") or 0) <= now]
+        with self._lock:  # reserve the due flags: a concurrent tick skips them and never applies a stale answer
+            due = {r["flag_id"]: r for r in self.fold.flags.values() if r["status"] == "unknown"
+                   and (r.get("next_try_at") or 0) <= now and r["flag_id"] not in self._reconciling}
+            self._reconciling |= set(due)
         if not due:
             return
+        try:
+            self._reconcile_due(due, now)
+        finally:
+            with self._lock:
+                self._reconciling -= set(due)
+
+    def _reconcile_due(self, due: dict, now: float) -> None:
         event_id = self.store.event.get("htb_event_id")
         try:
             if event_id is None:
@@ -501,9 +539,9 @@ class Gate:
                                  data={"method": "team_solves"})
         callbacks: list = []
         with self._lock:
-            for fid in due:
+            for fid, seen in due.items():
                 record = self.fold.flags[fid]
-                if record["status"] != "unknown":
+                if record is not seen:  # changed meanwhile (every transition is a new record): this answer is stale
                     continue
                 htb_id = (self.store.challenge(record["challenge"]) or {}).get("htb_id")
                 if ok and htb_id is not None and str(htb_id) in solved_ids:
@@ -549,6 +587,7 @@ class Gate:
             status, challenge = record["status"], record["challenge"]
             if status not in ("held", "rejected"):
                 raise Refused(f"{flag_id} is {status}; only held or rejected flags can be approved")
+            self._refuse_same_value(record, "approve")
             if challenge in self.fold.solved:
                 raise Refused(f"{challenge} is already solved")
             wrong, ceiling = self.fold.wrong.get(challenge, 0), self.settings.wrong_ceiling
@@ -564,6 +603,16 @@ class Gate:
                                    text=f"owner override of {status} ({record.get('reason')})")
             return {"flag_id": flag_id, "status": new["status"]}
 
+    def _refuse_same_value(self, record: dict, action: str) -> None:
+        owner = self._same_value_owner(record)
+        if owner is None:
+            return
+        ofid, ostatus = owner["flag_id"], owner["status"]
+        then = (f"{action} {ofid} instead" if ostatus in ("held", "unknown", "rejected")
+                else f"{ofid} decides it" if ostatus in ("queued", "sending") else "it is decided")
+        raise Refused(f"{record['flag_id']} has the same value as {ofid}, which is {ostatus}; a value is sent and "
+                      f"counted once per challenge: {then}")
+
     def record(self, flag_id: str, verdict: str, expect_status: str) -> dict:
         """The owner's own verdict (``ok`` | ``bad``) on a ``held``, ``unknown`` or ``rejected`` flag whose status is
         still ``expect_status``: ``ok`` → ``owner_ok`` and solved; ``bad`` → ``owner_bad``, counted as wrong."""
@@ -576,6 +625,7 @@ class Gate:
                 raise Refused(f"{flag_id} is {record['status']}, not {expect_status}")
             if record["status"] not in ("held", "unknown", "rejected"):
                 raise Refused(f"{flag_id} is {record['status']}; only held, unknown or rejected flags can be recorded")
+            self._refuse_same_value(record, "record")
             if verdict == "ok":
                 new = self._solve(record, "owner_ok", "owner", callbacks)
             else:
