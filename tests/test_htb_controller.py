@@ -1,0 +1,1384 @@
+"""The HTB controller (Plan 008, step B2): the automatic queue, failover inside a turn, crash recovery, the control
+socket and its commands, the target probe and the read model. Offline: the fake HTB (sapper.htb.fake) and the fake
+agent (any lane's adapter is the fake one, so lanes can carry real agent names for vendor cooldowns), each controller
+in this process on its own threads (one test runs one in a child process to SIGKILL it), short time boxes."""
+
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from sapper import cli, paths, procs, sandbox
+from sapper.agents.fake import FakeAdapter
+from sapper.htb import control, controller as ctl, fake, state
+from sapper.htb.client import DisabledClient, HTBError
+from sapper.htb.controller import Controller, ControllerError, Turn, host_port
+from sapper.htb.fake import FakeClient
+from sapper.htb.gate import Attempt
+from sapper.htb.state import (CHALLENGE_STATES, FLAG_STATUSES, HELD_REASONS, QUEUE_STATES, REJECT_REASONS,
+                              SKIP_REASONS, UNKNOWN_KINDS, Store, read_jsonl)
+from sapper.htb.token import Secret
+
+FLAG = "HTB{c0ntroller_real_flag_b2}"
+FLAG2 = "HTB{s3cond_real_flag_b2}"
+CANARY = "sapper-canary-token-b2-0123456789"
+FIXTURES = Path(__file__).parent / "fixtures" / "htb"
+EVENT = "ev"
+LANES = {  # name -> (agent, fake scenario); the agent names only matter for vendor cooldowns
+    "solve": ("codex", "htb-solve"), "wrong3": ("codex", "wrong-3"), "idle-a": ("claude", "idle"),
+    "idle-b": ("codex", "idle"), "block": ("claude", "block-after-0"), "block-b": ("deepseek", "block-after-0"),
+    "limit": ("claude", "limit-after-0"), "finish": ("codex", "finish-unsolved"),
+    "finish-c": ("claude", "finish-unsolved"), "idle-f": ("fake", "idle"),
+}
+CHAINS = {"web": ["solve"], "wrong": ["wrong3"], "idle": ["idle-a", "idle-b"], "block": ["block", "finish"],
+          "blocks": ["block", "block-b"], "limit": ["limit", "finish"], "next": ["finish-c", "finish"],
+          "lonly": ["limit"], "fin": ["finish", "solve"], "idlef": ["idle-f"], "toyc": ["finish"],
+          "misc": ["finish"]}
+BASE = {"submit_mode": "auto", "auto_failover": True, "auto_resume": True, "spacing_s": 0, "wait_s": 5,
+        "wrong_cap": 3, "wrong_ceiling": 5, "candidates_per_attempt": 10}
+QUEUE = {"enabled": True, "time_box_s": 30, "max_turns_per_challenge": 1, "solves_refresh_s": 600,
+         "auto_import": True}
+
+
+def toml(value) -> str:
+    return ("true" if value else "false") if isinstance(value, bool) else json.dumps(value)
+
+
+def wait_for(condition, timeout=30.0, what="the condition"):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = condition()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def any_fake(_agent):
+    return FakeAdapter()
+
+
+class Env:
+    def __init__(self, root: Path, monkeypatch):
+        self.root, self.mp = root, monkeypatch
+        token_dir = root / "tok"
+        token_dir.mkdir(mode=0o700)
+        (token_dir / "token").write_text(CANARY + "\n")
+        os.chmod(token_dir / "token", 0o600)
+        for key, value in {"SAPPER_DATA_DIR": root / "d", "SAPPER_HASHES_DIR": root / "h", "SAPPER_HTB_CLIENT": "fake",
+                           "SAPPER_HTB_FAKE": root / "fake.json", "SAPPER_HTB_TOKEN_FILE": token_dir / "token",
+                           "SAPPER_FAKE_FLAG": FLAG}.items():
+            monkeypatch.setenv(key, str(value))
+        self.fake_path = fake.write_state(root / "fake.json", {
+            "event": {"id": 1, "name": "Drill", "flag_format": "HTB{...}"}, "teams": [{"id": 7, "name": "sapper"}],
+            "challenges": []})
+        self.settings = root / "htb.toml"
+        self.write_settings()
+        self.controllers: list[Controller] = []
+
+    @property
+    def event_dir(self) -> Path:
+        return paths.htb_dir(EVENT)
+
+    def write_settings(self, lanes=None, chains=None, kits: str = "", queue=None, **top) -> None:
+        lines = [f"{k} = {toml(v)}" for k, v in {**BASE, **top}.items()]
+        lines += ["flag_regex = '^HTB\\{[^\\s{}]{1,200}\\}$'", 'context = "Context: this is the {event} drill."',
+                  "[queue]"] + [f"{k} = {toml(v)}" for k, v in {**QUEUE, **(queue or {})}.items()]
+        for name, (agent, model) in (lanes or LANES).items():
+            lines += ["[[lane]]", f'name = "{name}"', f'agent = "{agent}"', f'model = "{model}"']
+        lines += ["[chain]"] + [f"{k} = {json.dumps(v)}" for k, v in (chains or CHAINS).items()]
+        self.settings.write_text("\n".join(lines) + "\n" + kits + "\n")
+
+    def add_htb(self, htb_id, name, category, *, solves=None, points=None, container=False, files=True):
+        data = json.loads(self.fake_path.read_text())
+        entry = {"htb_id": htb_id, "name": name, "category": category, "description": f"{name} (drill)",
+                 "points": points, "solves": solves, "has_container": container, "flag": FLAG}
+        if files:
+            folder = self.root / "files" / str(htb_id)
+            folder.mkdir(parents=True)
+            (folder / "readme.txt").write_text(f"{name}: a player file\n")
+            entry["files"] = f"files/{htb_id}"
+        data["challenges"].append(entry)
+        self.fake_path.write_text(json.dumps(data))
+
+    def controller(self, **options) -> Controller:
+        options.setdefault("htb_event_id", 1)
+        options.setdefault("settings_path", self.settings)
+        options.setdefault("load_adapter", any_fake)
+        options.setdefault("poll_s", 0.05)
+        options.setdefault("heartbeat_s", 0.5)
+        options.setdefault("gate_options", {"provenance_wait_s": 1.0})
+        c = Controller(EVENT, **options)
+        self.controllers.append(c)
+        return c
+
+    def serve(self, **options) -> Controller:
+        c = self.controller(**options)
+        c.start_background()
+        return c
+
+    def call(self, op, request_id=None, by="cli", **args):
+        return control.call(op, args, by=by, event=EVENT, request_id=request_id)
+
+    def ledger(self, kind=None, challenge=None):
+        return [x for x in read_jsonl(self.event_dir / "ledger.jsonl")
+                if (kind is None or x.get("type") == kind) and (challenge is None or x.get("challenge") == challenge)]
+
+    def events(self, kind=None):
+        return [x for x in read_jsonl(self.event_dir / "events.jsonl") if kind is None or x["type"] == kind]
+
+    def record(self, attempt_id) -> dict:
+        return json.loads((self.event_dir / "attempts" / attempt_id / "attempt.json").read_text())
+
+    def ended(self, challenge=None):
+        return self.ledger("attempt_ended", challenge)
+
+
+@pytest.fixture
+def env(monkeypatch):
+    root = Path(tempfile.mkdtemp(prefix="sb2-", dir="/tmp"))  # short: a Unix socket path has ~100 bytes
+    e = Env(root, monkeypatch)
+    try:
+        yield e
+    finally:
+        for c in e.controllers:
+            c.shutdown()
+        for line in e.ledger("attempt_started"):
+            procs.kill_marked(line["attempt_id"])
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def snapshot(c: Controller) -> dict:
+    return c._write_state()
+
+
+def row(c: Controller, cid: str) -> dict:
+    return next(r for r in snapshot(c)["challenges"] if r["id"] == cid)
+
+
+def printed_candidate(run_dir: Path, value: str, request_id: str | None = None) -> None:
+    """What a worker does to submit a flag it really found: print it from a command, then hand it in."""
+    with open(run_dir / "agent" / "transcript.jsonl", "a") as log:
+        log.write(json.dumps({"time": time.time(), "type": "command", "command": "python3 solve.py"}) + "\n")
+        log.write(json.dumps({"time": time.time(), "type": "output", "text": f"flag: {value}\n", "exit": 0}) + "\n")
+    with open(run_dir / "htb" / "candidates.jsonl", "a") as handle:
+        handle.write(json.dumps({"request_id": request_id or uuid.uuid4().hex, "flag": value}) + "\n")
+
+
+# ---------------------------------------------------------------- the automatic queue
+
+
+def test_queue_end_to_end_imports_orders_solves_and_moves_on(env, capfd):
+    env.add_htb(301, "Hard Web", "Web", solves=5, points=300)
+    env.add_htb(302, "Easy Web", "Web", solves=90, points=50, container=True)
+    env.add_htb(303, "Mid Web", "Web", solves=40, points=100)
+    fake.set_knob(env.fake_path, "reflect_secrets", True)
+    c = env.serve()
+    wait_for(lambda: all(c.gate.is_solved(x) for x in ("easy-web", "mid-web", "hard-web")), 60, "three solves")
+    turns = env.ledger("turn_started")
+    assert [t["challenge"] for t in turns] == ["easy-web", "mid-web", "hard-web"]  # most solves first
+    calls = fake.calls(env.fake_path)
+    starts = [x for x in calls if x["method"] == "container_start"]
+    stops = [x for x in calls if x["method"] == "container_stop"]
+    assert [x["args"]["htb_id"] for x in starts] == [302] and [x["args"]["htb_id"] for x in stops] == [302]
+    assert turns[0]["at"] <= stops[0]["at"] <= turns[1]["at"]
+    assert starts[0]["at"] <= turns[0]["at"]
+    # the worker is stopped within about a second of the correct verdict
+    first = env.ledger("attempt_started", "easy-web")[0]["attempt_id"]
+    decided = next(f["decided_at"] for f in read_jsonl(env.event_dir / "flags.jsonl")
+                   if f["status"] == "correct" and f["challenge"] == "easy-web")
+    record = env.record(first)
+    assert record["stop_when"]["reason"] == "solved"
+    assert record["result"]["ended_at"] - decided < 1.5
+    assert not (env.event_dir / "commands.jsonl").exists()  # nothing was asked of the controller
+    wait_for(lambda: snapshot(c)["queue"]["state"] == "idle", 10, "the queue to go idle")
+    assert env.events("queue_idle")
+    work = paths.htb_work_dir(EVENT, "easy-web")
+    assert (work / "readme.txt").is_file() and (work / "NOTES.md").is_file()
+    assert (work / "TARGET").read_text() == "\n"  # the container is gone, so is its target
+    c.shutdown()
+    out = capfd.readouterr()
+    for name in ("state.json", "events.jsonl", "ledger.jsonl", "intake.json"):
+        text = (env.event_dir / name).read_text()
+        assert FLAG not in text and CANARY not in text, name
+    assert FLAG not in out.out + out.err and CANARY not in out.out + out.err
+    assert env.events("controller_stopped")
+
+
+def test_three_wrong_flags_hold_the_challenge_and_the_queue_moves_on(env):
+    env.add_htb(311, "Wrong", "wrong", solves=50)
+    env.add_htb(312, "After", "web", solves=10)
+    c = env.serve()
+    wait_for(lambda: c.gate.is_solved("after"), 60, "the second challenge to be solved")
+    assert env.ledger("turn_ended", "wrong")[0]["reason"] == "on_hold"
+    assert env.ended("wrong")[0]["stop"] == "on_hold"
+    assert [t["challenge"] for t in env.ledger("turn_started")] == ["wrong", "after"]
+    r = row(c, "wrong")
+    assert r["state"] == "on_hold" and r["skip_reason"] == "on_hold" and not r["eligible"] and r["wrong_flags"] == 3
+    held = [f for f in c.gate.flags("wrong") if f["status"] == "held"]
+    if not held:  # the worker was stopped before it handed in its fourth candidate: hand one in for it
+        line = env.ledger("attempt_started", "wrong")[0]
+        run_dir = env.event_dir / "attempts" / line["attempt_id"]
+        printed_candidate(run_dir, FLAG)
+        c.gate.intake(Attempt("wrong", line["attempt_id"], run_dir, instance_n=line["instance_n"], lane="wrong3"))
+        held = [f for f in c.gate.flags("wrong") if f["status"] == "held"]
+    assert held and held[0]["reason"] == "wrong_cap"
+    reply = env.call("flag_record", flag_id=held[0]["flag_id"], verdict="ok", expect_status="queued")
+    assert not reply["ok"] and "not queued" in reply["message"]
+    assert env.call("flag_approve", flag_id=held[0]["flag_id"])["ok"]
+    wait_for(lambda: c.gate.is_solved("wrong"), 15, "the approved flag to solve it")
+    time.sleep(0.3)
+    assert len(env.ledger("turn_started", "wrong")) == 1  # never picked again
+
+
+def test_time_box_ends_the_turn_and_the_next_turn_uses_the_next_lane(env):
+    env.write_settings(queue={"time_box_s": 2, "max_turns_per_challenge": 2})
+    env.add_htb(321, "Slow", "idle", solves=50, container=True)
+    env.add_htb(322, "Quick", "web", solves=10)
+    c = env.serve()
+    wait_for(lambda: len(env.ended("slow")) == 2 and len(env.ledger("turn_ended", "slow")) == 2, 40,
+             "two turns of the slow challenge")
+    turns = env.ledger("turn_started")
+    assert [t["challenge"] for t in turns] == ["slow", "quick", "slow"]
+    assert [t["reason"] for t in env.ledger("turn_ended", "slow")] == ["timeout", "timeout"]
+    first, second = env.ledger("attempt_started", "slow")
+    assert (first["lane"], second["lane"]) == ("idle-a", "idle-b")
+    assert env.record(first["attempt_id"])["result"]["end_reason"] == "timeout"
+    prompt = env.record(second["attempt_id"])["prompt"]
+    assert "This is attempt 2 on this challenge; read NOTES.md first." in prompt
+    assert "the previous turn on this challenge ended (timeout)" in prompt
+    stops = wait_for(lambda: [x for x in fake.calls(env.fake_path) if x["method"] == "container_stop"][1:] and
+                     [x for x in fake.calls(env.fake_path) if x["method"] == "container_stop"], 10, "the second stop")
+    assert len(stops) == 2 and stops[0]["at"] <= turns[1]["at"]
+    work = paths.htb_work_dir(EVENT, "slow")
+    assert (work / "NOTES.md").read_text().count("fake agent") == 0 and (work / "readme.txt").is_file()
+    wait_for(lambda: row(c, "slow")["skip_reason"] == "max_turns", 5, "max_turns")
+
+
+# ---------------------------------------------------------------- failover inside a turn
+
+
+def test_a_block_gets_one_fresh_session_then_the_next_lane(env):
+    c = env.serve()
+    assert env.call("challenge_add", id="blk", category="block")["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "blk"), 30, "the turn to end")
+    started = env.ledger("attempt_started", "blk")
+    assert [(a["lane"], a["reason"]) for a in started] == [("block", "queue"), ("block", "retry"),
+                                                           ("finish", "failover")]
+    assert env.ledger("retry_used", "blk")[0]["lane"] == "block"
+    assert env.ledger("turn_ended", "blk")[0]["reason"] == "finished"  # finish-unsolved ends the turn
+    assert len({a["turn_n"] for a in started}) == 1
+    assert snapshot(c)["vendors"]["claude"]["health"] == "blocked"
+
+
+def test_two_blocking_lanes_run_at_most_twice_each(env):
+    env.serve()
+    assert env.call("challenge_add", id="blk2", category="blocks")["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "blk2"), 30, "the turn to end")
+    lanes = [a["lane"] for a in env.ledger("attempt_started", "blk2")]
+    assert lanes == ["block", "block", "block-b", "block-b"]
+    assert env.ledger("turn_ended", "blk2")[0]["reason"] == "chain_exhausted"
+
+
+def test_a_usage_limit_fails_over_at_once_and_the_agent_is_skipped_until_it_resets(env, monkeypatch):
+    monkeypatch.setattr(ctl, "reset_wait_s", lambda record: 5.0)
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="a-limit", category="limit")["ok"]
+    assert env.call("challenge_add", id="b-next", category="next")["ok"]
+    assert env.call("queue", action="resume")["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "b-next"), 30, "both turns")
+    assert [(a["lane"], a["reason"]) for a in env.ledger("attempt_started", "a-limit")] == [
+        ("limit", "queue"), ("finish", "failover")]
+    cooldown = env.ledger("cooldown")[0]
+    assert cooldown["agent"] == "claude"
+    assert [a["lane"] for a in env.ledger("attempt_started", "b-next")] == ["finish"]  # claude's lane skipped
+    vendors = snapshot(c)["vendors"]
+    assert vendors["claude"]["health"] == "limited" and vendors["claude"]["limited_until"] == cooldown["until"]
+    wait_for(lambda: snapshot(c)["vendors"]["claude"]["health"] == "ok", 10, "the cooldown to end")
+
+
+def test_when_only_cooldowns_block_the_queue_waits_and_goes_on_by_itself(env, monkeypatch):
+    monkeypatch.setattr(ctl, "reset_wait_s", lambda record: 1.5)
+    env.write_settings(queue={"max_turns_per_challenge": 2})
+    c = env.serve()
+    assert env.call("challenge_add", id="lim", category="lonly")["ok"]
+    wait_for(lambda: len(env.ledger("turn_started", "lim")) == 2, 20, "the second turn after the cooldown")
+    first_end = env.ledger("turn_ended", "lim")[0]
+    assert first_end["reason"] == "chain_exhausted"
+    cooldown = env.ledger("cooldown")[0]
+    assert env.ledger("turn_started", "lim")[1]["box_start"] >= cooldown["until"] - 0.01
+    waiting = env.events("queue_waiting")
+    assert waiting and waiting[0]["at"] < cooldown["until"]
+    wait_for(lambda: len(env.ledger("turn_ended", "lim")) == 2, 20, "the second turn to end")
+    wait_for(lambda: row(c, "lim")["skip_reason"] in ("max_turns", "cooldown"), 5, "the queue to stop")
+
+
+def make_record(end_reason=None, refused=None, runner_error=None, reset=None):
+    if runner_error:
+        return {"attempt_id": "a", "runner_error": runner_error}
+    notes = {"rate_limit_reset_at": str(reset)} if reset else {}
+    return {"attempt_id": "a", "result": {"end_reason": end_reason, "refused": refused, "notes": notes}}
+
+
+def test_failover_precedence_on_the_attempt_record(env):
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("p1", category="fin")
+    c.store.add_challenge("p2", category="fin")
+
+    def turn(cid="p1"):
+        t = Turn(cid, 0, time.time(), 60, ["finish", "finish-c"])
+        t.tried["finish"] = 1
+        return t
+
+    t = turn()
+    decision = c._decide(t, "finish", make_record("rate_limited", "vendor", reset=time.time() + 60), None)
+    assert decision[:3] == ("next", "finish-c", "failover")  # rule 3 before rule 4
+    assert c.cooldowns["codex"]["until"] > time.time() + 50
+    c.cooldowns.clear()
+    t = turn()
+    assert c._decide(t, "finish", make_record("error", "vendor"), None)[:3] == ("next", "finish", "retry")
+    t.tried["finish"] = 2
+    assert c._decide(t, "finish", make_record("finished", "suspected"), None)[:3] == ("next", "finish-c", "failover")
+    t.tried["finish-c"] = 1
+    assert c._decide(t, "finish-c", make_record("error", "vendor"), None)[:3] == ("next", "finish-c", "retry")
+    t.tried["finish-c"] = 2
+    assert c._decide(t, "finish-c", make_record("error", "vendor"), None) == ("end", "chain_exhausted", False)
+    assert c._decide(turn(), "finish", make_record("timeout", "vendor"), None) == ("end", "timeout", False)
+    assert c._decide(turn(), "finish", make_record("error"), None) == ("end", "error", True)
+    assert c._decide(turn(), "finish", make_record(runner_error="boom"), None) == ("end", "error", True)
+    assert c._decide(turn(), "finish", make_record("finished"), None) == ("end", "finished", False)
+    assert c._decide(turn(), "finish", make_record("stopped"), "owner_stopped") == ("end", "owner_stopped", False)
+    c.store.append_flag({"flag_id": "F1", "challenge": "p2", "status": "owner_ok", "value": FLAG, "attempt_id": "a",
+                         "request_id": "r1", "decided_at": 1.0})
+    c.gate.fold.apply(c.store.read_flags()[-1])
+    assert c._decide(turn("p2"), "finish", make_record("rate_limited"), "owner_stopped") == ("end", "solved", False)
+    c.cooldowns.clear()
+    retries = len(env.ledger("retry_used"))
+    assert retries == 2 and env.ledger("cooldown")[0]["agent"] == "codex"
+    from sapper.htb import config
+    config.update_overrides(c.store, {"auto_failover": False})
+    assert c._decide(turn(), "finish", make_record("rate_limited"), None) == ("end", "rate_limited", False)
+    assert c._decide(turn(), "finish", make_record("error", "vendor"), None) == ("end", "refused:vendor", False)
+    assert len(env.ledger("retry_used")) == retries  # no lane change, no retry
+
+
+# ---------------------------------------------------------------- queue control and commands
+
+
+def test_pause_pin_resume_manual_start_refused_and_owner_stop(env):
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    for cid, category in (("q1", "fin"), ("q2", "fin"), ("q3", "idle")):
+        assert env.call("challenge_add", id=cid, category=category)["ok"]
+    time.sleep(0.4)
+    assert snapshot(c)["queue"]["state"] == "paused" and not env.ledger("turn_started")
+    assert env.call("queue", action="pin", challenge="q3")["ok"]
+    assert snapshot(c)["queue"]["pinned"] == "q3"
+    assert env.call("queue", action="resume")["ok"]
+    wait_for(lambda: c.active is not None and c.active.challenge == "q3", 15, "the pinned challenge to start")
+    assert snapshot(c)["queue"]["pinned"] is None
+    refused = env.call("start", challenge="q1")
+    assert not refused["ok"] and "q3 is running" in refused["message"] and "queue pin" in refused["message"]
+    stale = env.call("stop", challenge="q3", attempt_id="20260101T000000Z-q3-claude-0000")
+    assert not stale["ok"] and c.active.attempt_id in stale["message"]
+    assert env.call("stop", challenge="q3", attempt_id=c.active.attempt_id)["ok"]
+    wait_for(lambda: all(env.ledger("turn_ended", x) for x in ("q1", "q2", "q3")), 30, "all three turns")
+    assert env.ledger("turn_ended", "q3")[0]["reason"] == "owner_stopped"
+    assert [t["challenge"] for t in env.ledger("turn_started")] == ["q3", "q1", "q2"]
+    r = row(c, "q3")
+    assert r["skip_reason"] == "owner_stopped" and r["attempt_id"] == env.ledger("attempt_started", "q3")[0][
+        "attempt_id"] and r["lane"] == "idle-a"
+    assert row(c, "q1")["skip_reason"] == "max_turns"
+    wait_for(lambda: snapshot(c)["queue"]["state"] == "idle", 5, "idle")
+    # a manual start is allowed when nothing runs, even past max_turns
+    reply = env.call("start", challenge="q1", lane="finish-c")
+    assert reply["ok"] and reply["data"]["lane"] == "finish-c"
+    wait_for(lambda: len(env.ledger("turn_ended", "q1")) == 2, 20, "the manual turn of q1")
+    last = env.ledger("attempt_started", "q1")[-1]
+    assert last["attempt_id"] == reply["data"]["attempt_id"] and last["lane"] == "finish-c"
+    assert last["reason"] == "start"
+    # ends_at: nothing more starts
+    assert env.call("settings", changes={"ends_at": time.time() - 1})["ok"]
+    assert env.call("queue", action="pin", challenge="q3")["ok"]  # clears owner_stopped
+    time.sleep(0.5)
+    assert len(env.ledger("turn_started", "q3")) == 1
+    assert any("ends_at" in e["text"] for e in env.events("queue_idle"))
+
+
+def test_commands_stale_ids_idempotency_hint_target_and_settings(env):
+    c = env.serve()
+    assert env.call("challenge_add", id="h1", category="idle", target="127.0.0.1:9")["ok"]
+    wait_for(lambda: c.active is not None, 15, "the attempt to start")
+    aid = c.active.attempt_id
+    work = paths.htb_work_dir(EVENT, "h1")
+    assert (work / "TARGET").read_text() == "127.0.0.1:9\n"
+    # stale instance and stale attempt ids
+    bad = env.call("target", challenge="h1", target="127.0.0.1:10", expect_instance=5)
+    assert not bad["ok"] and "instance 1" in bad["message"]
+    assert not env.call("hint", challenge="h1", note="x")["ok"]  # an attempt runs: its id is required
+    assert not env.call("hint", challenge="h1", note="x", attempt_id="nope-0000")["ok"]
+    # target: a new instance, TARGET rewritten, no restart
+    reply = env.call("target", challenge="h1", target="127.0.0.1:10", expect_instance=1)
+    assert reply["ok"] and reply["data"]["instance_n"] == 2
+    assert (work / "TARGET").read_text() == "127.0.0.1:10\n" and c.active.attempt_id == aid
+    # hint: stop and restart on the same lane with the note, inside the same turn and time box
+    reply = env.call("hint", challenge="h1", note="try SSTI on /render", attempt_id=aid)
+    assert reply["ok"] and reply["data"]["lane"] == "idle-a"
+    new_id = reply["data"]["attempt_id"]
+    wait_for(lambda: c.active is not None and c.active.attempt_id == new_id, 15, "the hinted attempt")
+    started = env.ledger("attempt_started", "h1")
+    assert [a["reason"] for a in started] == ["queue", "hint"] and started[0]["turn_n"] == started[1]["turn_n"]
+    assert len(env.ledger("turn_started")) == 1 and env.ended("h1")[0]["stop"] == "hint"
+    assert started[1]["deadline_at"] <= env.ledger("turn_started")[0]["box_start"] + 30
+    # the same id with the same arguments: the stored ack and one effect; other arguments: refused
+    rid = str(uuid.uuid4())
+    first = env.call("challenge_add", request_id=rid, id="h2", category="fin")
+    again = env.call("challenge_add", request_id=rid, id="h2", category="fin")
+    assert first == again and first["ok"]
+    other = env.call("challenge_add", request_id=rid, id="h3", category="fin")
+    assert not other["ok"] and "already used" in other["message"]
+    assert [x["id"] for x in c.store.challenges()] == ["h1", "h2"]
+    # settings: validation, the CLI-only ceiling, the fixed event id
+    assert not env.call("settings", changes={"no_such_key": 1})["ok"]
+    assert not env.call("settings", changes={"spacing_s": "fast"})["ok"]
+    assert not env.call("settings", by="mcp", changes={"wrong_ceiling": 9})["ok"]
+    assert env.call("settings", changes={"wrong_ceiling": 9})["ok"]
+    fixed = env.call("settings", changes={"htb_event_id": 2})
+    assert not fixed["ok"] and "fixed" in fixed["message"]
+    assert env.call("settings")["data"]["settings"]["wrong_ceiling"] == 9
+    # the hinted attempt's prompt carries the note; stop it
+    assert env.call("stop", challenge="h1", attempt_id=new_id)["ok"]
+    wait_for(lambda: len(env.ended("h1")) == 2, 15, "the stop")
+    assert "Operator's note: try SSTI on /render" in env.record(new_id)["prompt"]
+    assert "try SSTI" not in (env.event_dir / "commands.jsonl").read_text()  # arguments are never logged
+    assert len([x for x in read_jsonl(env.event_dir / "commands.jsonl") if "ack" in x]) >= 10
+
+
+def test_a_second_controller_is_refused_and_status_works_when_down(env):
+    c = env.serve()
+    with pytest.raises(ControllerError, match="another controller"):
+        Controller(EVENT, settings_path=env.settings)
+    assert control.read_state(EVENT)["running"]
+    assert env.call("status")["ok"]
+    c.shutdown()
+    with pytest.raises(control.ControllerDown, match="not running"):
+        env.call("status")
+    down = control.read_state()
+    assert not down["running"] and down["message"].startswith("controller not running (last heartbeat")
+    assert cli.main(["htb", "status"]) == 1
+
+
+# ---------------------------------------------------------------- recovery
+
+
+def test_crash_recovery_kills_the_orphan_ingests_candidates_and_resumes_the_turn(env):
+    env.write_settings(queue={"time_box_s": 120})
+    proc = subprocess.Popen([sys.executable, "-m", "sapper.cli", "htb", "serve", "--event", EVENT, "--htb-event-id",
+                             "1", "--settings", str(env.settings)], stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        wait_for(lambda: (env.event_dir / "control.sock").exists(), 30, "the child controller")
+        assert env.call("challenge_add", id="cr1", category="idlef")["ok"]
+        line = wait_for(lambda: env.ledger("attempt_started", "cr1"), 30, "the attempt")[0]
+        aid = line["attempt_id"]
+        wait_for(lambda: procs.marked(aid), 15, "the worker process")
+    finally:
+        proc.send_signal(signal.SIGKILL)
+        proc.wait()
+    assert procs.marked(aid)  # the worker outlived its controller
+    run_dir = env.event_dir / "attempts" / aid
+    printed_candidate(run_dir, "HTB{found_while_the_controller_was_down}")
+    box_start = env.ledger("turn_started", "cr1")[0]["box_start"]
+    c = env.serve()
+    reconciled = env.ledger("reconciled")
+    assert reconciled[0]["attempt_id"] == aid and procs.marked(aid) == []
+    assert any(f["attempt_id"] == aid for f in c.gate.flags("cr1"))
+    resumed = wait_for(lambda: [a for a in env.ledger("attempt_started", "cr1") if a["reason"] == "resume"], 15,
+                       "the resumed attempt")[0]
+    assert resumed["lane"] == "idle-f" and resumed["turn_n"] == 0 and len(env.ledger("turn_started")) == 1
+    assert resumed["deadline_at"] <= box_start + 120 + 1
+    assert any("unmarked descendants cannot be ruled out" in e["text"] for e in env.events("recovered"))
+    wait_for(lambda: c.active is not None, 10, "the resumed worker")
+    c.shutdown()  # a clean stop leaves the turn open
+    assert not env.ledger("turn_ended", "cr1")
+    for _ in range(2):  # two more resumes on the record: the cap (3) is reached
+        Store(EVENT, settings_path=env.settings).append_ledger("turn_resumed", challenge="cr1", turn_n=0)
+    c2 = env.controller()
+    c2._recover()
+    assert env.ledger("turn_ended", "cr1")[0]["reason"] == "controller_restart" and c2._resume is None
+    assert "already resumed 3 times" in env.events("turn_ended")[-1]["text"]
+
+
+def open_turn_store(env, cid, aid, category="idle", lines=()):
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge(cid, category=category)
+    store.append_ledger("turn_started", challenge=cid, turn_n=0, box_start=time.time(), box_s=30,
+                        lanes=["idle-a", "idle-b"], reason="queue")
+    store.append_ledger("attempt_started", attempt_id=aid, challenge=cid, lane="idle-a", agent="claude",
+                        instance_n=1, reason="queue", turn_n=0, deadline_at=time.time() + 30)
+    for kind, fields in lines:
+        store.append_ledger(kind, **fields)
+    return store
+
+
+def test_an_owner_stopped_turn_is_not_resumed_and_auto_resume_off(env):
+    open_turn_store(env, "os1", "aid-os1-0001", lines=[("owner_stopped", {"challenge": "os1"})])
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume is None and env.ledger("reconciled")[0]["attempt_id"] == "aid-os1-0001"
+    assert env.ledger("turn_ended", "os1")[0]["reason"] == "controller_restart"
+    assert "the owner stopped it" in env.events("turn_ended")[-1]["text"]
+    c.shutdown()
+    store = open_turn_store(env, "os2", "aid-os2-0001")
+    from sapper.htb import config
+    config.update_overrides(store, {"auto_resume": False})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume is None and env.ledger("turn_ended", "os2")[0]["reason"] == "controller_restart"
+    assert "auto_resume is off" in env.events("turn_ended")[-1]["text"]
+    c.shutdown()
+
+
+def test_survivors_block_attempts_and_status_says_so(env, monkeypatch):
+    open_turn_store(env, "sv1", "aid-sv1-0001")
+    monkeypatch.setattr(ctl.procs, "kill_marked", lambda aid: [4242])
+    monkeypatch.setattr(ctl.procs, "marked", lambda aid: [4242])
+    c = env.serve(client=DisabledClient("none", "off"))
+    status = env.call("status")
+    assert "BLOCKED" in status["message"] and status["data"]["controller"]["blocked"]
+    refused = env.call("start", challenge="sv1")
+    assert not refused["ok"] and "no attempt can start" in refused["message"]
+    time.sleep(0.3)
+    assert len(env.ledger("attempt_started")) == 1 and not env.ledger("turn_ended")  # left open, nothing ran
+
+
+def test_an_interrupted_container_command_is_checked_before_anything_else(env):
+    env.add_htb(331, "Box", "web", container=True, files=False)
+    fake.write_state(env.fake_path, {**json.loads(env.fake_path.read_text()),
+                                     "containers": {"331": {"state": "running", "target": "127.0.0.1:31999"}}})
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("box", category="web", htb_id=331, has_container=True, source="htb")
+    store.append_ledger("container", challenge="box", action="start", phase="begin", by="queue")
+    c = env.controller()
+    c._recover()
+    observed = env.ledger("container_observed")
+    assert observed[0]["state"] == "running" and observed[0]["target"] == "127.0.0.1:31999"
+    assert env.ledger("instance", "box")[0]["target"] == "127.0.0.1:31999"
+    # the queue started it and no turn followed: recovery stops it, after the status check
+    assert [x["method"] for x in fake.calls(env.fake_path)][-2:] == ["container_status", "container_stop"]
+    assert not c.container_running["box"] and c.targets["box"] is None
+    c.shutdown()
+    # the same, with no usable client: outcome unknown, container actions wait for the owner's target
+    store.append_ledger("container", challenge="box", action="stop", phase="begin", by="owner")
+    c = env.controller(client=DisabledClient("real", "no token"))
+    c._recover()
+    assert "box" in c.container_blocked
+    assert "outcome unknown: check the container" in env.events("container")[-1]["text"]
+    with pytest.raises(ctl.Refused, match="interrupted container command"):
+        c._op_container({"challenge": "box", "action": "start", "expect_instance": 2}, "cli")
+    c._op_target({"challenge": "box", "target": "127.0.0.1:32000", "expect_instance": 2}, "cli")
+    assert "box" not in c.container_blocked
+    c.shutdown()
+
+
+def test_interrupted_commands_get_an_outcome_unknown_ack(env):
+    c = env.controller(client=DisabledClient("none", "off"))
+    sha = hashlib.sha256(json.dumps({}, sort_keys=True).encode()).hexdigest()
+    c._log_command({"id": "cmd-00000001", "op": "container", "args_sha256": sha, "by": "cli", "received_at": 1.0})
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    reply = c.handle({"id": "cmd-00000001", "op": "container", "args": {}, "by": "cli"})
+    assert reply["ok"] is False and "outcome unknown" in reply["message"]  # the stored ack; nothing re-run
+    assert env.events("interrupted")[0]["data"]["side_effect"] is True
+    c.shutdown()
+
+
+# ---------------------------------------------------------------- lanes, kits, probe
+
+
+def test_the_adapter_is_built_inside_the_lane_environment_and_the_lane_env_reaches_the_worker(env, monkeypatch):
+    keys = ("SAPPER_CODEX_CYBER_ACCESS_PROGRAM", "SAPPER_CODEX_SERVICE_TIER", "SAPPER_CODEX_APPS")
+    for key in keys:
+        monkeypatch.delenv(key, raising=False)
+    seen = {}
+
+    class Recording(FakeAdapter):
+        def run(self, spec, stop):
+            seen["run"] = {k: os.environ.get(k) for k in keys}
+            seen["spec"] = {k: spec.env.get(k) for k in keys}
+            return super().run(replace(spec, model="finish-unsolved"), stop)
+
+    def load(agent):
+        seen["load"] = {k: os.environ.get(k) for k in keys}
+        seen["agent"] = agent
+        return Recording()
+
+    c = env.serve(settings_path=None, load_adapter=load)  # the real htb.toml
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="lv", category="web")["ok"]
+    assert env.call("start", challenge="lv", lane="sol-cyber-high-fast")["ok"]
+    wait_for(lambda: env.ended("lv"), 30, "the attempt")
+    lane = {"SAPPER_CODEX_CYBER_ACCESS_PROGRAM": "daybreak_blue", "SAPPER_CODEX_SERVICE_TIER": "priority",
+            "SAPPER_CODEX_APPS": "off"}
+    assert seen["agent"] == "codex" and seen["load"] == lane and seen["spec"] == lane
+    assert seen["run"] == dict.fromkeys(keys)  # restored before the attempt ran
+    assert all(os.environ.get(k) is None for k in keys)
+    assert c.settings.kit_for("web", "codex") == {}
+
+
+def test_kit_arguments_reach_run_attempt(env, monkeypatch):
+    env.write_settings(kits='[kit.toyc]\nkit = "toy"\n')
+    seen = {}
+    real = ctl.run_attempt
+
+    def recording(**kwargs):
+        seen.update({k: kwargs.get(k) for k in ("kit", "card_only", "card_override", "kit_options")})
+        return real(**kwargs)
+
+    monkeypatch.setattr(ctl, "run_attempt", recording)
+    env.serve()
+    assert env.call("challenge_add", id="tk", category="toyc")["ok"]
+    wait_for(lambda: env.ended("tk"), 30, "the attempt")
+    assert seen == {"kit": "toy", "card_only": False, "card_override": None, "kit_options": {}}
+    assert env.record(env.ended("tk")[0]["attempt_id"])["kit"]["name"] == "toy"
+
+
+def test_target_probe_needs_three_failures_and_recovers(env, monkeypatch):
+    results, gate_in, calls, done = [], threading.Semaphore(0), [], threading.Event()
+
+    def connect(endpoint, timeout):  # one probe per release, so the test sees the state after each
+        if not done.is_set():
+            assert gate_in.acquire(timeout=10)
+        calls.append(endpoint)
+        return results.pop(0) if results else True
+
+    monkeypatch.setattr(ctl, "_connect", connect)
+    c = env.serve(probe_s=0.05)
+    try:
+        assert env.call("queue", action="pause")["ok"]
+        assert env.call("challenge_add", id="pr1", category="idle", target="nc 127.0.0.1 31337")["ok"]
+        assert env.call("challenge_add", id="pr2", category="idle")["ok"]
+        assert env.call("start", challenge="pr1")["ok"]
+        wait_for(lambda: c.busy == "pr1", 10, "pr1 to run")
+        assert row(c, "pr1")["target_ok"] is None and row(c, "pr2")["target_ok"] is None
+
+        def probe(ok):
+            before = (c.probe.get("pr1") or {}).get("checked_at")
+            results.append(ok)
+            gate_in.release()
+            wait_for(lambda: (c.probe.get("pr1") or {}).get("checked_at") != before, 10, "a probe")
+            return row(c, "pr1")["target_ok"]
+
+        assert probe(True) is True and calls[0] == ("127.0.0.1", 31337)
+        assert probe(False) is True and probe(False) is True  # two failures: still up
+        assert probe(False) is False and len(env.events("target_down")) == 1
+        assert probe(False) is False and len(env.events("target_down")) == 1
+        assert probe(True) is True and len(env.events("target_up")) == 1
+        assert row(c, "pr1")["target_checked_at"] is not None and row(c, "pr2")["target_ok"] is None
+        assert env.call("target", challenge="pr1", target="127.0.0.1:31338", expect_instance=1)["ok"]
+        assert row(c, "pr1")["target_ok"] is None  # reset with the new instance
+    finally:
+        done.set()
+        gate_in.release()
+
+
+def test_host_port_and_connect():
+    assert host_port("10.10.11.5:31337") == ("10.10.11.5", 31337)
+    assert host_port("nc 10.10.11.5 31337") == ("10.10.11.5", 31337)
+    assert host_port("10.10.11.5 31337") == ("10.10.11.5", 31337)
+    assert host_port("https://chal.example.com/x") == ("chal.example.com", 443)
+    assert host_port("http://10.0.0.1:8080/") == ("10.0.0.1", 8080)
+    assert host_port(None) is None and host_port("") is None and host_port("just-a-host") is None
+    assert host_port("host:99999") is None and host_port("http://[") is None
+    import socket
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert ctl._connect(("127.0.0.1", port), 1.0)
+    assert not ctl._connect(("127.0.0.1", port), 0.5)
+
+
+# ---------------------------------------------------------------- the read model
+
+
+def test_eligible_and_skip_reason_for_each_case(env):
+    env.write_settings(queue={"max_turns_per_challenge": 1})
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    for cid, extra in (("s-solved", {}), ("s-hold", {}), ("s-stopped", {}), ("s-turns", {}),
+                       ("s-files", {"htb_id": 9, "source": "htb"}), ("s-target", {"has_container": True}),
+                       ("s-ok", {})):
+        store.add_challenge(cid, category="fin", **extra)
+    store.add_challenge("s-cool", category="lonly")
+    lines = [{"flag_id": "F1", "challenge": "s-solved", "status": "owner_ok", "value": "HTB{a1}", "decided_at": 1.0}]
+    lines += [{"flag_id": f"F{n}", "challenge": "s-hold", "status": "owner_bad", "value": f"HTB{{b{n}}}"}
+              for n in (2, 3, 4)]
+    for line in lines:
+        store.append_flag({"attempt_id": "x", "request_id": line["flag_id"], **line})
+    store.append_ledger("owner_stopped", challenge="s-stopped")
+    store.append_ledger("turn_started", challenge="s-turns", turn_n=0, box_start=1.0, box_s=30, lanes=["finish"])
+    store.append_ledger("turn_ended", challenge="s-turns", turn_n=0, reason="finished")
+    store.append_ledger("imported", challenge="s-files", htb_id=9, has_files=True)
+    until = time.time() + 600
+    store.append_ledger("cooldown", agent="claude", until=until, challenge="s-cool")
+    store.append_ledger("attempt_started", attempt_id="aid-ok-1", challenge="s-ok", lane="finish", agent="codex",
+                        instance_n=1, reason="queue", turn_n=0)
+    store.append_ledger("attempt_ended", attempt_id="aid-ok-1", challenge="s-ok", lane="finish", agent="codex",
+                        end_reason="finished")
+    c = env.controller(client=DisabledClient("none", "off"))
+    rows = {r["id"]: r for r in snapshot(c)["challenges"]}
+    expected = {"s-solved": "solved", "s-hold": "on_hold", "s-stopped": "owner_stopped", "s-turns": "max_turns",
+                "s-files": "no_files", "s-target": "no_target", "s-cool": "cooldown", "s-ok": None}
+    assert {cid: r["skip_reason"] for cid, r in rows.items()} == expected
+    assert {cid for cid, r in rows.items() if r["eligible"]} == {"s-ok"}
+    assert rows["s-cool"]["retry_after"] == until and rows["s-cool"]["state"] == "stuck"
+    assert rows["s-solved"]["state"] == "solved" and rows["s-hold"]["state"] == "on_hold"
+    assert rows["s-ok"]["attempt_id"] == "aid-ok-1" and rows["s-ok"]["lane"] == "finish"
+    assert rows["s-ok"]["target_ok"] is None and rows["s-ok"]["state"] == "idle"
+    assert set(SKIP_REASONS) == {v for v in expected.values() if v}
+    assert snapshot(c)["queue"]["next"] == ["s-ok"]
+    c.shutdown()
+
+
+# ---- the shared fixture for the dashboard (tests/fixtures/htb/): built from fixed inputs by the real code
+
+class FixedClock:
+    def __init__(self, start=1_800_000_000.0, step=0.25):
+        self.t, self.step = start, step
+
+    def __call__(self):
+        self.t += self.step
+        return self.t
+
+
+class FixedSecrets:
+    @staticmethod
+    def token_hex(n=16):
+        return "5a" * n
+
+
+def build_sample(root: Path, monkeypatch) -> tuple[str, str]:
+    """state.json and events.jsonl of a sample event: web-1 running (claude limited, failover to codex), rev-1 solved,
+    pwn-1 on hold with a held flag, misc-1 next in the queue."""
+    monkeypatch.setattr(state, "secrets", FixedSecrets)
+    clock = FixedClock()
+    t0 = clock.t
+    fake_path = fake.write_state(root / "sample-fake.json", {
+        "event": {"id": 1, "name": "Drill"}, "teams": [{"id": 7, "name": "sapper"}],
+        "challenges": [{"htb_id": 101, "name": "Rev 1", "category": "rev", "flag": FLAG2},
+                       {"htb_id": 102, "name": "Pwn 1", "category": "pwn", "flag": FLAG}]})
+    client = FakeClient(fake_path, token=Secret(CANARY))
+    client.tools()
+    c = Controller(EVENT, name="Drill", htb_event_id=1, settings_path=root / "htb.toml", client=client,
+                   load_adapter=any_fake, clock=clock, gate_options={"provenance_wait_s": 0})
+    try:
+        c.pid, c.version, c.started_at = 4242, "fixture", t0
+        c._event("controller_started", text="controller fixture (pid 4242); HTB client fake: ok")
+        n = 0
+
+        def command(op, **args):
+            nonlocal n
+            n += 1
+            assert c.handle({"id": f"cmd-{n:08d}", "op": op, "args": args, "by": "cli"})["ok"]
+
+        command("challenge_add", id="web-1", category="web", name="Web 1", target="10.10.11.5:31337")
+        command("challenge_add", id="rev-1", category="rev", name="Rev 1")
+        command("challenge_add", id="pwn-1", category="pwn", name="Pwn 1")
+        command("challenge_add", id="misc-1", category="misc", name="Misc 1")
+        c.store.update_challenge("rev-1", htb_id=101, solves=40, points=100)
+        c.store.update_challenge("pwn-1", htb_id=102, solves=12, points=300)
+        c.store.update_challenge("misc-1", solves=60, points=50)
+
+        def attempt(cid, aid, lane):
+            run = c.root / "attempts" / aid
+            (run / "htb").mkdir(parents=True, mode=0o700)
+            (run / "agent").mkdir()
+            return Attempt(cid, aid, run, lane=lane)
+
+        rev = attempt("rev-1", "20271115T080000Z-rev-1-claude-0001", "mythos-medium")
+        printed_candidate(rev.run_dir, FLAG2, "req-rev-0001")
+        c.gate.intake(rev)
+        c.gate.tick()
+        pwn = attempt("pwn-1", "20271115T081000Z-pwn-1-codex-0002", "sol-cyber-high-fast")
+        for i in range(4):
+            printed_candidate(pwn.run_dir, f"HTB{{wrong_guess_{i}}}", f"req-pwn-000{i}")
+            c.gate.intake(pwn)
+            c.gate.tick()
+        for cid, k in (("rev-1", 0), ("pwn-1", 0)):
+            c.turns[cid], c.attempts_n[cid], c.last_end[cid] = k + 1, 1, "solved" if cid == "rev-1" else "on_hold"
+        c.live["rev-1"] = {"lane": "mythos-medium", "attempt_id": rev.attempt_id, "attempt_started_at": t0,
+                           "attempt_deadline_at": t0 + 2700, "last_note": None}
+        c.live["pwn-1"] = {"lane": "sol-cyber-high-fast", "attempt_id": pwn.attempt_id, "attempt_started_at": t0,
+                           "attempt_deadline_at": t0 + 2700, "last_note": None}
+        web = attempt("web-1", "20271115T090000Z-web-1-codex-0003", "sol-cyber-high-fast")
+        turn = Turn("web-1", 0, clock.t, 2700, ["mythos-medium", "sol-cyber-high-fast", "flash-max"],
+                    tried={"mythos-medium": 1, "sol-cyber-high-fast": 1}, last_lane="sol-cyber-high-fast")
+        c._event("turn_started", challenge="web-1", text="turn 1 of web-1 (queue); time box 2700s",
+                 turn_n=0, box_s=2700)
+        c._event("attempt_started", challenge="web-1", attempt_id="20271115T085500Z-web-1-claude-0004",
+                 lane="mythos-medium", text="attempt 1 on web-1: mythos-medium (queue), 2699s", attempt_n=1,
+                 instance_n=1, reason="queue", turn_n=0)
+        c._event("attempt_ended", challenge="web-1", attempt_id="20271115T085500Z-web-1-claude-0004",
+                 lane="mythos-medium", text="attempt on web-1 (mythos-medium) ended: rate_limited",
+                 end_reason="rate_limited", refused=None, duration_s=40.5, stop=None)
+        until = clock.t + 3600
+        c.cooldowns["claude"] = {"until": until, "since": clock.t, "challenge": "web-1"}
+        c._event("rate_limited", challenge="web-1", lane="mythos-medium",
+                 text="claude usage limit on mythos-medium; its lanes wait until it resets", limited_until=until)
+        c._event("failover", challenge="web-1", lane="mythos-medium",
+                 text="mythos-medium hit its vendor's usage limit; starting sol-cyber-high-fast",
+                 from_lane="mythos-medium", to_lane="sol-cyber-high-fast", reason="rate_limited")
+        c._event("attempt_started", challenge="web-1", attempt_id=web.attempt_id, lane="sol-cyber-high-fast",
+                 text="attempt 2 on web-1: sol-cyber-high-fast (failover), 2650s", attempt_n=2, instance_n=1,
+                 reason="failover", turn_n=0)
+        c.current, c.busy, c.active = turn, "web-1", web
+        c.turns["web-1"], c.attempts_n["web-1"] = 1, 2
+        c.live["web-1"] = {"lane": "sol-cyber-high-fast", "attempt_id": web.attempt_id,
+                           "attempt_started_at": clock.t, "attempt_deadline_at": clock.t + 2650,
+                           "last_note": "mythos-medium hit its vendor's usage limit"}
+        c.probe["web-1"] = {"ok": True, "checked_at": clock.t, "fails": 0}
+        c._queue_mode("running")
+        written = c._write_state()
+        assert written["queue"]["next"] == ["misc-1"]
+        return (c.root / "state.json").read_text(), (c.root / "events.jsonl").read_text()
+    finally:
+        c.shutdown()
+
+
+ENUM_KEYS = {"state", "skip_reason", "status", "held_reason", "reject_reason", "unknown_kind", "health", "type",
+             "htb_client", "htb_client_state", "submit_mode", "end_reason", "reason"}
+
+
+def shape(value, key=None):
+    if isinstance(value, dict):
+        return {k: shape(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [shape(v) for v in value]
+    if key in ENUM_KEYS:
+        return ("enum", value)
+    return type(value).__name__
+
+
+def test_read_model_fixture_contract(env, monkeypatch):
+    env.write_settings(lanes={"mythos-medium": ("claude", "idle"), "sol-cyber-high-fast": ("codex", "idle"),
+                              "flash-max": ("deepseek", "idle")},
+                       chains={"web": ["mythos-medium", "sol-cyber-high-fast", "flash-max"],
+                               "rev": ["mythos-medium"], "pwn": ["sol-cyber-high-fast"],
+                               "misc": ["mythos-medium", "sol-cyber-high-fast"]},
+                       queue={"time_box_s": 2700, "max_turns_per_challenge": 6})
+    state_text, events_text = build_sample(env.root, monkeypatch)
+    if os.environ.get("SAPPER_UPDATE_FIXTURES"):
+        FIXTURES.mkdir(parents=True, exist_ok=True)
+        (FIXTURES / "state.json").write_text(state_text)
+        (FIXTURES / "events.jsonl").write_text(events_text)
+    fixture_state = json.loads((FIXTURES / "state.json").read_text())
+    fixture_events = [json.loads(x) for x in (FIXTURES / "events.jsonl").read_text().splitlines()]
+    built_state = json.loads(state_text)
+    built_events = [json.loads(x) for x in events_text.splitlines()]
+    assert shape(built_state) == shape(fixture_state), "state.json drifted: rerun with SAPPER_UPDATE_FIXTURES=1"
+    assert [shape(e) for e in built_events] == [shape(e) for e in fixture_events], "events.jsonl drifted"
+    for text in (state_text, events_text, (FIXTURES / "state.json").read_text(),
+                 (FIXTURES / "events.jsonl").read_text()):
+        assert FLAG not in text and FLAG2 not in text and CANARY not in text and "wrong_guess" not in text
+        assert "/tmp" not in text and "sb2-" not in text
+    s = fixture_state
+    assert s["schema"] == 1 and s["queue"]["state"] in QUEUE_STATES and s["queue"]["current"] == "web-1"
+    states = {r["id"]: r["state"] for r in s["challenges"]}
+    assert states == {"web-1": "running", "rev-1": "solved", "pwn-1": "on_hold", "misc-1": "new"}
+    for r in s["challenges"]:
+        assert r["state"] in CHALLENGE_STATES and r["skip_reason"] in (*SKIP_REASONS, None)
+        assert isinstance(r["eligible"], bool) and r["target_ok"] in (True, False, None)
+    assert {f["status"] for f in s["flags"]} == {"correct", "incorrect", "held"}
+    for f in s["flags"]:
+        assert f["status"] in FLAG_STATUSES and f["held_reason"] in (*HELD_REASONS, None)
+        assert f["reject_reason"] in (*REJECT_REASONS, None) and f["unknown_kind"] in (*UNKNOWN_KINDS, None)
+    assert s["vendors"]["claude"]["health"] == "limited" and s["vendors"]["codex"]["health"] == "ok"
+    assert [e["seq"] for e in fixture_events] == list(range(1, len(fixture_events) + 1))
+    assert all(e["text"] is not None and len(e["text"]) <= 300 for e in fixture_events)
+    assert {"flag_correct", "on_hold", "flag_held", "failover", "command"} <= {e["type"] for e in fixture_events}
+    assert fixture_events[0]["data"]["generation"] == s["generation"]
+
+
+@pytest.mark.skipif(sandbox.bwrap_path() is None, reason="bwrap is not installed")
+def test_view_check_passes_on_this_machine(env, capsys):
+    assert cli.main(["htb", "view-check"]) == 0
+    out = capsys.readouterr().out
+    assert "view check: passed" in out and "absent" in out and "mntc hidden" in out
+
+
+# ---------------------------------------------------------------- intake boundaries, container cleanup, recovery
+
+
+class Crash(BaseException):
+    """A controller crash at a chosen point (not an Exception, so no handler in the controller catches it)."""
+
+
+def slow_client(env, method):
+    """A fake client whose ``method`` waits for ``release`` (``entered`` is set once it is inside the call)."""
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+    entered, release = threading.Event(), threading.Event()
+    real = getattr(client, method)
+
+    def slow(htb_id):
+        entered.set()
+        assert release.wait(20)
+        return real(htb_id)
+
+    setattr(client, method, slow)
+    return client, entered, release
+
+
+def test_a_target_change_binds_later_candidates_to_the_new_instance(env):  # S1
+    c = env.serve()
+    assert env.call("challenge_add", id="tb1", category="idle", target="127.0.0.1:9")["ok"]
+    run_dir = wait_for(lambda: c.active is not None and c.active.run_dir, 15, "the attempt")
+    wait_for(lambda: (run_dir / "htb").is_dir() and (run_dir / "agent").is_dir(), 15, "the run folder")
+    printed_candidate(run_dir, "HTB{before_the_change}")
+    assert env.call("target", challenge="tb1", target="127.0.0.1:10", expect_instance=1)["ok"]
+    printed_candidate(run_dir, "HTB{after_the_change}")
+    flags = wait_for(lambda: len(c.gate.flags("tb1")) == 2 and c.gate.flags("tb1"), 15, "both candidates")
+    by_value = {f["value"]: f for f in flags}
+    assert by_value["HTB{before_the_change}"]["instance_n"] == 1  # written before the change: the old instance
+    after = by_value["HTB{after_the_change}"]
+    assert after["instance_n"] == 2 and after.get("reason") != "stale_instance"
+
+
+def test_a_shutdown_racing_the_attempt_start_never_launches_the_worker(env, monkeypatch):  # S2
+    launched = []
+    monkeypatch.setattr(ctl, "run_attempt", lambda **kw: launched.append(kw) or {"attempt_id": kw["attempt_id"]})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("sd1", category="idle")
+    real_note = c._note
+
+    def note(*args):  # the shutdown lands after the loop's check, before the attempt is published
+        c._stopping.set()
+        return real_note(*args)
+
+    monkeypatch.setattr(c, "_note", note)
+    c._run_turn(challenge="sd1", reason="queue")
+    assert launched == []
+    ended = env.ended("sd1")[0]
+    assert ended["stop"] == "shutdown" and ended["decision"] == {"action": "interrupted"}
+    assert not env.ledger("turn_ended", "sd1")  # left open for the resume
+    assert c._stop_reason("any-attempt", "sd1") == "shutdown"
+    c.shutdown()
+
+
+def test_container_cleanup_survives_a_crash_around_the_end_of_a_turn(env, monkeypatch):  # S3
+    env.add_htb(341, "Left", "web", container=True, files=False)
+    fake.write_state(env.fake_path, {**json.loads(env.fake_path.read_text()),
+                                     "containers": {"341": {"state": "running", "target": "127.0.0.1:31998"}}})
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("left", category="web", htb_id=341, has_container=True, source="htb")
+    store.append_ledger("container", challenge="left", action="start", phase="begin", by="queue")
+    store.append_ledger("container", challenge="left", action="start", phase="end", ok=True, by="queue")
+    store.set_instance("left", 2, "127.0.0.1:31998")
+    store.append_ledger("turn_started", challenge="left", turn_n=0, box_start=time.time(), box_s=30, lanes=["solve"],
+                        reason="queue")
+    store.append_ledger("turn_ended", challenge="left", turn_n=0, reason="finished")  # then the controller died
+    c = env.controller()
+    c._recover()
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [341]
+    assert not c.container_running["left"] and c.targets["left"] is None
+    stop = env.ledger("container", "left")[-1]
+    assert (stop["action"], stop["phase"], stop["ok"], stop["by"]) == ("stop", "end", True, "recovery")
+    # the turn's end is written only after its container stop: a crash during the stop leaves the turn open
+    assert c._start_container("left", "queue")
+    turn = Turn("left", 1, time.time(), 30, ["solve"])
+
+    def crash(*args, **kwargs):
+        raise Crash()
+
+    monkeypatch.setattr(c, "_stop_container", crash)
+    with pytest.raises(Crash):
+        c._end_turn(turn, "finished")
+    assert len(env.ledger("turn_ended", "left")) == 1
+    c.shutdown()
+
+
+def test_a_clean_shutdown_stops_the_container_and_the_resume_starts_a_new_instance(env):  # S4
+    env.write_settings(queue={"time_box_s": 120})
+    env.add_htb(351, "Boxed", "idle", container=True, files=False)
+    c = env.serve()
+    wait_for(lambda: c.active is not None, 30, "the attempt")
+    assert c.instances["boxed"] == 2
+    c.shutdown()
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [351]
+    assert not env.ledger("turn_ended", "boxed")  # the turn stays open
+    work = paths.htb_work_dir(EVENT, "boxed")
+    assert (work / "TARGET").read_text() == "\n"
+    c = env.serve()
+    resumed = wait_for(lambda: [a for a in env.ledger("attempt_started", "boxed") if a["reason"] == "resume"], 30,
+                       "the resumed attempt")[0]
+    assert resumed["instance_n"] == 3 and len(fake.calls(env.fake_path, "container_start")) == 2
+    assert (work / "TARGET").read_text() == env.ledger("instance", "boxed")[-1]["target"] + "\n"
+
+
+def test_a_container_started_without_a_target_is_stopped_again(env):  # S4
+    env.add_htb(352, "Notgt", "web", container=True, files=False)
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+    real = client.container_start
+    client.container_start = lambda htb_id: replace(real(htb_id), target=None)
+    c = env.controller(client=client)
+    c.store.add_challenge("notgt", category="web", htb_id=352, has_container=True, source="htb")
+    assert c._prepare("notgt", c.store.challenge("notgt")) is False
+    assert len(fake.calls(env.fake_path, "container_stop")) == 1 and not c.container_running["notgt"]
+    c.shutdown()
+
+
+def test_container_and_target_transitions_of_a_challenge_run_one_at_a_time(env):  # S5
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(361, "Serial", "web", container=True, files=False)
+    client, entered, release = slow_client(env, "container_stop")
+    c = env.serve(client=client)
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("serial", category="web", htb_id=361, has_container=True, source="htb")
+    assert c._start_container("serial", "owner")
+    n = c.store.current_instance("serial")
+    assert env.call("container", challenge="serial", action="stop", expect_instance=n)["ok"]
+    try:
+        assert entered.wait(10)
+        late = env.call("target", challenge="serial", target="127.0.0.1:40000", expect_instance=n)
+        assert not late["ok"] and "in flight" in late["message"]
+    finally:
+        release.set()
+    wait_for(lambda: not c.container_running.get("serial"), 10, "the stop")
+    assert c.targets["serial"] is None and c.store.current_instance("serial") == n
+    starts = len(fake.calls(env.fake_path, "container_start"))  # a start checks the instance right before HTB
+    with pytest.raises(ctl.Refused, match="not 1"):
+        c._start_container("serial", "owner", expect=1)
+    assert len(fake.calls(env.fake_path, "container_start")) == starts
+
+
+def test_a_resume_respects_the_lane_budget_and_cooldowns(env):  # S6
+    retried = {"action": "next", "lane": "idle-a", "attempt_reason": "retry", "why": "refused", "attempt_id": None}
+    open_turn_store(env, "rs2", "aid-rs2-0001", lines=[
+        ("attempt_ended", {"attempt_id": "aid-rs2-0001", "challenge": "rs2", "lane": "idle-a", "agent": "claude",
+                           "end_reason": "finished", "refused": "vendor", "decision": retried}),
+        ("retry_used", {"challenge": "rs2", "lane": "idle-a", "turn_n": 0}),
+        ("attempt_started", {"attempt_id": "aid-rs2-0002", "challenge": "rs2", "lane": "idle-a", "agent": "claude",
+                             "instance_n": 1, "reason": "retry", "turn_n": 0})])
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume.challenge == "rs2" and c._resume.plan[0] == "idle-b"  # idle-a ran twice in this turn
+    c.shutdown()
+    open_turn_store(env, "rs1", "aid-rs1-0001", lines=[
+        ("cooldown", {"agent": "claude", "until": time.time() + 600, "challenge": "other"})])
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume.challenge == "rs1" and c._resume.plan[0] == "idle-b"  # claude (idle-a) cools down
+    assert "on idle-b" in env.events("recovered")[-1]["text"]
+    c.shutdown()
+
+
+def test_a_crash_after_attempt_ended_keeps_its_cooldown_and_failover(env, monkeypatch):  # S7
+    monkeypatch.setattr(ctl, "reset_wait_s", lambda record: 600.0)
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("cr7", category="limit")
+
+    def crash(*args, **kwargs):
+        raise Crash()
+
+    monkeypatch.setattr(c, "_apply", crash)  # the controller dies right after attempt_ended is written
+    with pytest.raises(Crash):
+        c._run_turn(challenge="cr7", reason="queue")
+    ended = env.ended("cr7")[0]
+    assert ended["end_reason"] == "rate_limited" and ended["limited_until"] > time.time() + 500
+    assert ended["decision"]["action"] == "next" and ended["decision"]["lane"] == "finish"
+    assert not env.ledger("cooldown")
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))
+    assert c.cooldowns["claude"]["until"] == ended["limited_until"]
+    c._recover()
+    assert c._resume.plan[:2] == ("finish", "failover")
+    c.shutdown()
+
+
+def test_queue_conditions_are_checked_again_before_a_turn_starts(env):  # S8
+    from sapper.htb import config
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("g1", category="fin")
+    c._refresh_from_htb = lambda now: setattr(c, "paused", True)  # a pause lands during the HTB refresh
+    job = c._next_job()
+    if job:
+        c._run_turn(**job)
+    assert not env.ledger("turn_started")
+    del c._refresh_from_htb
+    c.paused = False
+
+    def solved_while_preparing(cid, item):
+        c.store.append_flag({"flag_id": "F1", "challenge": "g1", "status": "owner_ok", "value": FLAG,
+                             "attempt_id": "a", "request_id": "r1", "decided_at": 1.0})
+        c.gate.fold.apply(c.store.read_flags()[-1])
+        return True
+
+    c._prepare = solved_while_preparing
+    job = c._next_job()
+    assert job and job["challenge"] == "g1"
+    c._run_turn(**job)
+    assert not env.ledger("turn_started")
+    del c._prepare
+    c.store.add_challenge("g2", category="fin")
+    config.update_overrides(c.store, {"ends_at": time.time() - 1})
+    c._pending_start = {"challenge": "g2", "reason": "start", "lane": "finish", "note": None,
+                        "attempt_id": "20260101T000000Z-g2-codex-0001"}
+    c._run_turn(**c._next_job())
+    assert not env.ledger("turn_started") and "ends_at" in env.events("turn_skipped")[-1]["text"]
+    c.shutdown()
+
+
+def test_no_worker_starts_once_the_turn_box_is_over(env, monkeypatch):  # S9
+    env.write_settings(queue={"time_box_s": 5})
+    now = [time.time()]
+    launched = []
+    monkeypatch.setattr(ctl, "run_attempt", lambda **kw: launched.append(kw) or {"attempt_id": kw["attempt_id"]})
+
+    def slow_load(agent):  # setting up the worker outlasts the box
+        now[0] += 10
+        return FakeAdapter()
+
+    c = env.controller(client=DisabledClient("none", "off"), load_adapter=slow_load, clock=lambda: now[0])
+    c.store.add_challenge("tb9", category="idle")
+    c._run_turn(challenge="tb9", reason="queue")
+    assert launched == []
+    assert env.ended("tb9")[0]["stop"] == "timeout" and env.ledger("turn_ended", "tb9")[0]["reason"] == "timeout"
+    assert c._stop_reason("x", "tb9", deadline=now[0] - ctl.TURN_GRACE_S) == "timeout"
+    c.shutdown()
+
+
+def test_recovery_is_complete_only_when_the_workers_are_gone_and_the_drain_worked(env, monkeypatch):  # S10
+    open_turn_store(env, "rc1", "aid-rc1-0001")
+    monkeypatch.setattr(ctl.procs, "kill_marked", lambda aid: [4242])
+    monkeypatch.setattr(ctl.procs, "marked", lambda aid: [4242])
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c.blocked and not env.ledger("reconciled")  # a survivor: the next restart must look again
+    c.shutdown()
+    monkeypatch.setattr(ctl.procs, "marked", lambda aid: [])
+    (env.event_dir / "attempts" / "aid-rc1-0001" / "htb").mkdir(parents=True)
+    c = env.controller(client=DisabledClient("none", "off"))
+
+    def broken(attempt):
+        raise OSError("disk")
+
+    monkeypatch.setattr(c.gate, "drain", broken)
+    c._recover()
+    assert not c.blocked and not env.ledger("reconciled")  # the drain failed: not done either
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert [x["attempt_id"] for x in env.ledger("reconciled")] == ["aid-rc1-0001"]
+    c.shutdown()
+
+
+def test_shutdown_refuses_commands_first_and_keeps_its_lock_until_helpers_settle(env):  # S11
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(371, "Slowstop", "web", container=True, files=False)
+    client, entered, release = slow_client(env, "container_stop")
+    c = env.serve(client=client)
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("slow", category="web", htb_id=371, has_container=True, source="htb")
+    assert c._start_container("slow", "owner")
+    stopper = threading.Thread(target=c.shutdown)
+    try:
+        assert env.call("container", challenge="slow", action="stop",
+                        expect_instance=c.store.current_instance("slow"))["ok"]
+        assert entered.wait(10)
+        stopper.start()
+        wait_for(lambda: c._stopping.is_set(), 5, "the shutdown")
+        time.sleep(0.3)
+        try:
+            assert not env.call("queue", action="resume")["ok"]
+        except control.ControllerDown:
+            pass
+        assert [x["action"] for x in env.ledger("queue")] == ["pause"]
+        assert stopper.is_alive()
+        with pytest.raises(ControllerError, match="another controller"):
+            Controller(EVENT, settings_path=env.settings)
+    finally:
+        release.set()
+    stopper.join(30)
+    assert not stopper.is_alive()
+    stop = env.ledger("container", "slow")[-1]
+    assert (stop["action"], stop["phase"], stop["ok"]) == ("stop", "end", True)  # finished before the lock went
+    assert env.events()[-1]["type"] == "controller_stopped"
+
+
+def test_a_candidate_taken_between_the_rebind_and_the_hold_stays_queued(env):  # S12
+    c = env.controller()
+    c.store.add_challenge("rb1", category="web", htb_id=391, source="htb")
+    run_dir = env.event_dir / "attempts" / "aid-rb1-0001"
+    (run_dir / "htb").mkdir(parents=True)
+    (run_dir / "agent").mkdir()
+    c.active = Attempt("rb1", "aid-rb1-0001", run_dir, instance_n=1)
+    real = c.gate.rebind
+
+    def rebind(attempt, n):  # the gate thread's intake lands after the rebind, before the hold
+        count = real(attempt, n)
+        printed_candidate(run_dir, "HTB{found_on_the_new_instance}")
+        c.gate.intake(attempt)
+        return count
+
+    c.gate.rebind = rebind
+    assert c._new_instance("rb1", "127.0.0.1:10", "owner") == 2
+    (flag,) = c.gate.flags("rb1")
+    assert flag["instance_n"] == 2 and flag["status"] == "queued" and flag.get("reason") != "stale_instance"
+    c.active = None
+    c.shutdown()
+
+
+def test_a_crash_after_a_container_stop_leaves_no_target_so_the_resume_starts_one(env):  # S13
+    env.add_htb(381, "Parked", "web", container=True, files=False)
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("parked", category="web", htb_id=381, has_container=True, source="htb")
+    store.append_ledger("container", challenge="parked", action="start", phase="begin", by="queue")
+    store.append_ledger("container", challenge="parked", action="start", phase="end", ok=True, by="queue")
+    store.set_instance("parked", 2, "127.0.0.1:31997")
+    store.append_ledger("container", challenge="parked", action="stop", phase="begin", by="shutdown")
+    store.append_ledger("container", challenge="parked", action="stop", phase="end", ok=True, by="shutdown")
+    c = env.controller()  # the crash came before target_cleared
+    assert not c.container_running["parked"] and c.targets["parked"] is None
+    assert c._prepare("parked", c.store.challenge("parked"))
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_start")] == [381]
+    c.shutdown()
+
+
+def test_no_container_starts_once_the_shutdown_has_begun(env):  # S14
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(392, "Late", "web", container=True, files=False)
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("late", category="web", htb_id=392, has_container=True, source="htb")
+    lock = c._challenge_lock("late")
+    lock.acquire()  # the start is accepted, but its helper is not at HTB yet
+    stopper = threading.Thread(target=c.shutdown)
+    try:
+        assert env.call("container", challenge="late", action="start", expect_instance=1)["ok"]
+        stopper.start()
+        wait_for(lambda: c._stopping.is_set() and not c._threads[0].is_alive(), 10, "the driver's cleanup")
+    finally:
+        lock.release()
+    stopper.join(30)
+    assert not stopper.is_alive()
+    assert fake.calls(env.fake_path, "container_start") == [] and not c.container_running.get("late")
+    op = env.events("operation")[-1]
+    assert op["data"]["ok"] is False and "stopping" in op["text"]
+    assert env.events()[-1]["type"] == "controller_stopped"
+
+
+def test_a_container_start_at_htb_when_the_shutdown_begins_is_stopped_again(env):  # S14 (extra)
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(393, "Inflight", "web", container=True, files=False)
+    client, entered, release = slow_client(env, "container_start")
+    c = env.serve(client=client)
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("inflight", category="web", htb_id=393, has_container=True, source="htb")
+    stopper = threading.Thread(target=c.shutdown)
+    try:
+        assert env.call("container", challenge="inflight", action="start", expect_instance=1)["ok"]
+        assert entered.wait(10)
+        stopper.start()
+        wait_for(lambda: c._stopping.is_set(), 5, "the shutdown")
+    finally:
+        release.set()
+    stopper.join(30)
+    assert not stopper.is_alive()
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [393]
+    assert not c.container_running["inflight"]
+    assert env.events()[-1]["type"] == "controller_stopped"
+
+
+def failing_stop(client):
+    """``client``'s container_stop fails at HTB (no call reaches the fake)."""
+    def stop(htb_id):
+        raise HTBError("container stop failed (test)")
+    client.container_stop = stop
+    return client
+
+
+def test_an_owner_start_undone_at_shutdown_whose_stop_fails_is_stopped_by_recovery(env):  # S15
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(394, "Owed", "web", container=True, files=False)
+    client, entered, release = slow_client(env, "container_start")
+    failing_stop(client)
+    c = env.serve(client=client)
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("owed", category="web", htb_id=394, has_container=True, source="htb")
+    stopper = threading.Thread(target=c.shutdown)
+    try:
+        assert env.call("container", challenge="owed", action="start", expect_instance=1)["ok"]
+        assert entered.wait(10)
+        stopper.start()
+        wait_for(lambda: c._stopping.is_set(), 5, "the shutdown")
+    finally:
+        release.set()
+    stopper.join(30)
+    assert not stopper.is_alive()
+    assert c.container_running["owed"] and env.ledger("container_stop_owed", "owed")[0]["by"] == "shutdown"
+    assert fake.calls(env.fake_path, "container_stop") == []
+    c = env.controller()
+    c._recover()  # the owner started it, but the shutdown owes its stop: recovery stops it
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [394]
+    assert not c.container_running["owed"]
+    c.shutdown()
+
+
+@pytest.mark.parametrize("cleanup", ["end_turn", "park", "no_target"])
+def test_a_failed_cleanup_stop_of_an_owner_container_is_retried_by_recovery(env, cleanup):  # S15 siblings
+    env.add_htb(395, "Sib", "web", container=True, files=False)
+    client = failing_stop(FakeClient(env.fake_path, token=Secret(CANARY)))
+    if cleanup == "no_target":
+        real = client.container_start
+        client.container_start = lambda htb_id: replace(real(htb_id), target=None)
+    c = env.controller(client=client)
+    c.store.add_challenge("sib", category="web", htb_id=395, has_container=True, source="htb")
+    turn = Turn("sib", 0, time.time(), 30, ["finish"])
+    if cleanup == "no_target":
+        assert c._start_container("sib", "owner") is False
+    else:
+        assert c._start_container("sib", "owner")
+        c._end_turn(turn, "solved") if cleanup == "end_turn" else c._park(turn)
+    assert c.container_running["sib"] and "sib" not in c.container_by
+    c.shutdown()
+    c = env.controller()
+    c._recover()
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [395]
+    assert not c.container_running["sib"]
+    c.shutdown()
+
+
+def test_recovery_leaves_a_container_the_owner_started_alone(env):  # S15 (unchanged)
+    env.add_htb(396, "Mine", "web", container=True, files=False)
+    c = env.controller()
+    c.store.add_challenge("mine", category="web", htb_id=396, has_container=True, source="htb")
+    assert c._start_container("mine", "owner")
+    c.shutdown()
+    c = env.controller()
+    c._recover()
+    assert fake.calls(env.fake_path, "container_stop") == [] and c.container_running["mine"]
+    assert not env.ledger("container_stop_owed")
+    c.shutdown()
+
+
+def test_an_owner_stop_between_attempts_and_an_overtaken_hint_end_with_the_turn(env):  # extra fixes
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("ex1", category="fin")
+    c.owner_stopped.add("ex1")  # `stop` landed after one attempt ended, before the turn's next one started
+    assert c._stop_reason("the-next-attempt", "ex1") == "owner_stopped"
+    c._next = {"challenge": "ex1", "kind": "hint", "lane": "finish", "note": "x", "attempt_id": "a-0001"}
+    c._end_turn(Turn("ex1", 0, time.time(), 30, ["finish"]), "solved")
+    assert c._next is None  # not carried into the challenge's next turn
+    c.shutdown()
