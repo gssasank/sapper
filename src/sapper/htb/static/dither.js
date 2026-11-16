@@ -95,6 +95,7 @@ const Dither = (() => {
     };
   };
 
-  return { mount, paint, repaintAll, area, fall, config(p) { Object.assign(cfg, p); repaintAll(); }, cfg };
+  const stats = () => ({ handles: reg.size, observed: owners.size });   // for leak checks
+  return { mount, paint, repaintAll, area, fall, stats, config(p) { Object.assign(cfg, p); repaintAll(); }, cfg };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Dither;

@@ -612,7 +612,7 @@ const SapperPage = (() => {
         const shape = c.windows.map(w => w.label).join('|') + (c.balance ? '$' : '') + (c.note ? 'n' : '') + (c.na ? 'x' : '');
         let M = S.meters.get(c.id);
         if (!M || M.shape !== shape) {
-          if (M) M.el.remove();
+          if (M) dropMeter(M);
           const el = mk('div', 'stat vend');
           const lbl = mk('div', 'lbl'), name = mk('span', '', c.id), src = mk('em', 'src'), vs = mk('div', 'vs');
           lbl.append(name, src); el.append(lbl, vs);
@@ -643,8 +643,11 @@ const SapperPage = (() => {
         if (M.naEl) setT(M.naEl, c.na);
         if (M.noteEl) setT(M.noteEl, c.note);
       }
-      for (const [id, M] of S.meters) if (!seen.has(id)) { M.el.remove(); S.meters.delete(id); }
+      for (const [id, M] of S.meters) if (!seen.has(id)) { dropMeter(M); S.meters.delete(id); }
+      const order = [...seen].map(id => S.meters.get(id).el);   // a rebuilt cell keeps its place (server order)
+      if (order.some((el, i) => host.children[i] !== el)) host.replaceChildren(...order);
     }
+    function dropMeter(M) { for (const R of M.rows) R.h.destroy(); M.el.remove(); }   // free the dither handles too
 
     // ── ambient bar ──
     function renderAmbient(v) {
@@ -942,7 +945,7 @@ const SapperPage = (() => {
     function renderFeed(v) {
       const cells = arr(v.feed).map(feedCells);
       setT($('feedn'), (isNum(v.feed_total) ? v.feed_total : cells.length) + ' events');
-      const key = cells.map(c => c.key).join(',') + '|' + cells.length;
+      const key = JSON.stringify(cells);   // the content, not only the keys: a remasked line must be redrawn
       if (S.K.feed === key) return;
       S.K.feed = key;
       const top = cells.reduce((m, c) => (c.seq != null && c.seq > m ? c.seq : m), -1);
@@ -975,7 +978,10 @@ const SapperPage = (() => {
       const delta = d ? S.dclock.delta() : S.vclock.delta();
       const row = obj(d ? d.row : findRow(S.view, id)) ;
       const c = rowCells(Object.assign({ id }, row), delta);
-      const live = !!(d && d.attempt_running);
+      // old data (controller down, or a failed read on the page server): greyed, marked, never shown as live
+      const old = oldState(obj(S.view)) || (d && d.stale ? oldState(d) : null);
+      const live = !!(d && d.attempt_running) && !old;
+      $('dw').classList.toggle('old', !!old);
       $('dw').style.setProperty('--c', c.color);
       const hk = id + c.color + live;
       if (S.K.dwh !== hk) {
@@ -983,7 +989,10 @@ const SapperPage = (() => {
         later(() => W.dwh.set({ color: c.color, animate: live, fn: (u, v2, x, y, w, hh, t) => u < 0.72 ? 0 : 0.95 * Math.pow((u - 0.72) / 0.28, 1.5) * (live ? 0.68 + 0.32 * Math.sin(t * 2.6 + u * 14) : 0.8) }));
       }
       setT($('w-name'), c.name); $('w-name').title = c.name; setT($('w-meta'), detailMeta(row)); setT($('w-state'), c.state);
-      setT($('w-load'), d ? (d.stale ? 'old data' : '') : S.detailNote || 'loading…');
+      const load = $('w-load');
+      setT(load, old ? old.text : d ? '' : S.detailNote || 'loading…');
+      setCls(load, old ? 'oldplate' + (old.down ? ' down' : '') : 'sub');
+      load.title = old ? old.text : '';
       const facts = detailFacts(row, delta);
       setParts($('w-facts'), facts.length ? facts : ['not started']);
       if (!d) {

@@ -223,6 +223,10 @@ canvas.d.bloom{filter:blur(6px) brightness(1.5) saturate(1.5);mix-blend-mode:plu
 #w-name{font-size:2.3rem;font-weight:700;letter-spacing:-.01em;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 #w-meta{color:var(--mute);font-size:.95rem;white-space:nowrap}
 #w-state{font-size:1.1rem}
+.dwt .oldplate{background:var(--warn);color:var(--bg);font-weight:700;font-size:.85rem;letter-spacing:.06em;padding:.15rem .6rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.dwt .oldplate.down{background:var(--bad)}
+#dw.old .dwb{filter:grayscale(1);opacity:.5}
+#dw.old .step.run i{animation:none}
 #w-x{margin-left:auto;background:var(--bg);font-size:.85rem;padding:.4rem .9rem;flex:none}
 #w-facts{margin-top:.5rem;color:var(--mute);font-size:1rem;max-width:68%;line-height:1.45;overflow-wrap:anywhere}
 #w-facts .kv{color:var(--dim)}
