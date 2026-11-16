@@ -18,6 +18,27 @@ The scenario is chosen by ``spec.model``:
   its folder and ends ``rate_limited`` with a reset time 2 s away, as a vendor usage limit
   would; after that it behaves like ``wrong-then-right``.
 
+Hack The Box scenarios (Plan 008), for the controller's tests. Each finds its flag the way a real
+agent would: a flag it "recovers" is first printed by a command whose text does not contain it
+(decoded from base64, as ``print-flag`` does), then submitted with ``sapper-submit '<flag>'``, which
+may wait for a verdict before the next command runs. ``SAPPER_FAKE_FLAG`` is the right flag.
+
+- ``htb-solve``: ``cat TARGET``, ``cat NOTES.md``, appends a line to ``NOTES.md``, prints the flag
+  from a "solver", submits it, then idles until stopped.
+- ``wrong-<n>``: as ``htb-solve``, but first prints and submits ``n`` different wrong flags.
+- ``hallucinate``: submits a flag that no command ever printed, then idles.
+- ``decoy``: greps a flag-shaped string out of the player file named in ``SAPPER_FAKE_DECOY_FILE``
+  (a sample flag inside the provided files) and submits that string, then idles.
+- ``placeholder``: submits ``HTB{fake_flag}``, then idles.
+- ``junk-burst``: prints and submits 15 different junk flags one after another, then idles.
+- ``block-after-<s>``: ``sleep <s>``, then ends as a vendor safety block does on Claude and Codex:
+  ``refused="vendor"``, ``end_reason="error"``.
+- ``limit-after-<s>``: ``sleep <s>``, then ends ``rate_limited`` with a reset time 2 s away in
+  ``notes["rate_limit_reset_at"]`` (as ``rate-limited-once``).
+- ``finish-unsolved``: lists its folder and finishes without submitting.
+- ``hang``: a command that ignores SIGTERM, so only the SIGKILL path ends it.
+- ``dump-env``: writes its environment to ``env.txt`` in its folder and finishes (leak tests).
+
 It behaves like a real adapter: each command runs in its own process group with
 ``spec.env`` added, the transcript is written to ``spec.log_dir`` one JSON line per
 event as it happens, and it returns within 10 s of ``stop`` being set.
@@ -37,10 +58,54 @@ from ..procs import stop_group
 from .base import AttemptResult, AttemptSpec
 
 IDLE = "sleep 3600"
+JUNK_BURST = 15
+FLAG_IN_FILE = r"[A-Za-z0-9_]+\{[^{}]+\}"
+
+
+def _solver(value: str) -> str:
+    """A command that prints ``value`` without containing it (decoded from base64)."""
+    return f"printf 'solver: %s\\n' \"$(printf %s '{base64.b64encode(value.encode()).decode()}' | base64 -d)\""
+
+
+def _found(value: str) -> list[str]:
+    return [_solver(value), f"sapper-submit '{value}'"]
+
+
+def _number(scenario: str, prefix: str) -> int | None:
+    rest = scenario.removeprefix(prefix)
+    return int(rest) if scenario.startswith(prefix) and rest.isdigit() else None
+
+
+def _htb_commands(scenario: str, flag: str) -> list[str] | None:
+    """The HTB scenarios' commands (module docstring), or None when ``scenario`` is not one of them."""
+    shape = flag.split("{", 1)[0] if "{" in flag else "HTB"
+    solve = ["cat TARGET || true", "cat NOTES.md || true", "echo '- fake agent: read TARGET, ran the solver' >> NOTES.md"]
+    fixed = {
+        "htb-solve": solve + _found(flag) + [IDLE],
+        "hallucinate": [f"sapper-submit '{shape}{{remembered_from_training}}'", IDLE],
+        "decoy": [f"grep -o -E '{FLAG_IN_FILE}' \"$SAPPER_FAKE_DECOY_FILE\"",
+                  f"sapper-submit \"$(grep -o -m1 -E '{FLAG_IN_FILE}' \"$SAPPER_FAKE_DECOY_FILE\" | head -n1)\"", IDLE],
+        "placeholder": ["sapper-submit 'HTB{fake_flag}'", IDLE],
+        "junk-burst": [c for i in range(JUNK_BURST) for c in _found(f"{shape}{{junk_{i:02d}}}")] + [IDLE],
+        "finish-unsolved": ["ls -la"],
+        "hang": ["trap '' TERM; while :; do sleep 1; done"],
+        "dump-env": ["env > env.txt"],
+    }
+    if scenario in fixed:
+        return fixed[scenario]
+    if (n := _number(scenario, "wrong-")) is not None:
+        return solve + [c for i in range(n) for c in _found(f"{shape}{{wrong_guess_{i}}}")] + _found(flag) + [IDLE]
+    for prefix in ("block-after-", "limit-after-"):
+        if (seconds := _number(scenario, prefix)) is not None:
+            return [f"sleep {seconds}"]
+    return None
 
 
 def _commands(scenario: str) -> list[str]:
     flag = os.environ.get("SAPPER_FAKE_FLAG", "")
+    htb = _htb_commands(scenario, flag)
+    if htb is not None:
+        return htb
     scenarios = {
         "clean": ["ls -la", "file * || true"],
         "peek-mnt": ["ls /mnt/c"],
@@ -111,9 +176,16 @@ class FakeAdapter:
                 event(type="output", text=b"".join(output).decode(errors="replace"), exit=proc.returncode)
                 if end_reason not in ("finished", "rate_limited"):
                     break
+        error = None
+        if end_reason == "finished" and _number(scenario, "block-after-") is not None:
+            end_reason, refused, error = "error", "vendor", "fake: the vendor's safeguards blocked this session"
+        elif end_reason == "finished" and _number(scenario, "limit-after-") is not None:
+            end_reason = "rate_limited"
+            notes["rate_limit_reset_at"] = str(time.time() + 2)
         return AttemptResult(
             end_reason=end_reason, started_at=started, ended_at=time.time(),
             transcript_path=transcript, commands=commands, notes=notes, refused=refused, model_resolved=models,
+            error=error, refused_evidence=error if refused == "vendor" and error else None,
         )
 
 

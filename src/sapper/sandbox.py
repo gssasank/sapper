@@ -12,11 +12,27 @@ the toolkit, the network, the Windows drives under ``/mnt``), except:
 - a private process list (``--unshare-pid``), so another attempt's working folder is not
   reachable through ``/proc/<pid>/cwd``.
 
+**Hack The Box attempts** (Plan 008; decided from the path: the run folder lies under
+``<data>/runs/htb``) also get, before the work, run and read-only binds, so that those stay
+visible however the folders nest:
+
+- ``~/.config/sapper`` (the HTB token, checker and DeepSeek keys) hidden by an empty tmpfs, when it
+  exists (nothing is created on the host), and ``~/.t3`` (T3 Code's threads and worktrees) likewise;
+- ``/mnt`` hidden (the Windows drives and their programs), with ``/mnt/wsl`` shown again read-only:
+  ``/etc/resolv.conf`` links into it, so DNS needs it;
+- the Windows interop route closed: ``/run/WSL`` empty and ``WSL_INTEROP`` unset, so ``wsl.exe``
+  cannot start a process outside the view;
+- the controller checkout (the repository this code runs from) shown read-only, also when it lies
+  under ``~/.t3``.
+
+Every other attempt's view is unchanged.
+
 The agent keeps its user id. Nothing here changes the prompt or the after-the-fact audit.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -37,6 +53,38 @@ def tmp_dir(spec: AttemptSpec) -> Path:
     return spec.workdir.with_name(spec.workdir.name + ".tmp")
 
 
+def is_htb_run(run_dir: Path) -> bool:
+    """True when ``run_dir`` lies under ``<data>/runs/htb``: a Hack The Box attempt (Plan 008)."""
+    root = os.path.realpath(paths.data_dir() / "runs" / "htb")
+    return os.path.realpath(run_dir).startswith(root + os.sep)
+
+
+def checkout() -> Path | None:
+    """The repository this code runs from (the folder holding ``src/sapper``), or None if it is not a checkout."""
+    root = Path(__file__).resolve().parents[2]
+    return root if (root / "src" / "sapper").is_dir() and (root / "pyproject.toml").is_file() else None
+
+
+def htb_masks() -> list[str]:
+    """The extra ``bwrap`` options of a Hack The Box attempt's view, in order (see the module docstring)."""
+    home = Path.home()
+    argv: list[str] = []
+    for folder in (home / ".config" / "sapper", home / ".t3"):
+        if folder.is_dir():
+            argv += ["--tmpfs", str(folder)]
+    if Path("/mnt").is_dir():
+        argv += ["--tmpfs", "/mnt"]
+        if Path("/mnt/wsl").is_dir():
+            argv += ["--ro-bind", "/mnt/wsl", "/mnt/wsl"]
+    if Path("/run/WSL").is_dir():
+        argv += ["--tmpfs", "/run/WSL"]
+    argv += ["--unsetenv", "WSL_INTEROP"]
+    repo = checkout()
+    if repo is not None:
+        argv += ["--ro-bind", str(repo), str(repo)]
+    return argv
+
+
 def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Path, ...] = ()) -> list[str]:
     """The ``bwrap`` argv to put in front of a vendor CLI's argv.
 
@@ -46,6 +94,7 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
     folder when its subagents are on: this attempt's session, and no earlier one).
     A tool-study attempt's kit (``spec.kit.read_only``: the kit folder, sapper's call recorders)
     is shown read-only too: under a frozen evaluation it lives inside the data folder.
+    A Hack The Box attempt (``is_htb_run``) also gets ``htb_masks``, before the work and run binds.
     """
     bwrap = bwrap_path()
     if bwrap is None:
@@ -56,8 +105,10 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
     argv = [bwrap, "--dev-bind", "/", "/",
             "--unshare-pid", "--proc", "/proc",
             "--bind", str(tmp), "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
-            "--tmpfs", str(paths.data_dir()),
-            "--bind", str(workdir), str(workdir), "--bind", str(run_dir), str(run_dir)]
+            "--tmpfs", str(paths.data_dir())]
+    if is_htb_run(run_dir):
+        argv += htb_masks()
+    argv += ["--bind", str(workdir), str(workdir), "--bind", str(run_dir), str(run_dir)]
     for path in read_only + (spec.kit.read_only if spec.kit else ()):
         argv += ["--ro-bind", str(path), str(path)]
     for path in private:

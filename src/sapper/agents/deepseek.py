@@ -169,7 +169,7 @@ class DeepSeekAdapter:
         # The launcher records its pid, then refuses to start dsh once this file exists, so a
         # launch racing with this cleanup either never starts or is already visible to the kill.
         (log_dir / "dsh.cancel").touch()
-        _kill_attempt(_read_pid(pid_file), marker)
+        _kill_attempt(_read_pid(pid_file, marker), marker)
         drained = done.wait(DRAIN_S)
         durable_ok = rec.merge_session_log(dsh_home, session_id)
         rec.close()
@@ -469,13 +469,24 @@ def _write_launcher(log_dir: Path, dsh_command: list[str], pid_file: Path) -> Pa
     return launcher
 
 
-def _read_pid(pid_file: Path) -> int | None:
-    """dsh's pid, which is also its process group id. Never our own group."""
+def _read_pid(pid_file: Path, marker: str) -> int | None:
+    """dsh's pid, which is also its process group id. Never our own group.
+
+    The file lies in the worker-writable log folder, so the pid counts only if that process carries
+    this attempt's marker; otherwise None, and the marker scan alone does the cleanup."""
     try:
         pid = int(pid_file.read_text().strip())
     except (OSError, ValueError):
         return None
-    return None if pid <= 1 or pid == os.getpgrp() else pid
+    if pid <= 1 or pid == os.getpgrp():
+        return None
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            if f"{MARKER_VAR}={marker}".encode() in f.read().split(b"\0"):
+                return pid
+    except OSError:
+        pass
+    return None
 
 
 def _live_targets(pgid: int | None, marker: str) -> set[int]:
