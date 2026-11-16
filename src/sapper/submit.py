@@ -10,12 +10,39 @@ variables named like ``*TOKEN*`` from its shell). The runner also imports it.
 to the attempt's ``submissions.jsonl`` before printing. The line holds the flag's
 SHA-256, never the flag. A rate limit, a server error or a network failure is an
 error, never ``incorrect``.
+
+**Hack The Box mode** (Plan 008; the config has an ``htb`` entry: ``{"candidates": <path>,
+"verdicts": <path>, "wait_s": <seconds>}``, both paths in ``<run dir>/htb/``). Nothing is checked
+here; the controller's flag gate decides.
+
+- ``sapper-submit '<flag>'``: an empty value, more than one line, or more than 512 bytes is refused
+  with ``error: <reason>, retry`` (surrounding whitespace is stripped first). Otherwise one locked,
+  fsynced line ``{"request_id": <32 hex>, "flag": <value>, "at": <unix time>}`` is appended to the
+  candidates file (mode 0600); this file is the only place the value is written. Then the verdicts
+  file is read every 0.2 s for up to ``wait_s`` seconds for an entry under this ``request_id``.
+- **Verdicts file contract** (written by the controller, never by this script): one JSON object
+  keyed by request id::
+
+      {"<request_id>": {"flag_id": "F7", "status": "<status>", "final": true|false,
+                        "message": "<one line to print>"}}
+
+  An entry with ``"final": true`` → its ``message`` is printed and the script exits 0 at once. When
+  the wait runs out → the message of the non-final entry if there is one, else ``pending: recorded,
+  not checked yet; run: sapper-submit --check``; exit 0. A missing, unreadable or garbled verdicts
+  file (or an entry that is not an object) counts as "no entry yet". Only the first line of a
+  message is printed (cut at 500 characters; the ``status`` when the message is empty).
+- ``sapper-submit --check [FLAG_ID]``: the current ``message`` of that flag id, or, with no id, one
+  line ``<flag_id>: <message>`` per flag id in the file (this attempt's); ``no verdict yet`` when
+  there is none. Exit 0.
+
+No flag value is ever printed.
 """
 
 import fcntl
 import hashlib
 import json
 import os
+import stat
 import sys
 import time
 import urllib.error
@@ -26,6 +53,11 @@ import uuid
 HTTP_TIMEOUT_S = 10
 ATTEMPTS = 3          # tries per check, all with the same request id
 MAX_WAIT_S = 10       # longest Retry-After honoured between tries
+HTB_MAX_FLAG_BYTES = 512
+HTB_POLL_S = 0.2
+HTB_MAX_VERDICTS_BYTES = 1 << 20
+HTB_MAX_MESSAGE = 500
+HTB_PENDING = "pending: recorded, not checked yet; run: sapper-submit --check"
 
 
 class Unavailable(Exception):
@@ -116,8 +148,92 @@ def append_record(path, record):
         os.close(fd)
 
 
+def _htb_verdicts(path):
+    """The verdicts file as a dict; ``{}`` when it is missing, unreadable, too large or garbled."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return {}
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return {}
+        data = os.read(fd, HTB_MAX_VERDICTS_BYTES + 1)
+    except OSError:
+        return {}
+    finally:
+        os.close(fd)
+    if len(data) > HTB_MAX_VERDICTS_BYTES:
+        return {}
+    try:
+        verdicts = json.loads(data)
+    except ValueError:
+        return {}
+    return verdicts if isinstance(verdicts, dict) else {}
+
+
+def _htb_message(entry):
+    lines = str(entry.get("message") or entry.get("status") or "").splitlines()
+    return (lines[0] if lines else "")[:HTB_MAX_MESSAGE]
+
+
+def _htb_check(htb, flag_id):
+    latest = {}  # flag id -> message, the last entry in the file winning
+    for request_id, entry in _htb_verdicts(htb["verdicts"]).items():
+        if isinstance(entry, dict):
+            latest[str(entry.get("flag_id") or request_id[:8])] = _htb_message(entry)
+    if flag_id is not None:
+        print(latest.get(flag_id, "no verdict yet"))
+    elif latest:
+        for key, message in latest.items():
+            print(f"{key}: {message}")
+    else:
+        print("no verdict yet")
+    return 0
+
+
+def htb_main(config, argv):
+    """``sapper-submit`` for a Hack The Box attempt; see the module docstring."""
+    htb = config["htb"]
+    if len(argv) in (2, 3) and argv[1] == "--check":
+        return _htb_check(htb, argv[2] if len(argv) == 3 else None)
+    if len(argv) != 2:
+        print("error: usage is sapper-submit '<flag>' (or sapper-submit --check [FLAG_ID]), retry")
+        return 2
+    flag = argv[1].strip()
+    problem = None
+    if not flag:
+        problem = "the flag is empty"
+    elif "\n" in flag or "\r" in flag:
+        problem = "the flag must be one line"
+    elif len(flag.encode(errors="surrogateescape")) > HTB_MAX_FLAG_BYTES:
+        problem = f"the flag is longer than {HTB_MAX_FLAG_BYTES} bytes"
+    if problem:
+        print(f"error: {problem}, retry")
+        return 2
+    request_id = uuid.uuid4().hex
+    try:
+        append_record(htb["candidates"], {"request_id": request_id, "flag": flag, "at": time.time()})
+    except (OSError, UnicodeError) as error:
+        print(f"error: the flag could not be recorded ({type(error).__name__}), retry")
+        return 1
+    deadline = time.monotonic() + float(htb.get("wait_s") or 0)
+    while True:
+        entry = _htb_verdicts(htb["verdicts"]).get(request_id)
+        entry = entry if isinstance(entry, dict) else None
+        if entry is not None and entry.get("final") is True:
+            print(_htb_message(entry))
+            return 0
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(HTB_POLL_S)
+    print(_htb_message(entry) if entry is not None and _htb_message(entry) else HTB_PENDING)
+    return 0
+
+
 def main(config, argv):
     """Entry point of the per-attempt ``sapper-submit`` script. ``config`` is written in by the runner."""
+    if config.get("htb"):
+        return htb_main(config, argv)
     if len(argv) != 2 or not argv[1].strip():
         print("error: usage is sapper-submit '<flag>', retry")
         return 2

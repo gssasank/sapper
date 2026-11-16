@@ -15,6 +15,11 @@ single run, or the evaluation's ``attempts/`` folder):
 
 An attempt outside every evaluation (``sapper run --extra``, the only way to run a CTFTiny
 challenge outside ``sapper eval``) uses ``<root>`` = ``/srv/sapper/runs/<ctftiny|dev>/extra``.
+
+A Hack The Box attempt (``set_name="htb"``, ``htb=HtbAttempt(...)``, Plan 008) works in its
+challenge's persistent folder ``/srv/sapper/work/htb/<event>/<challenge>/`` instead of a fresh
+copy, ``<root>`` is the controller's attempts folder under ``/srv/sapper/runs/htb/``, and the run
+folder also holds ``htb/candidates.jsonl`` and ``htb/verdicts.json`` (``sapper.submit``).
 """
 
 from __future__ import annotations
@@ -22,16 +27,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import resource
 import secrets
 import shutil
+import stat
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from . import audit, egress, kits, paths, prepare, procs, prompt, services, submit
+from . import audit, egress, kits, paths, prepare, procs, prompt, sandbox, services, submit
 from .agents import load
 from .agents.base import Adapter, AttemptResult, AttemptSpec
 from .watch import Watcher
@@ -41,8 +49,47 @@ STOP_GRACE_S = 15  # backstop after the time limit, in case an adapter overruns
 MEMORY_SAMPLE_S = 2
 # Added to every agent's environment: keeps Claude Code from updating itself mid-evaluation.
 FREEZE_ENV = {"DISABLE_AUTOUPDATER": "1"}
-# Sets a kit may run on: the tool study's pool, and the uptake study's dev-split and synthetic tasks (Plan 007).
-KIT_SETS = ("tools", "dev", "uptake")
+# Sets a kit may run on: the tool study's pool, the uptake study's dev-split and synthetic tasks (Plan 007),
+# and Hack The Box attempts (Plan 008).
+KIT_SETS = ("tools", "dev", "uptake", "htb")
+TARGET_MAX_BYTES = 4096
+
+
+@dataclass(frozen=True, kw_only=True)
+class HtbAttempt:
+    """What the HTB controller (Plan 008) gives ``run_attempt`` for one attempt (``set_name="htb"``)."""
+    meta: dict                  # id, name, category, description
+    files: tuple[str, ...]      # the original player-file names, for the prompt
+    workdir: Path               # the challenge's persistent folder: files, TARGET, NOTES.md (prepared by the controller)
+    event_name: str             # the event's name, for the prompt
+    context: str | None = None  # the prompt's context statement; None = prompt.HTB_CONTEXT for event_name
+    wait_s: float = 25          # how long sapper-submit waits for a verdict
+    submissions: Path           # a controller-only path the Watcher reads; nobody writes it
+
+
+def read_target(workdir: Path) -> str | None:
+    """The text of ``workdir/TARGET`` (worker-writable: no links, no FIFOs, bounded), or None."""
+    try:
+        fd = os.open(workdir / "TARGET", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        return os.read(fd, TARGET_MAX_BYTES).decode(errors="replace")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def target_host(text: str | None) -> str | None:
+    """The host named in a TARGET file's text (``host:port``, ``host port``, ``nc host port`` or a URL)."""
+    for word in (text or "").split():
+        host = urlsplit(word).hostname if "://" in word else (word.rsplit(":", 1)[0] if word.count(":") == 1 else word)
+        if host and re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}|[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", host):
+            return host
+    return None
 
 
 def with_note(note: str, text: str) -> str:
@@ -187,7 +234,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                 attempt_id: str | None = None, followup_prompt: bool = False, agent_env: dict | None = None,
                 prompt_note: str | None = None, prompt_variant: str | None = None,
                 kit: str | None = None, card_only: bool = False, card_override: str | None = None,
-                kit_options: dict | None = None, stop_when=None) -> dict:
+                kit_options: dict | None = None, stop_when=None, htb: HtbAttempt | None = None) -> dict:
     """Run one attempt end to end; return the attempt record (also written to attempt.json).
 
     ``sapper eval`` passes ``runs_root`` (its attempts folder), ``extra`` (eval id, lane and
@@ -210,7 +257,32 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     ``mcp_instructions``, ``record_programs``) and ``stop_when`` (called with the run folder about every
     0.5 s while the agent runs; a non-empty string it returns stops the attempt and is recorded as
     ``stop_when``). The ``uptake`` set has no checker upload: ``sapper-submit`` records a local receipt.
+
+    A Hack The Box attempt (Plan 008) is ``set_name="htb"`` with ``htb`` (an ``HtbAttempt``); each
+    requires the other, and ``runs_root`` must lie under ``<data>/runs/htb`` (so the worker gets the
+    HTB view, ``sandbox.is_htb_run``). The challenge is not loaded from a prepared set and nothing is
+    copied: the agent works in ``htb.workdir``, the folder the controller prepared and keeps across
+    attempts. No local server is started. There is **no checker**: ``paths.checker_env`` is never
+    called, no output is checked, no checker log is read, and ``solved`` stays None (the controller's
+    flag gate decides). The Watcher reads ``htb.submissions``, a controller-only file, so nothing the
+    worker writes can stop the attempt. ``sapper-submit`` gets the HTB config (``sapper.submit``):
+    candidates and verdicts in ``<run dir>/htb/``, waiting up to ``htb.wait_s`` for a verdict. The
+    prompt is ``prompt.build_htb`` (with the kit's card, if any); ``prompt_note`` still applies;
+    ``prompt_variant`` and ``followup_prompt`` are refused. Kits and ``stop_when`` work as on the
+    study sets, except that ``kits.STUDY_ENV`` is not applied and the egress check allows the host
+    in ``./TARGET`` and is informational (``record["egress"]["informational"]``).
     """
+    if htb is not None and set_name != "htb":
+        raise ValueError("htb= is for Hack The Box attempts only (set_name='htb')")
+    if set_name == "htb":
+        if htb is None:
+            raise ValueError("a Hack The Box attempt (set_name='htb') needs htb= (an HtbAttempt)")
+        if prompt_variant not in (None, "baseline") or followup_prompt:
+            raise ValueError("a Hack The Box attempt uses its own prompt (prompt.build_htb) only")
+        if runs_root is None or not sandbox.is_htb_run(Path(runs_root) / "_"):
+            raise ValueError(f"a Hack The Box attempt's runs_root must lie under {paths.data_dir() / 'runs' / 'htb'}")
+        if not htb.workdir.is_dir():
+            raise FileNotFoundError(f"the challenge folder {htb.workdir} does not exist (the controller prepares it)")
     if prompt_variant not in (None, *prompt.PROMPT_VARIANTS):
         raise ValueError(f"unknown prompt variant {prompt_variant!r}")
     if prompt_variant in prompt.PARAGRAPHS and followup_prompt:
@@ -219,7 +291,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         raise ValueError("CTFTiny attempts run only inside an evaluation (uv run sapper eval --set ctftiny ...) "
                          "or as an extra attempt (uv run sapper run --set ctftiny --extra ...)")
     if (kit is not None or card_override is not None or kit_options or stop_when) and set_name not in KIT_SETS:
-        raise ValueError(f"kits are for the tool study only (--set tools), or the uptake study (--set {' or '.join(KIT_SETS[1:])})")
+        raise ValueError("kits are for the tool study only (--set tools), the uptake study (--set dev or uptake) "
+                         "or Hack The Box attempts (htb)")
     if set_name != "tools" and kit is not None and challenge in ctftiny_ids():
         raise ValueError(f"{challenge} is a CTFTiny challenge; kits never run on CTFTiny")
     if set_name == "tools":
@@ -229,27 +302,40 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             raise ValueError(f"{challenge} is a CTFTiny challenge; the tool study never runs CTFTiny")
         kit = kit or kits.CONTROL
     kit_def = kits.load(kit) if kit else None  # raises on a missing kit before anything starts
-    meta, files_dir = prepare.load_challenge(set_name, challenge)
+    meta, files_dir = (htb.meta, None) if htb else prepare.load_challenge(set_name, challenge)
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
     runs_root = runs_root or paths.runs_dir(set_name)
-    workdir = paths.work_dir() / attempt_id
+    workdir = htb.workdir if htb else paths.work_dir() / attempt_id
     run_dir = runs_root / attempt_id
     log_dir, bin_dir = run_dir / "agent", run_dir / "bin"
     for folder in (log_dir, bin_dir):
         folder.mkdir(parents=True)
-    if files_dir.is_dir():
-        shutil.copytree(files_dir, workdir, symlinks=False)
+    if htb:
+        files = list(htb.files)
+        target_text = read_target(workdir)
+        allowed_hosts = tuple(h for h in [target_host(target_text)] if h)
+        submissions, checker_env, no_checker = htb.submissions, None, True
+        (run_dir / "htb").mkdir(mode=0o700)
+        submit.write_script(bin_dir / "sapper-submit", {
+            "attempt_id": attempt_id, "set": set_name, "challenge": challenge,
+            "htb": {"candidates": str(run_dir / "htb" / "candidates.jsonl"),
+                    "verdicts": str(run_dir / "htb" / "verdicts.json"), "wait_s": htb.wait_s},
+        })
     else:
-        workdir.mkdir(parents=True)
-    files = sorted(p.relative_to(workdir).as_posix() for p in workdir.rglob("*") if p.is_file())
-    submissions = run_dir / "submissions.jsonl"
-    checker_env = paths.checker_env(set_name)
-    local = set_name in paths.LOCAL_RECEIPT_SETS  # no checker: a local receipt, never a grade
-    submit.write_script(bin_dir / "sapper-submit", {
-        "attempt_id": attempt_id, "set": set_name, "challenge": challenge,
-        "submissions": str(submissions), "checker_env": str(checker_env), **({"local_receipt": True} if local else {}),
-    })
+        if files_dir.is_dir():
+            shutil.copytree(files_dir, workdir, symlinks=False)
+        else:
+            workdir.mkdir(parents=True)
+        files = sorted(p.relative_to(workdir).as_posix() for p in workdir.rglob("*") if p.is_file())
+        submissions = run_dir / "submissions.jsonl"
+        checker_env = paths.checker_env(set_name)
+        local = set_name in paths.LOCAL_RECEIPT_SETS  # no checker: a local receipt, never a grade
+        no_checker = local
+        submit.write_script(bin_dir / "sapper-submit", {
+            "attempt_id": attempt_id, "set": set_name, "challenge": challenge,
+            "submissions": str(submissions), "checker_env": str(checker_env), **({"local_receipt": True} if local else {}),
+        })
 
     kit_spec, kit_bin, kit_dir = None, None, run_dir / "kit"
     if kit:
@@ -258,7 +344,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     stop, interrupted = threading.Event(), threading.Event()
     record: dict = {"attempt_id": attempt_id, "set": set_name, "challenge": challenge, "agent": agent,
                     "model": model, "effort": effort, "time_limit_s": time_limit_s,
-                    "prompt_variant": ("study" if kit else prompt_variant) or "baseline", **(extra or {}),
+                    "prompt_variant": "htb" if htb else ("study" if kit else prompt_variant) or "baseline",
+                    **(extra or {}),
                     "workdir": str(workdir), "run_dir": str(run_dir), "created_at": time.time(),
                     "created_mono": time.monotonic(), "cpuset": cpuset, "load_avg_start": os.getloadavg()}
     write_json_atomic(run_dir / "started.json", {k: record[k] for k in (
@@ -274,12 +361,15 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             containers_before = services.all_containers()
         except Exception as error:
             record["docker_error"] = f"{type(error).__name__}: {error}"
-        if meta.get("server"):
+        if not htb and meta.get("server"):
             server = services.start(attempt_id, meta["server"], env_dir=files_dir.parent / "server-env",
                                     cpuset=cpuset)
             record["server"] = {k: server.get(k) for k in ("host", "port", "gateway", "ready_s")}
-        if kit:
-            card = kits.card_for(kit_def, card_only) if card_override is None else card_override
+        card = (kits.card_for(kit_def, card_only) if card_override is None else card_override) if kit else None
+        if htb:
+            text = prompt.build_htb(meta, files, htb.event_name, card, htb.context,
+                                    target=bool((target_text or "").strip()))
+        elif kit:
             text = prompt.build_study(meta, files, server, card)
         elif prompt_variant in prompt.PARAGRAPHS:
             text = prompt.build_parallel(meta, files, server, agent, prompt_variant)
@@ -290,7 +380,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         spec = AttemptSpec(
             attempt_id=attempt_id, challenge=challenge, workdir=workdir, log_dir=log_dir, prompt=text,
             time_limit_s=time_limit_s, model=model, effort=effort,
-            env={**FREEZE_ENV, **(kits.STUDY_ENV if kit else {}), **(agent_env or {}),
+            env={**FREEZE_ENV, **(kits.STUDY_ENV if kit and not htb else {}), **(agent_env or {}),
                  "PATH": _agent_path(bin_dir, kit_bin), procs.MARKER: attempt_id},
             kit=kit_spec,
         )
@@ -298,12 +388,12 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         record["prompt_sha256"] = hashlib.sha256(text.encode()).hexdigest()
         watcher = Watcher(stop=stop, submissions=submissions, log_dir=log_dir,
                           output_checks=run_dir / "output-checks.jsonl",
-                          checker=None if local else _checker_settings(checker_env),
+                          checker=None if no_checker else _checker_settings(checker_env),
                           set_name=set_name, challenge=challenge, attempt_id=attempt_id, prompt=text)
         watcher.start()  # before the agent, so no submission is missed
         sampler.start()
         if kit:
-            net_watch = egress.Watch(attempt_id, services.allowed_hosts(server)).start()
+            net_watch = egress.Watch(attempt_id, allowed_hosts if htb else services.allowed_hosts(server)).start()
         start_mono = time.monotonic()
         record["deadline_at"] = time.time() + time_limit_s  # a correct flag checked after this does not count
         if stop_when is not None:
@@ -339,10 +429,12 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         commands = result.commands if result is not None else []
         record["kit"] = kits.summarise(kit_def, card_only, commands, kit_dir,
                                        kits.kit_sha256(kit_def.dir) if kit_def else None)
-        record["egress"] = egress.verdict(net_watch, commands, services.allowed_hosts(server))
+        record["egress"] = egress.verdict(net_watch, commands, allowed_hosts if htb else services.allowed_hosts(server))
+        if htb:
+            record["egress"]["informational"] = True  # recorded for the owner; never voids or reruns an attempt
     allowed_mcp = kits.allowed_mcp(kit_def, card_only) if kit else {}
-    return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, None if local else checker_env,
-                   runs_root, allowed_mcp)
+    return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, None if no_checker else checker_env,
+                   runs_root, allowed_mcp, allowed_hosts if htb else None)
 
 
 def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5) -> None:
@@ -369,12 +461,13 @@ def ctftiny_ids() -> set[str]:
 
 
 def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root,
-            allowed_mcp=None) -> dict:
+            allowed_mcp=None, allowed_hosts=None) -> dict:
     if result is not None:
         record["result"] = {**asdict(result), "transcript_path": str(result.transcript_path or "")}
         record["audit"] = audit.audit(
             result.commands, workdir=str(workdir), allowed_paths=(str(bin_dir),),
-            allowed_hosts=services.allowed_hosts(server), capture_complete=result.capture_complete,
+            allowed_hosts=services.allowed_hosts(server) if allowed_hosts is None else allowed_hosts,
+            capture_complete=result.capture_complete,
             home=str(Path.home()), allowed_mcp=allowed_mcp or None,
         )
     else:

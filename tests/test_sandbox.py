@@ -47,3 +47,158 @@ def test_inside_the_view(tmp_path, monkeypatch):
         pwd; ls /proc | grep -c '^[0-9]'"""], capture_output=True, text=True, check=True).stdout.split()
     assert out[0] == "a1" and out[1] == "no-benchmarks" and out[2] == str(spec.workdir) and int(out[3]) < 10
     assert (tmp_path / "data" / "work" / "a1.tmp" / "mine").is_file()
+
+
+# ---------------------------------------------------------------- Hack The Box views (Plan 008)
+
+needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0], reason="bwrap cannot run here")
+WSL_EXE = Path("/mnt/c/Windows/System32/wsl.exe")
+
+
+def htb_spec_in(root: Path) -> AttemptSpec:
+    work, logs = root / "work" / "htb" / "ev" / "web-1", root / "runs" / "htb" / "ev" / "attempts" / "a1" / "agent"
+    work.mkdir(parents=True)
+    logs.mkdir(parents=True)
+    return AttemptSpec("a1", "web-1", work, logs, "p", 60, "m")
+
+
+def fake_home(tmp_path: Path, monkeypatch, sapper_config: bool = True) -> Path:
+    home = tmp_path / "home"
+    (home / ".config").mkdir(parents=True)
+    if sapper_config:
+        (home / ".config" / "sapper").mkdir()
+        (home / ".config" / "sapper" / "htb-mcp-token").write_text("canary-not-a-token\n")
+    (home / ".t3").mkdir()
+    (home / ".t3" / "thread.txt").write_text("a T3 thread\n")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def index_of(argv: list[str], *items: str) -> int:
+    for i in range(len(argv) - len(items) + 1):
+        if tuple(argv[i:i + len(items)]) == items:
+            return i
+    raise AssertionError(f"{items} not in {argv}")
+
+
+def test_wrap_argv_outside_htb_is_unchanged(tmp_path, monkeypatch):
+    fake_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")
+    socket = tmp_path / "docker.sock"
+    socket.touch()
+    monkeypatch.setattr(sandbox, "DOCKER_SOCKETS", (str(socket),))
+    spec = spec_in(tmp_path / "data")
+    work, run = str(spec.workdir), str(spec.log_dir.parent)
+    assert sandbox.wrap(spec, read_only=(Path("/opt/runtime"),), private=(Path("/priv"),)) == [
+        "/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc",
+        "--bind", work + ".tmp", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
+        "--tmpfs", str(tmp_path / "data"), "--bind", work, work, "--bind", run, run,
+        "--ro-bind", "/opt/runtime", "/opt/runtime", "--tmpfs", "/priv", "--ro-bind", "/dev/null", str(socket),
+        "--chdir", work, "--"]
+
+
+def test_wrap_argv_htb_masks_and_their_order(tmp_path, monkeypatch):
+    home = fake_home(tmp_path, monkeypatch)
+    data = tmp_path / "data"
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(data))
+    monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")
+    spec = htb_spec_in(data)
+    assert sandbox.is_htb_run(spec.log_dir.parent) and not sandbox.is_htb_run(data / "runs" / "dev" / "a1")
+    argv = sandbox.wrap(spec, read_only=(Path("/opt/runtime"),))
+    work, run = str(spec.workdir), str(spec.log_dir.parent)
+    repo = sandbox.checkout()
+    assert repo is not None and (repo / "src" / "sapper" / "sandbox.py").is_file()
+    data_mask = index_of(argv, "--tmpfs", str(data))
+    masks = [index_of(argv, "--tmpfs", str(home / ".config" / "sapper")), index_of(argv, "--tmpfs", str(home / ".t3")),
+             index_of(argv, "--unsetenv", "WSL_INTEROP")]
+    if Path("/mnt").is_dir():
+        masks.append(index_of(argv, "--tmpfs", "/mnt"))
+        if Path("/mnt/wsl").is_dir():
+            assert index_of(argv, "--ro-bind", "/mnt/wsl", "/mnt/wsl") > index_of(argv, "--tmpfs", "/mnt")
+    if Path("/run/WSL").is_dir():
+        masks.append(index_of(argv, "--tmpfs", "/run/WSL"))
+    checkout = index_of(argv, "--ro-bind", str(repo), str(repo))
+    binds = [index_of(argv, "--bind", work, work), index_of(argv, "--bind", run, run),
+             index_of(argv, "--ro-bind", "/opt/runtime", "/opt/runtime")]
+    assert data_mask < min(masks) and max(masks) < checkout < min(binds)
+    assert argv[-3:] == ["--chdir", work, "--"]
+    no_config = tmp_path / "other-home"
+    (no_config / ".config").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(no_config))
+    argv = sandbox.wrap(spec)
+    assert str(no_config / ".config" / "sapper") not in argv and str(no_config / ".t3") not in argv
+    assert not (no_config / ".config" / "sapper").exists()
+
+
+@needs_bwrap
+def test_inside_an_htb_view(tmp_path, monkeypatch):
+    home = fake_home(tmp_path, monkeypatch)
+    data = tmp_path / "data"
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(data))
+    monkeypatch.setenv("WSL_INTEROP", "/run/WSL/1_interop")
+    spec = htb_spec_in(data)
+    repo = sandbox.checkout()
+    probe = repo / ".sapper-read-only-probe"
+    script = f"""
+        echo config=$(ls -A {home}/.config/sapper | wc -l)
+        echo t3=$(ls -A {home}/.t3 | wc -l)
+        echo mnt=$(ls -A /mnt | tr '\\n' ,)
+        echo runwsl=$(ls -A /run/WSL 2>/dev/null | wc -l)
+        echo interop=${{WSL_INTEROP-unset}}
+        touch {spec.workdir}/w && echo work=writable
+        touch {spec.log_dir.parent}/r && echo run=writable
+        touch {probe} 2>/dev/null && echo repo=writable || echo repo=read-only
+        test -r {repo}/pyproject.toml && echo repo-readable=yes
+        head -c 1 /etc/resolv.conf >/dev/null && echo dns=readable
+        test -e /mnt/c && echo mnt-c=visible || echo mnt-c=hidden
+    """
+    try:
+        out = subprocess.run(sandbox.wrap(spec) + ["bash", "-c", script], capture_output=True, text=True, check=True)
+    finally:
+        probe.unlink(missing_ok=True)
+    got = dict(line.split("=", 1) for line in out.stdout.split())
+    assert got["config"] == "0" and got["t3"] == "0"  # the token and T3's folder are not there
+    assert got["mnt"] in ("", "wsl,") and got["mnt-c"] == "hidden"
+    assert got["runwsl"] == "0" and got["interop"] == "unset"
+    assert got["work"] == "writable" and got["run"] == "writable" and (spec.workdir / "w").is_file()
+    assert got["repo"] == "read-only" and got["repo-readable"] == "yes"
+    assert got["dns"] == "readable"
+
+
+@needs_bwrap
+def test_htb_view_nests_under_a_masked_folder(tmp_path, monkeypatch):
+    """A checkout and the data folder both under ~/.t3: the checkout stays read-only, the work and run folders writable."""
+    home = fake_home(tmp_path, monkeypatch, sapper_config=False)
+    repo = home / ".t3" / "worktrees" / "sapper"
+    (repo / "src" / "sapper").mkdir(parents=True)
+    (repo / "marker").write_text("checkout\n")
+    monkeypatch.setattr(sandbox, "checkout", lambda: repo)
+    data = home / ".t3" / "data"
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(data))
+    spec = htb_spec_in(data)
+    out = subprocess.run(sandbox.wrap(spec) + ["bash", "-c", f"""
+        cat {repo}/marker
+        test -e {home}/.t3/thread.txt && echo thread=visible || echo thread=hidden
+        touch {repo}/x 2>/dev/null && echo repo=writable || echo repo=read-only
+        touch {spec.workdir}/w {spec.log_dir.parent}/r && echo binds=writable
+    """], capture_output=True, text=True, check=True).stdout.split()
+    assert out == ["checkout", "thread=hidden", "repo=read-only", "binds=writable"]
+    assert not (home / ".config" / "sapper").exists()  # nothing was created on the host
+
+
+@needs_bwrap
+@pytest.mark.skipif(not WSL_EXE.is_file(), reason="no wsl.exe here (not WSL, or the Windows drive is not mounted)")
+def test_interop_blocked(tmp_path, monkeypatch):
+    fake_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    spec = htb_spec_in(tmp_path / "data")
+    exe = spec.workdir / "wsl.exe"  # a copy inside the view, since /mnt is hidden there
+    shutil.copy(WSL_EXE, exe)
+    outside = subprocess.run([str(exe), "--version"], capture_output=True, timeout=60)
+    if outside.returncode != 0:
+        pytest.skip("WSL interop does not work here even outside the view")
+    inside = subprocess.run(sandbox.wrap(spec) + [str(exe), "--version"], capture_output=True, timeout=60)
+    assert inside.returncode != 0
+    hidden = subprocess.run(sandbox.wrap(spec) + ["test", "-e", str(WSL_EXE)], capture_output=True, timeout=60)
+    assert hidden.returncode == 1

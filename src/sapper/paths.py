@@ -27,6 +27,16 @@ def runs_dir(set_name: str = "dev") -> Path:
     return data_dir() / "runs" / (set_name if set_name in ("ctftiny", "tools") else "dev")
 
 
+def htb_dir(event: str) -> Path:
+    """One Hack The Box event's controller folder (Plan 008): ``runs/htb/<event>``."""
+    return data_dir() / "runs" / "htb" / event
+
+
+def htb_work_dir(event: str, challenge: str) -> Path:
+    """An HTB challenge's work folder, kept across its attempts: ``work/htb/<event>/<challenge>``."""
+    return data_dir() / "work" / "htb" / event / challenge
+
+
 def config_dir() -> Path:
     return Path.home() / ".config" / "sapper"
 
