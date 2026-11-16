@@ -1139,3 +1139,39 @@ def test_retry_hint_capped_from_header(stubs):
         stub.retry_header = value.encode()
         result = client.submit(101, "HTB{x}")
         assert (result.outcome, result.kind) == ("unknown", "no_reply") and result.retry_after == expected, (value, result)
+
+
+# Hints no client method may raise on: none is usable. A number too large for a float is no hint, as infinity is.
+ODD_HINTS = [10**400, "1" + "0" * 400, -10**400, [7], {"s": 7}, b"7", "", "   "]
+
+
+def test_odd_retry_hint_never_raises(stubs):
+    for value in ODD_HINTS:
+        assert hc.retry_after_seconds(value) is None, value
+    # In a 429 error object (bytes cannot travel in JSON, so only the call above sees b"7").
+    box = {}
+    client = real(stubs(refusing_tools(box)).url, team_id=7)
+    for value in ODD_HINTS:
+        if isinstance(value, bytes):
+            continue
+        box["body"] = {"error": "slow down", "status_code": 429, "retry_after": value}
+        result = client.submit(101, "HTB{x}")
+        assert (result.outcome, result.kind, result.retry_after) == ("unknown", "no_reply", None), (value, result)
+        with pytest.raises(hc.ErrorReply) as caught:
+            client.details(1)
+        assert caught.value.retry_after is None, value
+    # In the Retry-After header of a 429 (a header is text: the number's digits, an empty or blank value).
+    def submit_flag(challenge_id: int, flag: str) -> dict:
+        return {"status": "incorrect", "message": "Incorrect flag"}
+
+    stub = stubs(default_tools(extra={"submit_flag": submit_flag}))
+    client = real(stub.url, team_id=7)
+    client.tools()
+    stub.fault = 429
+    for value in (str(10**400), str(-10**400), "", "   "):
+        stub.retry_header = value.encode()
+        result = client.submit(101, "HTB{x}")
+        assert (result.outcome, result.kind, result.retry_after) == ("unknown", "no_reply", None), (value, result)
+        with pytest.raises(hc.HTBError) as caught:
+            client.details(1)
+        assert caught.value.retry_after is None, value

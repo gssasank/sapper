@@ -206,13 +206,18 @@ def _capped_retry(seconds: float) -> float | None:
 
 def retry_after_seconds(value) -> float | None:
     """A ``Retry-After`` value (seconds, or an HTTP date as seconds from now) capped at ``MAX_RETRY_AFTER``. None if
-    absent or unusable: not a number or string, a bool, unparseable, negative, infinite or NaN."""
+    absent or unusable: not a number or string, a bool, unparseable, negative, infinite or NaN. A number too large for
+    a float (an int like ``10**400``, a numeric string like ``"1e309"`` or 400 digits) is no hint, as infinity is."""
     if not value or isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
     try:
         return _capped_retry(float(value))
-    except (ValueError, OverflowError):
+    except OverflowError:  # an int too large for a float
+        return None
+    except ValueError:
         pass
+    if not isinstance(value, str):
+        return None
     try:
         return _capped_retry(max(0.0, parsedate_to_datetime(value).timestamp() - time.time()))
     except (TypeError, ValueError, IndexError, OverflowError):
