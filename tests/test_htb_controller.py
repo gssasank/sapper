@@ -22,7 +22,7 @@ import pytest
 from sapper import cli, paths, procs, sandbox
 from sapper.agents.fake import FakeAdapter
 from sapper.htb import control, controller as ctl, fake, state
-from sapper.htb.client import DisabledClient
+from sapper.htb.client import DisabledClient, HTBError
 from sapper.htb.controller import Controller, ControllerError, Turn, host_port
 from sapper.htb.fake import FakeClient
 from sapper.htb.gate import Attempt
@@ -1299,6 +1299,78 @@ def test_a_container_start_at_htb_when_the_shutdown_begins_is_stopped_again(env)
     assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [393]
     assert not c.container_running["inflight"]
     assert env.events()[-1]["type"] == "controller_stopped"
+
+
+def failing_stop(client):
+    """``client``'s container_stop fails at HTB (no call reaches the fake)."""
+    def stop(htb_id):
+        raise HTBError("container stop failed (test)")
+    client.container_stop = stop
+    return client
+
+
+def test_an_owner_start_undone_at_shutdown_whose_stop_fails_is_stopped_by_recovery(env):  # S15
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(394, "Owed", "web", container=True, files=False)
+    client, entered, release = slow_client(env, "container_start")
+    failing_stop(client)
+    c = env.serve(client=client)
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("owed", category="web", htb_id=394, has_container=True, source="htb")
+    stopper = threading.Thread(target=c.shutdown)
+    try:
+        assert env.call("container", challenge="owed", action="start", expect_instance=1)["ok"]
+        assert entered.wait(10)
+        stopper.start()
+        wait_for(lambda: c._stopping.is_set(), 5, "the shutdown")
+    finally:
+        release.set()
+    stopper.join(30)
+    assert not stopper.is_alive()
+    assert c.container_running["owed"] and env.ledger("container_stop_owed", "owed")[0]["by"] == "shutdown"
+    assert fake.calls(env.fake_path, "container_stop") == []
+    c = env.controller()
+    c._recover()  # the owner started it, but the shutdown owes its stop: recovery stops it
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [394]
+    assert not c.container_running["owed"]
+    c.shutdown()
+
+
+@pytest.mark.parametrize("cleanup", ["end_turn", "park", "no_target"])
+def test_a_failed_cleanup_stop_of_an_owner_container_is_retried_by_recovery(env, cleanup):  # S15 siblings
+    env.add_htb(395, "Sib", "web", container=True, files=False)
+    client = failing_stop(FakeClient(env.fake_path, token=Secret(CANARY)))
+    if cleanup == "no_target":
+        real = client.container_start
+        client.container_start = lambda htb_id: replace(real(htb_id), target=None)
+    c = env.controller(client=client)
+    c.store.add_challenge("sib", category="web", htb_id=395, has_container=True, source="htb")
+    turn = Turn("sib", 0, time.time(), 30, ["finish"])
+    if cleanup == "no_target":
+        assert c._start_container("sib", "owner") is False
+    else:
+        assert c._start_container("sib", "owner")
+        c._end_turn(turn, "solved") if cleanup == "end_turn" else c._park(turn)
+    assert c.container_running["sib"] and "sib" not in c.container_by
+    c.shutdown()
+    c = env.controller()
+    c._recover()
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [395]
+    assert not c.container_running["sib"]
+    c.shutdown()
+
+
+def test_recovery_leaves_a_container_the_owner_started_alone(env):  # S15 (unchanged)
+    env.add_htb(396, "Mine", "web", container=True, files=False)
+    c = env.controller()
+    c.store.add_challenge("mine", category="web", htb_id=396, has_container=True, source="htb")
+    assert c._start_container("mine", "owner")
+    c.shutdown()
+    c = env.controller()
+    c._recover()
+    assert fake.calls(env.fake_path, "container_stop") == [] and c.container_running["mine"]
+    assert not env.ledger("container_stop_owed")
+    c.shutdown()
 
 
 def test_an_owner_stop_between_attempts_and_an_overtaken_hint_end_with_the_turn(env):  # extra fixes

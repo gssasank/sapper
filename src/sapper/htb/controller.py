@@ -532,6 +532,8 @@ class Controller:
                         self.container_by[cid] = begin.get("by")  # observed after a restart (container_observed)
             elif kind == "container_observed":
                 self.container_running[cid] = line.get("state") == "running"
+            elif kind == "container_stop_owed":  # a cleanup stop failed: recovery stops it, whoever started it
+                self.container_by.pop(cid, None)
             elif kind == "queue":
                 action = line.get("action")
                 if action in ("pause", "resume"):
@@ -1197,12 +1199,20 @@ class Controller:
             return self._new_instance(cid, status.target, by, action="container_start") is not None
 
     def _release_container(self, cid: str, by: str) -> None:
-        """Stop the challenge's container if one runs; a failure is logged and the caller goes on."""
-        try:
-            self._stop_container(cid, by=by)
-        except Exception as error:
-            self._event("htb_error", challenge=cid, text=f"container stop: {type(error).__name__}: {error}",
-                        method="container_stop")
+        """Stop the challenge's container if one runs (the controller's own cleanup); a failure is logged and the
+        caller goes on, and the stop is recorded as owed so that recovery stops it whoever started it."""
+        with self._challenge_lock(cid):
+            try:
+                self._stop_container(cid, by=by)
+            except Exception as error:
+                self._event("htb_error", challenge=cid, text=f"container stop: {type(error).__name__}: {error}",
+                            method="container_stop")
+            with self.lock:
+                owed = bool(self.container_running.get(cid)) and self.container_by.get(cid) == "owner"
+            if owed:  # no longer the owner's to keep: recovery does not skip it
+                self._ledger("container_stop_owed", challenge=cid, by=by)
+                with self.lock:
+                    self.container_by.pop(cid, None)
 
     def _stop_container(self, cid: str, by: str, expect: int | None = None, force: bool = False) -> bool | None:
         """Stop the challenge's container if one runs (by the ledger; ``force``: whatever runs); None when there was
