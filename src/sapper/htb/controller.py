@@ -114,7 +114,7 @@ from urllib.parse import urlsplit
 
 from .. import agents, evaluate, paths, procs
 from ..runner import HtbAttempt, new_attempt_id, run_attempt
-from . import config
+from . import config, scoreboard
 from .client import DEADLINE_S, DisabledClient, HTBError, make_client
 from .gate import Attempt, Gate, Refused
 from .redact import Redactor, install as install_redaction
@@ -269,13 +269,15 @@ class Controller:
     def __init__(self, event: str, *, name: str | None = None, htb_event_id: int | None = None,
                  settings_path=None, client=None, load_adapter=None, clock=time.time, probe_s: float = PROBE_S,
                  probe_timeout_s: float = PROBE_TIMEOUT_S, heartbeat_s: float = HEARTBEAT_S, poll_s: float = 0.25,
-                 gate_options: dict | None = None):
+                 gate_options: dict | None = None, scoreboard_first_s: float = scoreboard.FIRST_S,
+                 scoreboard_every_s: float | None = None):
         self.slug = check_id(event, "event slug")
         self.root = paths.htb_dir(self.slug)
         self.clock = clock
         self.load_adapter = load_adapter or agents.load
         self.probe_s, self.probe_timeout_s = probe_s, probe_timeout_s
         self.heartbeat_s, self.poll_s = heartbeat_s, poll_s
+        self.scoreboard_first_s, self.scoreboard_every_s = scoreboard_first_s, scoreboard_every_s
         self.pid, self.version, self.started_at = os.getpid(), _version(), clock()
         self._lock_fd = None
         self.root.parent.mkdir(parents=True, exist_ok=True)
@@ -757,7 +759,8 @@ class Controller:
             raise
         self._serving = True
         for name, target in (("driver", self._drive), ("socket", self._accept), ("gate", self._gate_loop),
-                             ("heartbeat", self._heartbeat), ("probe", self._probe_loop)):
+                             ("heartbeat", self._heartbeat), ("probe", self._probe_loop),
+                             ("scoreboard", self._scoreboard_loop)):
             thread = threading.Thread(target=target, name=f"htb-{name}", daemon=True)
             self._threads.append(thread)
             thread.start()
@@ -962,6 +965,10 @@ class Controller:
                 self._event(event, challenge=cid, text=f"{target} " + (
                     "answers again" if ok else f"did not accept a TCP connection {PROBE_FAILS} times in a row"))
             self._dirty.set()
+
+    def _scoreboard_loop(self) -> None:  # <event>/scoreboard.json (scoreboard.py); ends when the shutdown begins
+        scoreboard.run(self.store, self.client, self._stopping, lambda: self.settings.scoreboard_refresh_s,
+                       first_s=self.scoreboard_first_s, every_s=self.scoreboard_every_s, clock=self.clock)
 
     # ------------------------------------------------------------ the driver
 

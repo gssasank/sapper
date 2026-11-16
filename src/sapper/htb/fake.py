@@ -9,7 +9,8 @@ so a controller and a test can share it. It holds::
                      "solves": 12, "has_container": true, "files": "files/web1", "flag": "HTB{...}"}],
      "solved": [], "all_solves": [], "containers": {}, "knobs": {}, "calls": []}
 
-``all_solves`` lists every team's solves (``team_id``, ``team_name``, ``challenge_id``, ``challenge_name``, ``at``);
+A ``scores`` row may also have ``team_id``, ``solves`` and ``last_solve_at``. ``all_solves`` lists every team's solves
+(``team_id``, ``team_name``, ``challenge_id``, ``challenge_name``, ``at``);
 a correct submit adds our team's (the client's ``team_id``, else the first of ``teams``). ``files`` is a folder (relative to the state file) whose regular files a download copies. One container runs at a
 time. ``calls`` records every call HTB "received" (method, arguments; a flag only as its SHA-256). Every string a
 method returns passes through the redactor, as with the real client.
@@ -17,7 +18,8 @@ method returns passes through the redactor, as with the real client.
 Knobs (``knobs`` in the file, or ``set_knob``): ``true`` (always), a count of calls, or a dict with ``times`` and
 options. ``down`` (every call fails; submit → not_sent), ``fail_before_send`` (submit → not_sent, not received),
 ``timeout_after_send`` (received and judged, reply lost → unknown no_reply), ``unparsed_reply`` (received and judged
-→ unknown unparsed_reply), ``reflect_secrets`` (the reply echoes the flag and the token), ``rate_limited``
+→ unknown unparsed_reply), ``reflect_secrets`` (the submit reply echoes the flag and the token; a ``scores``, ``all_solves`` or ``my_teams``
+reply echoes the token and every solved challenge's flag in its names), ``rate_limited``
 (``{"retry_after": s}``: submit → unknown no_reply with ``retry_after``, other calls raise), ``instance_dies`` (the
 running container is gone at the next status).
 """
@@ -196,19 +198,33 @@ class FakeClient:
         with self._call("team_solves", event_id=event_id) as state:
             return {self._r(i) for i in state["solved"]}
 
+    def _echo(self, state: dict) -> str:
+        """With ``reflect_secrets``, text that echoes the token and every solved challenge's flag (a read reply)."""
+        if not _knob(state, "reflect_secrets"):
+            return ""
+        token = self._token.reveal() if self._token is not None else ""
+        flags = [str(c.get("flag")) for c in state.get("challenges", []) if c.get("htb_id") in state["solved"]]
+        return f" (token {token} flags {' '.join(flags)})"
+
     def all_solves(self, event_id) -> list[dict]:
         with self._call("all_solves", event_id=event_id) as state:
+            echo = self._echo(state)
             keys = ("team_id", "team_name", "challenge_id", "challenge_name", "at")
-            return [{k: self._r(s.get(k)) for k in keys} for s in state["all_solves"]]
+            return [{k: self._r(f"{s.get(k)}{echo}" if echo and k.endswith("name") else s.get(k)) for k in keys}
+                    for s in state["all_solves"]]
 
     def scores(self, event_id) -> list[ScoreRow]:
         with self._call("scores", event_id=event_id) as state:
-            return [ScoreRow(self._r(r.get("team")), self._r(r.get("points")), self._r(r.get("rank")))
+            echo = self._echo(state)
+            keys = ("points", "rank", "team_id", "solves", "last_solve_at")
+            return [ScoreRow(self._r(f"{r.get('team')}{echo}" if echo else r.get("team")), *(self._r(r.get(k)) for k in keys))
                     for r in state.get("scores", [])]
 
     def my_teams(self) -> list[Team]:
         with self._call("my_teams") as state:
-            return [Team(self._r(t.get("id")), self._r(t.get("name"))) for t in state.get("teams", [])]
+            echo = self._echo(state)
+            return [Team(self._r(t.get("id")), self._r(f"{t.get('name')}{echo}" if echo else t.get("name")))
+                    for t in state.get("teams", [])]
 
     def download(self, htb_id, dest_dir) -> list[str]:
         with self._call("download", htb_id=htb_id) as state:
