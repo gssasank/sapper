@@ -15,11 +15,16 @@ pool timeout for that request, 401/403 on the handshake, mapping mismatch, argum
 ``unknown`` (``kind`` ``no_reply``: timeout, transport error, 5xx, 429; or ``unparsed_reply``: ``isError``, another
 result type, a JSON-RPC error, both or neither verdict rule matching). Constructing a ``RealClient`` installs its
 redactor on logging (``redact.install``), so SDK log records never carry the token or a flag.
+
+When HTB's upstream API refuses a request, HTB's MCP server answers with a successful tool result whose body is an
+error object (``{"error": "...", "status_code": 403}``, seen 2026-11-16; rule in ``error_object``). Every other method
+then raises ``ErrorReply`` (an ``HTBError`` with ``status_code``); ``submit`` returns ``unknown`` (see there).
 """
 
 from __future__ import annotations
 
 import asyncio
+import http
 import json
 import os
 import re
@@ -45,14 +50,22 @@ DOWNLOAD_TIMEOUT_S = 120.0      # urllib has one socket timeout for connect and 
 MAX_REDIRECTS = 3
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
+_URL = re.compile(r"https?://[^\s'\"<>()\[\]]+")
+_RETRY_HINT = re.compile(r"(?i)(?:retry[-_ ]?after\D{0,5}|try again in\s+)(\d+(?:\.\d+)?)")
 
 
 class HTBError(RuntimeError):
-    """An HTB call failed. The text is already redacted and capped."""
+    """An HTB call failed. The text is already redacted and capped. ``status_code`` is HTB's upstream status when HTB
+    answered with an error object (``ErrorReply``), else None."""
 
-    def __init__(self, text: str, retry_after: float | None = None):
+    def __init__(self, text: str, retry_after: float | None = None, status_code: int | None = None):
         super().__init__(text)
         self.retry_after = retry_after
+        self.status_code = status_code
+
+
+class ErrorReply(HTBError):
+    """HTB answered with an error object (``error_object``): its upstream API refused the request."""
 
 
 class Unavailable(HTBError):
@@ -215,6 +228,58 @@ def mask_flag(text: str, flag: str | None) -> str:
     for form in sorted(forms, key=len, reverse=True):
         text = text.replace(form, FLAG_MASK)
     return text
+
+
+# The keys an error object may have: HTB's two (seen 2026-11-16), plus at most a message, detail or retry hint.
+_ERROR_KEYS = frozenset({"error", "status_code", "message", "detail", "retry_after"})
+
+
+def error_object(payload) -> dict | None:
+    """``payload`` if it is HTB's error object, else None.
+
+    The rule: a dict with a non-empty string ``error`` and an integer (not bool) ``status_code`` from 400 to 599, and
+    no key outside ``error``, ``status_code``, ``message``, ``detail``, ``retry_after``, where ``message`` and
+    ``detail`` (if present) are strings and ``retry_after`` (if present) a number or numeric string. A data reply that
+    merely carries an ``error`` field among its own keys (``challenges``, ``data``, ``status``...), an empty or null
+    ``error``, or a 2xx/absent ``status_code``, is data."""
+    if not isinstance(payload, dict) or not set(payload) <= _ERROR_KEYS:
+        return None
+    error, code = payload.get("error"), payload.get("status_code")
+    if not isinstance(error, str) or not error.strip():
+        return None
+    if isinstance(code, bool) or not isinstance(code, int) or not 400 <= code <= 599:
+        return None
+    if any(key in payload and not isinstance(payload[key], str) for key in ("message", "detail")):
+        return None
+    retry = payload.get("retry_after")
+    if retry is not None:
+        try:
+            if isinstance(retry, bool) or not isinstance(retry, (int, float, str)):
+                raise ValueError
+            float(retry)
+        except ValueError:
+            return None
+    return payload
+
+
+def _error_said(payload: dict) -> str:
+    """HTB's own words from an error object: URLs removed, "For more information" lines dropped, one line."""
+    texts = [payload[key] for key in ("error", "message", "detail") if isinstance(payload.get(key), str)]
+    lines = [line for text in texts for line in text.splitlines()
+             if line.strip() and not line.strip().lower().startswith("for more information")]
+    return " ".join(_URL.sub("[url]", " ".join(lines)).split())
+
+
+def _error_retry(payload: dict) -> float | None:
+    """A retry hint from the object's ``retry_after`` field, else from its text ("retry after 30", "try again in 30
+    seconds")."""
+    if payload.get("retry_after") is not None:
+        return retry_after_seconds(payload["retry_after"])
+    for key in ("error", "message", "detail"):
+        match = _RETRY_HINT.search(payload.get(key) or "")
+        if match:
+            return float(match.group(1))
+    return None
 
 
 def verdict(rows: mapping_mod.Mapping, payload, text: str, flag: str | None = None) -> str | None:
@@ -535,8 +600,42 @@ class RealClient:
                 pass
         return text, text
 
+    @classmethod
+    def _error_object(cls, result) -> dict | None:
+        """HTB's error object in the reply (``error_object``), in structuredContent or in the JSON text: a tool whose
+        output is wrapped (``{"result": ...}``) still carries the object as its text."""
+        payload, text = cls._payload(result)
+        found = error_object(payload)
+        if found is None and payload is not text:
+            try:
+                found = error_object(json.loads(text))
+            except ValueError:
+                pass
+        return found
+
+    def _error_reply(self, method: str, payload: dict) -> ErrorReply:
+        """A clear, redacted, capped, URL-free ``ErrorReply`` naming the method and HTB's upstream status."""
+        code = payload["status_code"]
+        try:
+            phrase = f"{code} {http.HTTPStatus(code).phrase}"
+        except ValueError:
+            phrase = str(code)
+        retry = _error_retry(payload) if code == 429 else None
+        if code in (401, 403):
+            what = f"HTB refused ({phrase}): not joined, not started, or not allowed"
+        elif code == 429:
+            what = f"HTB rate limited ({phrase})" + (f", retry after {retry:g} s" if retry is not None else "")
+        elif code == 404:
+            what = f"HTB says not found ({phrase})"
+        else:
+            what = f"HTB upstream error {code}"
+        said = _error_said(payload)
+        text = f"{method}: {what}" + (f"; HTB said: {said}" if said else "")
+        return ErrorReply(self.redactor.capped(text), retry, code)
+
     def _call(self, method: str, **values):
-        """Call the method's mapped tool; the parsed reply (structuredContent, else JSON text, else text)."""
+        """Call the method's mapped tool; the parsed reply (structuredContent, else JSON text, else text). An error
+        object from HTB raises ``ErrorReply``."""
         from mcp import types
 
         row = self._ready(method)
@@ -547,7 +646,12 @@ class RealClient:
         except (Exception, asyncio.CancelledError) as error:
             retry = next((retry_after_seconds(r) for _m, s, r in reversed(responses) if r), None)
             raise HTBError(self._describe(error, responses), retry) from None
-        if not isinstance(result, types.CallToolResult) or result.is_error:
+        if not isinstance(result, types.CallToolResult):
+            raise HTBError(self.redactor.capped(f"{method}: HTB answered with an unexpected result"))
+        refused = self._error_object(result)
+        if refused is not None:
+            raise self._error_reply(method, refused)
+        if result.is_error:
             raise HTBError(self.redactor.capped(f"{method}: HTB answered with an error or an unexpected result"))
         return self._payload(result)[0]
 
@@ -683,6 +787,17 @@ class RealClient:
         if not isinstance(result, types.CallToolResult):
             return SubmitResult("unknown", "unparsed_reply", "HTB answered with an unexpected result type")
         payload, text = self._payload(result)
+        refused = self._error_object(result)
+        if refused is not None:
+            # An error object comes back on the tools/call reply, so the submission reached HTB's MCP server and was
+            # passed upstream: none of these is not_sent (resending could double-submit a flag HTB did judge).
+            # 401/403 and anything unclassified: HTB may have refused before judging or after; we cannot tell, so
+            # unknown/unparsed_reply. 429 and 5xx are upstream failures to answer: unknown/no_reply, which the gate
+            # reconciles (team solves) before it may send once more, not before retry_after. Never a verdict.
+            error = self._error_reply("submit", refused)
+            code = refused["status_code"]
+            kind = "no_reply" if code == 429 or code >= 500 else "unparsed_reply"
+            return SubmitResult("unknown", kind, str(error), error.retry_after)
         if result.is_error:
             return SubmitResult("unknown", "unparsed_reply", self.redactor.capped(f"HTB reported an error: {text}"))
         outcome = verdict(self.mapping, payload, text, flag)

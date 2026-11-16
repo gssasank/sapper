@@ -897,3 +897,172 @@ def test_fake_client(fake_state, tmp_path, capsys):
         none.details(1)
     with pytest.raises(hc.Unavailable, match="disabled"):
         none.all_solves(1)
+
+
+# --- HTB's error objects (a successful tool result whose body is {"error": ..., "status_code": ...}) ---
+
+HTB_403 = {"error": "Error retrieving CTF resources: Client error '403 Forbidden' for url "
+                    "'https://ctf.hackthebox.com/api/ctfs/980001'\n"
+                    "For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/403",
+           "status_code": 403}  # the exact body seen on 2026-11-16
+
+
+def refusing_tools(box, structured=False):
+    """Every tool the tests call answers ``box["body"]``: as JSON text only (no return annotation), or also as
+    structuredContent (``-> dict``)."""
+    if structured:
+        def retrieve_ctf(ctf_id: int) -> dict:
+            return box["body"]
+
+        def submit_flag(challenge_id: int, flag: str) -> dict:
+            return box["body"]
+        return default_tools(extra={"retrieve_ctf": retrieve_ctf, "submit_flag": submit_flag})
+
+    def reply():
+        return json.dumps(box["body"])
+
+    def list_ctf_events():
+        return reply()
+
+    def retrieve_ctf(ctf_id: int):
+        return reply()
+
+    def retrieve_ctf_scores(ctf_id: int):
+        return reply()
+
+    def retrieve_my_teams():
+        return reply()
+
+    def get_download_link(challenge_id: int):
+        return reply()
+
+    def start_container(challenge_id: int):
+        return reply()
+
+    def stop_container(challenge_id: int):
+        return reply()
+
+    def container_status(challenge_id: int):
+        return reply()
+
+    def submit_flag(challenge_id: int, flag: str):
+        return reply()
+
+    return default_tools(extra={f.__name__: f for f in (
+        list_ctf_events, retrieve_ctf, retrieve_ctf_scores, retrieve_my_teams, get_download_link, start_container,
+        stop_container, container_status, submit_flag)})
+
+
+def _calls(client, tmp_path):
+    return {"events": client.events, "details": lambda: client.details(1), "scores": lambda: client.scores(1),
+            "my_teams": client.my_teams, "download": lambda: client.download(101, tmp_path / "files"),
+            "container_start": lambda: client.container_start(101), "container_stop": lambda: client.container_stop(101),
+            "container_status": lambda: client.container_status(101)}
+
+
+def test_error_object_raises_for_every_method(stubs, tmp_path):
+    box = {"body": HTB_403}
+    client = real(stubs(refusing_tools(box)).url, team_id=7)
+    for method, call in _calls(client, tmp_path).items():
+        with pytest.raises(hc.ErrorReply) as caught:
+            call()
+        error = caught.value
+        assert isinstance(error, hc.HTBError) and error.status_code == 403 and error.retry_after is None, method
+        assert str(error).startswith(f"{method}: HTB refused (403 Forbidden): not joined, not started, or not allowed"), str(error)
+        assert "Error retrieving CTF resources" in str(error) and "http" not in str(error), str(error)
+        assert error.__cause__ is None and error.__context__ is None
+    assert not (tmp_path / "files").exists()  # no link, so nothing fetched
+
+    # Secrets HTB reflects in the error text are redacted; the cap holds.
+    assert client.submit(101, CANARY_FLAG).outcome == "unknown"  # the flag is now a registered secret
+    box["body"] = {"error": f"denied {CANARY_TOKEN} {CANARY_FLAG} at https://ctf.hackthebox.com/x?sig={CANARY_SIG} "
+                            + "x" * 400, "status_code": 401}
+    with pytest.raises(hc.ErrorReply) as caught:
+        client.details(1)
+    text = str(caught.value)
+    assert caught.value.status_code == 401 and text.startswith("details: HTB refused (401 Unauthorized)")
+    assert not _leaks(text) and CANARY_SIG not in text and "http" not in text and "[redacted]" in text
+    assert len(text) <= redact.CAP
+
+
+def test_error_object_status_codes(stubs, tmp_path):
+    box = {}
+    client = real(stubs(refusing_tools(box)).url, team_id=7)
+    cases = [({"error": "Too many requests", "status_code": 429}, "details: HTB rate limited (429 Too Many Requests); HTB said: Too many requests", None),
+             ({"error": "Too many requests, retry after 30 seconds", "status_code": 429},
+              "details: HTB rate limited (429 Too Many Requests), retry after 30 s;", 30.0),
+             ({"error": "slow down", "status_code": 429, "retry_after": 12}, "details: HTB rate limited", 12.0),
+             ({"error": "Client error '404 Not Found' for url 'https://ctf.hackthebox.com/api/ctfs/9'", "status_code": 404},
+              "details: HTB says not found (404 Not Found); HTB said: Client error '404 Not Found' for url '[url]'", None),
+             ({"error": "Server error '500 Internal Server Error'", "status_code": 500, "detail": "upstream"},
+              "details: HTB upstream error 500; HTB said: Server error '500 Internal Server Error' upstream", None),
+             ({"error": "teapot", "status_code": 418}, "details: HTB upstream error 418; HTB said: teapot", None)]
+    for body, starts, retry in cases:
+        box["body"] = body
+        with pytest.raises(hc.ErrorReply) as caught:
+            client.details(1)
+        assert str(caught.value).startswith(starts), (body, str(caught.value))
+        assert caught.value.status_code == body["status_code"] and caught.value.retry_after == retry, body
+
+    # Structured content (a tool with an output schema) is recognised the same way.
+    structured = real(stubs(refusing_tools(box, structured=True)).url)
+    box["body"] = HTB_403
+    with pytest.raises(hc.ErrorReply) as caught:
+        structured.details(1)
+    assert caught.value.status_code == 403
+    result = structured.submit(101, "HTB{x}")
+    assert (result.outcome, result.kind) == ("unknown", "unparsed_reply") and result.text.startswith("submit: HTB refused (403")
+
+
+def test_error_object_submit(stubs):
+    box = {}
+    stub = stubs(refusing_tools(box))
+    client = real(stub.url)
+    cases = [(HTB_403, "unparsed_reply", None, "submit: HTB refused (403 Forbidden)"),
+             ({"error": "no", "status_code": 401}, "unparsed_reply", None, "submit: HTB refused (401 Unauthorized)"),
+             ({"error": "Too many requests, retry after 20", "status_code": 429}, "no_reply", 20.0, "submit: HTB rate limited"),
+             ({"error": "Too many requests", "status_code": 429}, "no_reply", None, "submit: HTB rate limited"),
+             ({"error": "Server error '502 Bad Gateway'", "status_code": 502}, "no_reply", None, "submit: HTB upstream error 502"),
+             ({"error": "Server error '500'", "status_code": 500}, "no_reply", None, "submit: HTB upstream error 500"),
+             ({"error": "Correct flag!", "status_code": 404}, "unparsed_reply", None, "submit: HTB says not found")]
+    for body, kind, retry, starts in cases:
+        box["body"] = body
+        before = len(stub.called("submit_flag"))
+        result = client.submit(101, CANARY_FLAG)
+        assert (result.outcome, result.kind, result.retry_after) == ("unknown", kind, retry), (body, result)
+        assert result.text.startswith(starts) and "http" not in result.text, result.text
+        assert len(stub.called("submit_flag")) == before + 1
+    box["body"] = {"error": f"Correct flag! {CANARY_FLAG} {CANARY_TOKEN}", "status_code": 403}  # never a verdict
+    result = client.submit(101, CANARY_FLAG)
+    assert (result.outcome, result.kind) == ("unknown", "unparsed_reply") and not _leaks(result.text)
+
+
+def test_error_key_in_data_is_data(stubs):
+    """A reply that carries an ``error`` field among its own data, or an empty error, or a 2xx code, is still data."""
+    def retrieve_ctf(ctf_id: int) -> dict:
+        return {"name": "Drill", "flag_format": "HTB{...}", "error": "none", "status_code": 403, "challenges": [
+            {"id": 101, "name": "Web 1", "category": "Web", "points": 100, "error": "x", "status_code": 500}]}
+
+    def retrieve_ctf_scores(ctf_id: int) -> dict:
+        return {"data": [{"name": "sapper", "points": 100, "position": 1}], "error": "stale cache", "status_code": 429}
+
+    def retrieve_my_teams() -> dict:
+        return {"data": [{"id": 7, "name": "sapper"}], "error": None, "status_code": 200}
+
+    def submit_flag(challenge_id: int, flag: str) -> dict:
+        return {"status": "incorrect", "message": "Incorrect flag", "error": "wrong flag", "status_code": 400}
+
+    client = real(stubs(default_tools(extra={f.__name__: f for f in (
+        retrieve_ctf, retrieve_ctf_scores, retrieve_my_teams, submit_flag)})).url)
+    assert client.details(1).challenges[0].name == "Web 1"
+    assert client.scores(1) == [hc.ScoreRow("sapper", 100, 1)]
+    assert client.my_teams() == [hc.Team(7, "sapper")]
+    result = client.submit(101, "HTB{x}")
+    assert (result.outcome, result.kind) == ("incorrect", None)
+    for body in ({"error": "", "status_code": 403}, {"error": "x", "status_code": 200}, {"error": "x"},
+                 {"error": "x", "status_code": True}, {"error": "x", "status_code": "403"},
+                 {"error": "x", "status_code": 403, "data": []}, {"error": "x", "status_code": 403, "message": 5},
+                 {"error": "x", "status_code": 429, "retry_after": "soon"}, [HTB_403], "error"):
+        assert hc.error_object(body) is None, body
+    assert hc.error_object(HTB_403) is HTB_403
+    assert hc.error_object({"error": "x", "status_code": 429, "message": "m", "detail": "d", "retry_after": "5"})
