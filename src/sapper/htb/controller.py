@@ -6,13 +6,18 @@ failover inside a turn, crash recovery and a Unix control socket.
 ``down`` with a reason, never a refusal to start; the token is never put in ``os.environ``, a log or a file), the
 ``Store`` and the ``Gate``, and installs redaction. ``serve()`` recovers (below), opens ``<event>/control.sock``
 (0600; never TCP), writes ``runs/htb/current.json`` (event, socket) and runs until SIGINT, SIGTERM or SIGHUP (or
-``shutdown()``), which stops the running attempt (``run_attempt``'s ``finally`` kills the worker), joins every thread,
-logs ``controller_stopped`` and returns 0. Threads:
+``shutdown()``). A shutdown first refuses new commands and closes the socket to new connections, then stops the running
+attempt (``run_attempt``'s ``finally`` kills the worker) and its challenge's container (the turn stays open for
+``auto_resume``), waits for every connection and operation thread (one inside an HTB call: up to the client's call
+deadline plus 30 s, then logged and still waited for), stops the other threads, logs ``controller_stopped``, and only
+then removes the socket and releases the lock; ``serve`` returns 0. Threads:
 
 - **driver**: turns and attempts (one challenge, one worker at a time);
 - **socket**: accepts connections and hands each to a short handler thread (one JSON line in, one out), so it never
   waits on HTB or an attempt; ``challenge_import`` and ``container`` are acked at once with an operation id and run on
-  their own thread (the result is an ``operation`` event);
+  their own thread (the result is an ``operation`` event). Container and target transitions of one challenge (the
+  driver's included) run one at a time, the expected instance is checked right before the HTB call, and ``target``
+  is refused while a container action on that challenge is in flight;
 - **gate**: ``Gate.run`` over the running attempt (candidate intake and sends);
 - **heartbeat**: ``state.json`` on every change (a new event line) and at least every ``heartbeat_s`` (2 s);
 - **probe**: while a challenge with a TCP target runs, a TCP connect to it every ``probe_s`` (20 s, 2 s timeout);
@@ -39,14 +44,25 @@ details are imported (``auto_import``; solves and points refreshed at most every
 files are downloaded and the container is started (a new instance: ``TARGET`` rewritten, queued flags of the old one
 held ``stale_instance``). When only cooldowns block, the queue waits for the earliest reset (``queue_waiting``) and
 goes on by itself; when nothing is eligible it is ``idle`` (``queue_idle``); it starts nothing at or after
-``ends_at`` (a running attempt is stopped then) and nothing new while paused.
+``ends_at`` (a running attempt is stopped then) and nothing new while paused. These conditions (and solved / on hold;
+for an owner ``start`` only the deadline, solved and on hold) are checked again before a turn is prepared and after
+(a failed check: ``turn_skipped``, and a container the preparation started is stopped), and right before each worker
+starts (shutdown, solved, on hold, ``ends_at``, an owner stop, and what is left of the box: none left → not launched,
+``timeout``). The stop callback also ends a worker ``TURN_GRACE_S`` after its box. A target or container change while
+an attempt runs is an intake boundary: candidates it wrote before are read under the old instance, later ones under
+the new one (``Gate.rebind``). A container that starts with no target is stopped again. A turn's container is stopped
+**before** ``turn_ended`` is written, so a crash in between leaves the turn open (cleanup still pending).
 
 **Files.** ``ledger.jsonl`` is the controller's own record (never the worker-writable run folder); each line has
 ``type`` and ``at``: ``turn_started`` {challenge, turn_n, box_start, box_s, lanes, reason}, ``turn_ended`` {challenge,
-turn_n, reason}, ``turn_resumed`` {challenge, turn_n}, ``attempt_started`` {attempt_id, challenge, lane, agent,
-instance_n, reason, turn_n, note_sha256, deadline_at}, ``attempt_ended`` {attempt_id, challenge, lane, agent,
-end_reason, refused, solved_by_gate, owner_stopped, stop}, ``reconciled`` {attempt_id, challenge, pids_killed,
-leftover}, ``retry_used`` {challenge, lane, turn_n}, ``cooldown`` {agent, until, challenge}, ``owner_stopped`` /
+turn_n, reason}, ``turn_resumed`` {challenge, turn_n, resumes, lane}, ``attempt_started`` {attempt_id, challenge, lane,
+agent, instance_n, reason, turn_n, note_sha256, deadline_at (the turn's box deadline)}, ``attempt_ended`` {attempt_id,
+challenge, lane, agent, end_reason, refused, runner_error, stop, solved_by_gate, on_hold, owner_stopped,
+limited_until (a usage limit: when the vendor resets), decision: {action: end, reason, needs_owner} | {action: next,
+lane, attempt_reason, why, attempt_id} | {action: interrupted}} (written before the decision's effects, so a restart
+rebuilds the decision from it), ``reconciled`` {attempt_id, challenge, pids_killed, leftover} (only once the attempt's
+processes are gone and its candidates drained), ``retry_used`` {challenge, lane, turn_n}, ``cooldown`` {agent, until,
+challenge}, ``owner_stopped`` /
 ``owner_cleared`` {challenge}, ``container`` {challenge, action, phase: begin|end, ok, by}, ``container_observed``
 {challenge, state, target, instance_n}, ``instance`` {challenge, instance_n, target} (``Store.set_instance``),
 ``target_cleared`` {challenge}, ``queue`` {action, challenge}, ``imported`` {challenge, htb_id, has_files},
@@ -54,14 +70,20 @@ leftover}, ``retry_used`` {challenge, lane, turn_n}, ``cooldown`` {agent, until,
 args_sha256, by, received_at}, then {id, ack, done_at} (never the arguments; read-only ops log only ok and message).
 
 **Recovery** (before any attempt): every ``attempt_started`` without ``attempt_ended``/``reconciled``: its marked
-processes are killed (``procs.kill_marked``) and must be gone (else no attempt starts and status says so),
-``reconciled`` is logged (unmarked descendants cannot be ruled out), and the gate drains its candidates. An
-interrupted container command: ``container_status`` is asked and recorded before any other container action (client
-unusable → "outcome unknown: check the container"; the challenge's container actions wait for the owner's
-``target``). Commands with no ack get an ``interrupted`` ack (nothing is re-run). Then, if ``auto_resume`` and the
-open turn was not stopped by the owner (and its challenge is not solved or on hold), that turn resumes on its last
-lane with what is left of its box, at most 3 resumes per challenge; otherwise it is closed (``controller_restart``).
-Cooldowns, retries used and turn counts come from the ledger.
+processes are killed (``procs.kill_marked``) and must be gone (else no attempt starts and status says so), the gate
+drains its candidates, and only when both are done is ``reconciled`` logged (unmarked descendants cannot be ruled
+out); otherwise the next restart does it again. An interrupted container command: ``container_status`` is asked and
+recorded before any other container action (client unusable → "outcome unknown: check the container"; the
+challenge's container actions wait for the owner's ``target``). Commands with no ack get an ``interrupted`` ack
+(nothing is re-run). Then the open turn: if its last attempt ended with an ``end`` decision, the turn is closed with
+that reason; else, if ``auto_resume`` and the turn was not stopped by the owner (and its challenge is not solved or on
+hold), it resumes with what is left of its box, at most 3 resumes per challenge, on: the lane its last attempt decided
+(``next``; the next free lane if that one now cools down), else its interrupted lane if that lane is not cooling down
+and has a run left in the turn (the resume uses the lane's retry), else the next free lane; a container stopped at
+shutdown is started again first (a new instance). Otherwise it is closed (``controller_restart``). Finally every
+container the ledger says the controller started (not the owner) and did not stop is stopped, except the open turn's.
+Cooldowns (``cooldown`` lines and ``attempt_ended.limited_until``), retries used and turn counts come from the
+ledger.
 
 **Socket protocol** (``control.call`` is the client): request ``{"id", "op", "args", "by": "cli"|"mcp"}``, reply
 ``{"id", "ok", "message", "data"}``, one JSON line each. A repeated id with the same arguments returns the stored ack
@@ -91,7 +113,7 @@ from urllib.parse import urlsplit
 from .. import agents, evaluate, paths, procs
 from ..runner import HtbAttempt, new_attempt_id, run_attempt
 from . import config
-from .client import DisabledClient, HTBError, make_client
+from .client import DEADLINE_S, DisabledClient, HTBError, make_client
 from .gate import Attempt, Gate, Refused
 from .redact import Redactor, install as install_redaction
 from .state import ID_RE, Store, append_jsonl, check_id, read_jsonl, write_in_dir, write_json_private, write_target
@@ -106,6 +128,11 @@ PREP_BACKOFF_S = 120.0     # a failed download or container start: the challenge
 DETAILS_EVERY_S = 30.0     # HTB's event details (imports) at most this often
 CLIENT_RETRY_S = 60.0      # a client that went down is tried again this often
 CONN_TIMEOUT_S = 10.0
+TURN_GRACE_S = 2.0         # the stop callback ends a worker this long after its turn's box (the runner's own timer
+                           # normally ends it first)
+LANE_RUNS = 2              # a lane runs at most twice per turn (a refusal retry, or a resume after a restart)
+TARGET_WAIT_S = 2.0        # `target` waits this long for a container action on the challenge, then is refused
+HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
 MAX_LINE = 1 << 20
 NOTE_CAP, TARGET_CAP = 2000, 200
 DEFAULT_CATEGORY = "misc"
@@ -147,6 +174,9 @@ class Turn:
     retried: set = field(default_factory=set)     # lanes whose block retry is used
     last_lane: str | None = None
     hint: str | None = None                       # the owner's latest note in this turn
+    last_attempt: str | None = None               # the id of the turn's latest attempt (ledger)
+    decision: dict | None = None                  # what its ``attempt_ended`` line decided (None: it did not end)
+    plan: tuple | None = None                     # a resume: (lane, attempt_reason, why, attempt_id)
 
     @property
     def deadline(self) -> float:
@@ -280,6 +310,8 @@ class Controller:
         self.instances: dict[str, int] = {}
         self.targets: dict[str, str | None] = {}
         self.container_running: dict[str, bool] = {}
+        self.container_by: dict[str, str] = {}      # who started the running container (ledger)
+        self._challenge_locks: dict[str, threading.RLock] = {}  # container and target transitions, per challenge
         self.container_open: dict[str, dict] = {}   # interrupted container commands (begin without end)
         self.container_blocked: set[str] = set()
         self.imported: dict[str, dict] = {}
@@ -310,6 +342,8 @@ class Controller:
         self._sock: socket.socket | None = None
         self._signal: int | None = None
         self._serving = False
+        self._closing = False                       # shutdown began: no mutating command or operation starts
+        self._no_accept = threading.Event()
         self._orphans: dict[str, dict] = {}
         self._open_turns: list[Turn] = []
         self._fold_ledger()
@@ -410,12 +444,18 @@ class Controller:
         i = k % len(chain)
         return chain[i:] + chain[:i]
 
-    def _next_lane(self, turn: Turn) -> str | None:
+    def _next_lane(self, turn: Turn, skip_agent: str | None = None) -> str | None:
         now = self.clock()
         for lane in turn.order:
-            if lane in self.settings.lanes and lane not in turn.tried and not self._limited(self._agent(lane), now):
+            agent = self._agent(lane)
+            if (lane in self.settings.lanes and lane not in turn.tried and not self._limited(agent, now)
+                    and (skip_agent is None or agent != skip_agent)):
                 return lane
         return None
+
+    def _challenge_lock(self, cid: str) -> threading.RLock:
+        with self.lock:
+            return self._challenge_locks.setdefault(cid, threading.RLock())
 
     # ------------------------------------------------------------ the ledger fold
 
@@ -441,7 +481,7 @@ class Controller:
                 lane = line.get("lane")
                 if turn is not None and turn.turn_n == line.get("turn_n"):
                     turn.tried[lane] = turn.tried.get(lane, 0) + 1
-                    turn.last_lane = lane
+                    turn.last_lane, turn.last_attempt, turn.decision = lane, line.get("attempt_id"), None
                 self.live[cid] = {"lane": lane, "attempt_id": line.get("attempt_id"),
                                   "attempt_started_at": line.get("at"), "attempt_deadline_at": line.get("deadline_at")}
             elif kind in ("attempt_ended", "reconciled"):
@@ -452,6 +492,14 @@ class Controller:
                         self.blocked_vendor[agent] = {"since": line.get("at"), "challenge": cid}
                     elif line.get("end_reason") in ("finished", "timeout"):
                         self.blocked_vendor.pop(agent, None)
+                    until = line.get("limited_until")
+                    if until is not None and float(until) > (self.cooldowns.get(agent) or {}).get("until", 0):
+                        self.cooldowns[agent] = {"until": float(until), "since": line.get("at"), "challenge": cid}
+                turn = open_turns.get(cid)
+                if kind == "attempt_ended" and turn is not None and turn.last_attempt == line.get("attempt_id"):
+                    turn.decision = line.get("decision") or {"action": "interrupted"}
+                    if turn.decision.get("action") == "next" and turn.decision.get("attempt_reason") == "retry":
+                        turn.retried.add(line.get("lane"))
             elif kind == "retry_used":
                 turn = open_turns.get(cid)
                 if turn is not None and turn.turn_n == line.get("turn_n"):
@@ -472,9 +520,12 @@ class Controller:
                 if line.get("phase") == "begin":
                     self.container_open[cid] = line
                 else:
-                    self.container_open.pop(cid, None)
+                    begin = self.container_open.pop(cid, None) or {}
                     if line.get("ok"):
                         self.container_running[cid] = line.get("action") == "start"
+                        self.container_by[cid] = line.get("by")
+                    elif line.get("ok") is None and line.get("action") == "start":
+                        self.container_by[cid] = begin.get("by")  # observed after a restart (container_observed)
             elif kind == "container_observed":
                 self.container_running[cid] = line.get("state") == "running"
             elif kind == "queue":
@@ -506,7 +557,19 @@ class Controller:
                     break
                 time.sleep(0.1)
                 left = procs.marked(attempt_id)
-            self._ledger("reconciled", attempt_id=attempt_id, challenge=cid, pids_killed=killed, leftover=left)
+            drained = True
+            run_dir = self.root / "attempts" / attempt_id
+            if run_dir.is_dir():
+                try:
+                    self.gate.drain(Attempt(cid, attempt_id, run_dir, instance_n=int(line.get("instance_n") or 1),
+                                            lane=line.get("lane")))
+                except Exception as error:
+                    drained = False
+                    self._event("gate_error", challenge=cid, attempt_id=attempt_id,
+                                text=f"drain after restart: {type(error).__name__}: {error}; the next restart "
+                                     "reads its candidates again")
+            if not left and drained:  # only now is recovery of this attempt complete
+                self._ledger("reconciled", attempt_id=attempt_id, challenge=cid, pids_killed=killed, leftover=left)
             text = (f"attempt {attempt_id} was running when the controller stopped: {len(killed)} marked "
                     f"process(es) killed" + (f", {len(left)} survived" if left else "") +
                     "; unmarked descendants cannot be ruled out")
@@ -516,24 +579,34 @@ class Controller:
                 self.blocked = (f"processes of attempt {attempt_id} survived SIGKILL (pids {left}); no attempt starts "
                                 "until they are gone and the controller is restarted")
                 self._event("recovered", challenge=cid, attempt_id=attempt_id, text=self.blocked)
-            run_dir = self.root / "attempts" / attempt_id
-            if run_dir.is_dir():
-                try:
-                    self.gate.drain(Attempt(cid, attempt_id, run_dir, instance_n=int(line.get("instance_n") or 1),
-                                            lane=line.get("lane")))
-                except Exception as error:
-                    self._event("gate_error", challenge=cid, attempt_id=attempt_id,
-                                text=f"drain after restart: {type(error).__name__}: {error}")
         for cid, begin in list(self.container_open.items()):
             self._observe_container(cid, begin)
         self._interrupted_commands()
         turns, self._open_turns = self._open_turns, []
         for turn in turns[:-1]:  # only one turn can be open; older ones are closed
             self._end_turn(turn, "controller_restart")
+        keep = set()
         if turns:
-            self._maybe_resume(turns[-1])
+            if self._maybe_resume(turns[-1]):
+                keep.add(turns[-1].challenge)
+        self._reconcile_containers(keep)
+
+    def _reconcile_containers(self, keep: set) -> None:
+        """Stop every container the ledger says the controller started and did not stop, except the open turn's (a
+        crash between a turn's end and its container stop, or between a container start and its turn)."""
+        with self.lock:
+            running = [cid for cid, on in self.container_running.items()
+                       if on and cid not in keep and cid not in self.container_blocked
+                       and self.container_by.get(cid) != "owner"]
+        for cid in running:
+            self._event("recovered", challenge=cid, text=f"{cid}: its container still runs with no turn; stopping it")
+            self._release_container(cid, "recovery")
 
     def _observe_container(self, cid: str, begin: dict) -> None:
+        with self._challenge_lock(cid):
+            self._observe_container_locked(cid, begin)
+
+    def _observe_container_locked(self, cid: str, begin: dict) -> None:
         item = self.store.challenge(cid) or {}
         action = begin.get("action")
         if item.get("htb_id") is not None and self._can("container_status"):
@@ -548,6 +621,8 @@ class Controller:
                 with self.lock:
                     self.container_open.pop(cid, None)
                     self.container_running[cid] = running
+                    if running and action == "start":
+                        self.container_by[cid] = begin.get("by")
                 self._ledger("container", challenge=cid, action=action, phase="end", ok=None, by="recovery")
                 if running and status.target and status.target != self.targets.get(cid):
                     self._new_instance(cid, status.target, "recovery")
@@ -588,10 +663,16 @@ class Controller:
             self._event("interrupted", text=f"command {op} ({rid}) was interrupted by a controller stop",
                         command_id=rid, op=op, ok=False, side_effect=side)
 
-    def _maybe_resume(self, turn: Turn) -> None:
+    def _maybe_resume(self, turn: Turn) -> bool:
+        """Resume the open turn (``self._resume``) or close it; True when it stays open."""
         cid = turn.challenge
         if self.blocked:
-            return  # left open: nothing can run; a later restart may resume it
+            return True  # left open: nothing can run; a later restart may resume it
+        decision = turn.decision or {}
+        if decision.get("action") == "end":  # its last attempt ended and decided; the crash came before the end
+            self._end_turn(turn, decision.get("reason") or "finished", needs_owner=bool(decision.get("needs_owner")),
+                           text="decided before the controller restarted")
+            return False
         why = None
         if not self.settings.auto_resume:
             why = "auto_resume is off"
@@ -607,15 +688,48 @@ class Controller:
             why = "the challenge is gone"
         if why:
             self._end_turn(turn, "controller_restart", text=f"not resumed: {why}")
-            return
+            return False
+        plan, use_retry = self._resume_plan(turn)
+        if plan is None:
+            self._end_turn(turn, "chain_exhausted", text="not resumed: no lane of the chain is free (cooldowns, runs)")
+            return False
+        if use_retry:  # a second run of the interrupted lane is its one extra run in this turn
+            self._ledger("retry_used", challenge=cid, lane=plan[0], turn_n=turn.turn_n)
+            turn.retried.add(plan[0])
+        turn.plan = plan
         self.resumes[cid] = self.resumes.get(cid, 0) + 1
-        self._ledger("turn_resumed", challenge=cid, turn_n=turn.turn_n, resumes=self.resumes[cid])
+        self._ledger("turn_resumed", challenge=cid, turn_n=turn.turn_n, resumes=self.resumes[cid], lane=plan[0])
         left = max(0, int(turn.deadline - self.clock()))
-        self._event("recovered", challenge=cid, lane=turn.last_lane,
-                    text=f"resuming turn {turn.turn_n + 1} of {cid} on {turn.last_lane or turn.order[:1]} with {left}s "
-                         f"left of its time box (resume {self.resumes[cid]} of {MAX_RESUMES})",
+        self._event("recovered", challenge=cid, lane=plan[0],
+                    text=f"resuming turn {turn.turn_n + 1} of {cid} on {plan[0]} ({plan[1]}) with {left}s left of its "
+                         f"time box (resume {self.resumes[cid]} of {MAX_RESUMES})",
                     turn_n=turn.turn_n, resumes=self.resumes[cid])
         self._resume = turn
+        return True
+
+    def _resume_plan(self, turn: Turn) -> tuple[tuple | None, bool]:
+        """The resumed turn's next attempt from the ledger alone, by the rules inside a turn: what its last attempt
+        decided, else its interrupted lane again if that lane is not cooling down and has a run left, else the next
+        free lane. ``((lane, attempt_reason, why, attempt_id) | None, use_retry)``."""
+        now = self.clock()
+
+        def free(lane):
+            return lane in self.settings.lanes and not self._limited(self._agent(lane), now)
+
+        decision = turn.decision or {}
+        if decision.get("action") == "next":
+            lane = decision.get("lane")
+            if free(lane):
+                return (lane, decision.get("attempt_reason") or "resume", decision.get("why"),
+                        decision.get("attempt_id")), False
+            other = self._next_lane(turn)
+            return ((other, "failover", f"{lane} is in a vendor cooldown", None) if other else None), False
+        why = "the controller restarted during the previous attempt"
+        lane = turn.last_lane
+        if lane and free(lane) and turn.tried.get(lane, 0) < LANE_RUNS and lane not in turn.retried:
+            return (lane, "resume", why, None), True
+        other = self._next_lane(turn)
+        return ((other, "resume", why, None) if other else None), False
 
     # ------------------------------------------------------------ serving
 
@@ -677,25 +791,47 @@ class Controller:
 
     def _shutdown(self) -> None:
         self._stopping.set()
+        with self._cmd_lock:  # the mutating command in progress has finished; none starts after this
+            self._closing = True
         with self.lock:
             if self.active is not None:
                 self._stops[self.active.attempt_id] = "shutdown"
             self._next = self._pending_start = None
         self._wake.set()
-        for thread in self._threads[:1]:  # the driver first: its attempt's finally kills the worker
-            thread.join()
+        self._no_accept.set()  # stop accepting connections before anything else is waited for
+        driver, accept, others = self._threads[0], self._threads[1], self._threads[2:]
+        accept.join()
+        if self._sock is not None:
+            self._sock.close()  # refuse new connections; the path is removed only after the lock is released
+        driver.join()  # its attempt's finally kills the worker; a running container is stopped (the turn stays open)
+        while pending := [t for t in list(self._helpers) if t.is_alive()]:  # connections and container/import ops
+            for thread in pending:
+                self._join_bounded(thread)
         self._halt.set()
-        for thread in self._threads[1:] + list(self._helpers):
-            thread.join(timeout=30)
-        self._close_socket()
+        for thread in others:
+            self._join_bounded(thread)
         how = signal.Signals(self._signal).name if self._signal else "shutdown"
         self._event("controller_stopped", text=f"controller stopped ({how})")
         try:
             self._write_state()
         finally:
+            self._sock = None
+            try:
+                self.socket_path.unlink()
+            except FileNotFoundError:
+                pass
             self._release_lock()
             self._serving = False
             self._done.set()
+
+    def _join_bounded(self, thread: threading.Thread) -> None:
+        """Wait for a thread that may be inside an HTB call (bounded by the client's call deadline); one that is still
+        running after that is logged and waited for, so nothing writes state after the lock is released."""
+        thread.join(HELPER_JOIN_S)
+        if thread.is_alive():
+            self._event("controller_error", text=f"{thread.name} still runs {HELPER_JOIN_S:.0f}s into the shutdown; "
+                                                 "the controller keeps its lock until it ends")
+            thread.join()
 
     def _open_socket(self) -> None:
         path = self.socket_path
@@ -726,7 +862,7 @@ class Controller:
                 pass
 
     def _accept(self) -> None:
-        while not self._halt.is_set():
+        while not self._halt.is_set() and not self._no_accept.is_set():
             try:
                 conn, _ = self._sock.accept()
             except socket.timeout:
@@ -891,6 +1027,8 @@ class Controller:
                 job, self._pending_start = self._pending_start, None
                 self.busy = job["challenge"]
                 return job
+            if self.paused or not self.settings.queue.enabled:  # paused during the HTB refresh
+                return None
             if not order:
                 waits = [r["retry_after"] for r in rows.values() if r["skip_reason"] == "cooldown"]
                 if waits:
@@ -999,36 +1137,73 @@ class Controller:
         return True
 
     def _download(self, cid: str) -> list[str]:
-        item = self.store.challenge(cid)
-        names = self.client.download(item["htb_id"], self.store.files_dir(cid))
-        self.store.update_challenge(cid)
-        self._ledger("downloaded", challenge=cid, files=list(names))
-        with self.lock:
-            self.downloaded.add(cid)
+        with self._challenge_lock(cid):  # the queue and an import may both want it: one download
+            if cid in self.downloaded:
+                return []
+            item = self.store.challenge(cid)
+            names = self.client.download(item["htb_id"], self.store.files_dir(cid))
+            self.store.update_challenge(cid)
+            self._ledger("downloaded", challenge=cid, files=list(names))
+            with self.lock:
+                self.downloaded.add(cid)
         self._event("download", challenge=cid, text=f"{cid}: {len(names)} file(s) downloaded")
         return names
 
-    def _start_container(self, cid: str, by: str, expect: int | None = None) -> bool:
-        item = self.store.challenge(cid) or {}
-        self._ledger("container", challenge=cid, action="start", phase="begin", by=by)
-        try:
-            status = self.client.container_start(item["htb_id"])
-        except HTBError as error:
-            self._ledger("container", challenge=cid, action="start", phase="end", ok=False, by=by)
-            self._event("htb_error", challenge=cid, text=f"container start failed: {error}", method="container_start")
-            return False
-        self._ledger("container", challenge=cid, action="start", phase="end", ok=True, by=by)
-        with self.lock:
-            self.container_running[cid] = True
-        if not status.target:
-            self._event("htb_error", challenge=cid, text="the container started but HTB named no target",
-                        method="container_start")
-            return False
-        n = self._new_instance(cid, status.target, by, expect=expect, action="container_start")
-        return n is not None
+    def _check_expect(self, cid: str, expect: int | None) -> None:
+        if expect is not None:
+            current = self.store.current_instance(cid)
+            if int(expect) != current:
+                raise Refused(f"{cid} is on instance {current}, not {expect}; read status and try again")
 
-    def _stop_container(self, cid: str, by: str) -> bool | None:
-        """Stop the challenge's container if one runs (by the ledger); None when there was nothing to stop."""
+    def _start_container(self, cid: str, by: str, expect: int | None = None) -> bool:
+        """Start the challenge's container: a new instance. Container and target transitions of one challenge run
+        one at a time (``_challenge_lock``), and ``expect`` is checked right before the HTB call."""
+        with self._challenge_lock(cid):
+            self._check_expect(cid, expect)
+            if cid in self.container_blocked:
+                raise Refused(f"the outcome of an interrupted container command on {cid} is unknown; check it and set "
+                              "the target with `target` first")
+            item = self.store.challenge(cid) or {}
+            self._ledger("container", challenge=cid, action="start", phase="begin", by=by)
+            try:
+                status = self.client.container_start(item["htb_id"])
+            except HTBError as error:
+                self._ledger("container", challenge=cid, action="start", phase="end", ok=False, by=by)
+                self._event("htb_error", challenge=cid, text=f"container start failed: {error}",
+                            method="container_start")
+                return False
+            self._ledger("container", challenge=cid, action="start", phase="end", ok=True, by=by)
+            with self.lock:
+                self.container_running[cid], self.container_by[cid] = True, by
+            if not status.target:
+                self._event("htb_error", challenge=cid, text="the container started but HTB named no target; "
+                                                             "stopping it", method="container_start")
+                self._release_container(cid, by)
+                return False
+            return self._new_instance(cid, status.target, by, action="container_start") is not None
+
+    def _release_container(self, cid: str, by: str) -> None:
+        """Stop the challenge's container if one runs; a failure is logged and the caller goes on."""
+        try:
+            self._stop_container(cid, by=by)
+        except Exception as error:
+            self._event("htb_error", challenge=cid, text=f"container stop: {type(error).__name__}: {error}",
+                        method="container_stop")
+
+    def _stop_container(self, cid: str, by: str, expect: int | None = None, force: bool = False) -> bool | None:
+        """Stop the challenge's container if one runs (by the ledger; ``force``: whatever runs); None when there was
+        nothing to stop. Serialised with the challenge's other container and target transitions."""
+        with self._challenge_lock(cid):
+            self._check_expect(cid, expect)
+            if force:
+                if cid in self.container_blocked:
+                    raise Refused(f"the outcome of an interrupted container command on {cid} is unknown; check it and "
+                                  "set the target with `target` first")
+                with self.lock:
+                    self.container_running[cid] = True
+            return self._stop_container_locked(cid, by)
+
+    def _stop_container_locked(self, cid: str, by: str) -> bool | None:
         item = self.store.challenge(cid) or {}
         with self.lock:
             running = self.container_running.get(cid)
@@ -1065,6 +1240,13 @@ class Controller:
             with self.lock:
                 self.instances[cid], self.targets[cid] = n, target
                 self.probe[cid] = {"ok": None, "checked_at": None, "fails": 0}
+                active = self.active if self.active is not None and self.active.challenge == cid else None
+            if active is not None:  # the attempt goes on: what it wrote so far is the old instance's, the rest ours
+                try:
+                    self.gate.rebind(active, n)
+                except Exception as error:
+                    self._event("gate_error", challenge=cid, attempt_id=active.attempt_id,
+                                text=f"intake boundary at instance {n}: {type(error).__name__}: {error}")
         held = self.gate.hold_queued(cid, "stale_instance")
         workdir = paths.htb_work_dir(self.slug, cid)
         if workdir.is_dir() and not workdir.is_symlink():
@@ -1153,6 +1335,34 @@ class Controller:
 
     # ------------------------------------------------------------ turns and attempts
 
+    def _launch_problem(self, cid: str, reason: str) -> str | None:
+        """Why a turn of ``cid`` must not start now (checked before preparing it and again before committing it):
+        stopping, blocked, the event ended, solved, on hold; a queue turn also needs the queue running and the challenge
+        still eligible. ``None`` = go on."""
+        settings, now = self.settings, self.clock()
+        if self._stopping.is_set():
+            return "the controller is stopping"
+        if self.blocked:
+            return self.blocked
+        if settings.ends_at is not None and now >= settings.ends_at:
+            return "the event has ended (ends_at)"
+        if self.gate.is_solved(cid):
+            return "it is solved"
+        if self.gate.wrong_count(cid) >= settings.wrong_cap:
+            return "it is on hold"
+        if reason in ("queue", "pin"):
+            if self.paused or not settings.queue.enabled:
+                return "the queue is paused"
+            item = self.store.challenge(cid)
+            with self.lock:
+                skip = self._skip(cid, item, now)[0] if item is not None else "the challenge is gone"
+            if skip:
+                return f"it is no longer eligible ({skip})"
+        return None
+
+    def _skipped(self, cid: str, reason: str, problem: str) -> None:
+        self._event("turn_skipped", challenge=cid, text=f"{cid} not started ({reason}): {problem}", reason=reason)
+
     def _run_turn(self, challenge: str, reason: str, lane: str | None = None, note: str | None = None,
                   attempt_id: str | None = None, resume: Turn | None = None) -> None:
         cid = challenge
@@ -1160,7 +1370,17 @@ class Controller:
         if item is None:
             return
         if resume is None:
+            if problem := self._launch_problem(cid, reason):
+                self._skipped(cid, reason, problem)
+                return
+            with self.lock:
+                had_container = bool(self.container_running.get(cid))
             if not self._prepare(cid, item):
+                return
+            if problem := self._launch_problem(cid, reason):  # a solve, hold, pause or deadline during preparation
+                if not had_container:
+                    self._release_container(cid, "queue")
+                self._skipped(cid, reason, problem)
                 return
             item = self.store.challenge(cid)
             unpin = False
@@ -1184,104 +1404,156 @@ class Controller:
             first = lane or self._next_lane(turn)
             why = f"the previous turn on this challenge ended ({self.last_end.get(cid)})" if k else None
             attempt_reason = "start" if reason == "start" else "queue"
+            pre_id = attempt_id
         else:
             turn = resume
             with self.lock:
                 self.current, self.busy = turn, cid
-            first = turn.last_lane if turn.last_lane in self.settings.lanes else self._next_lane(turn)
-            why, attempt_reason = "the controller restarted during the previous attempt", "resume"
+            if self._stopping.is_set():
+                return  # stays open for the next start
+            if problem := self._launch_problem(cid, "resume"):
+                self._end_turn(turn, "controller_restart", text=f"not resumed: {problem}")
+                return
+            if not self._prepare(cid, item):  # a container stopped at shutdown: a new instance
+                self._end_turn(turn, "controller_restart", text="not resumed: its files or container could not be "
+                                                                "prepared")
+                return
+            first, attempt_reason, why, pre_id = turn.plan or (self._next_lane(turn), "resume", None, None)
         if first is None:
             self._end_turn(turn, "chain_exhausted", text="no lane of the chain is free (cooldowns)")
             return
-        lane, pre_id = first, attempt_id
+        lane = first
         while True:
-            remaining = turn.deadline - self.clock()
-            if remaining < 1:
+            if self._stopping.is_set():
+                self._park(turn)
+                return  # the turn stays open for auto_resume
+            if turn.deadline - self.clock() < 1:
                 self._end_turn(turn, "timeout")
                 return
-            if self._stopping.is_set():
-                return  # the turn stays open for auto_resume
-            record, stop = self._attempt(turn, lane, attempt_reason, why, pre_id, remaining)
-            if stop == "shutdown" and self._stopping.is_set():
+            decision = self._attempt(turn, lane, attempt_reason, why, pre_id)
+            if decision[0] == "stay":
+                self._park(turn)
                 return
-            decision = self._decide(turn, lane, record, stop)
             if decision[0] == "end":
                 self._end_turn(turn, decision[1], needs_owner=decision[2])
                 return
             _, lane, attempt_reason, why, pre_id = decision
 
-    def _decide(self, turn: Turn, lane: str, record: dict, stop: str | None) -> tuple:
-        """The precedence list (module docstring) over the controller's own record of the attempt:
-        ``("end", reason, needs_owner)`` or ``("next", lane, attempt_reason, why, attempt_id)``."""
-        cid, settings, now = turn.challenge, self.settings, self.clock()
+    def _park(self, turn: Turn) -> None:
+        """A shutdown leaves the turn open (``auto_resume``) and stops its container; a resume starts a new one."""
+        self._release_container(turn.challenge, "shutdown")
+
+    def _facts(self, cid: str, record: dict, stop: str | None) -> dict:
+        """Everything the decision needs, as written in ``attempt_ended`` (so a restart can rebuild it)."""
         result = record.get("result") or {}
         end_reason = result.get("end_reason") or ("error" if record.get("runner_error") else None)
         refused = result.get("refused")
+        limited = self.clock() + float(reset_wait_s(record)) if end_reason == "rate_limited" else None
+        return {"end_reason": end_reason, "refused": refused, "runner_error": bool(record.get("runner_error")),
+                "stop": stop, "solved_by_gate": self.gate.is_solved(cid),
+                "on_hold": self.gate.wrong_count(cid) >= self.settings.wrong_cap, "limited_until": limited}
+
+    def _decide(self, turn: Turn, lane: str, record: dict, stop: str | None) -> tuple:
+        """The precedence list (module docstring) over the controller's own record of the attempt:
+        ``("end", reason, needs_owner)``, ``("next", lane, attempt_reason, why, attempt_id)`` or ``("stay",)`` (a
+        shutdown: the turn stays open). Its effects (cooldown, retry) are applied."""
+        facts = self._facts(turn.challenge, record, stop)
+        decision, notes = self._choose(turn, lane, facts)
+        self._apply(turn, lane, facts, decision, notes, record.get("attempt_id"))
+        return decision
+
+    def _choose(self, turn: Turn, lane: str, facts: dict) -> tuple[tuple, list]:
+        """The decision without its effects, and the events to log with it."""
+        cid, settings = turn.challenge, self.settings
+        end_reason, refused, stop = facts["end_reason"], facts["refused"], facts["stop"]
         agent = self._agent(lane)
+        notes: list = []
+        if facts["limited_until"] is not None:
+            notes.append(("rate_limited", {"text": f"{agent} usage limit on {lane}; its lanes wait until it resets",
+                                           "limited_until": facts["limited_until"]}))
         if self.gate.is_solved(cid):
-            return "end", "solved", False
+            return ("end", "solved", False), notes
+        if stop == "shutdown":
+            return ("stay",), notes
         with self.lock:
             nxt = self._next if self._next is not None and self._next["challenge"] == cid else None
             if nxt is not None:
                 self._next = None
         if nxt is not None:
             turn.hint = nxt["note"] or turn.hint
-            return "next", nxt["lane"], nxt["kind"], f"the operator's {nxt['kind']}", nxt["attempt_id"]
+            return ("next", nxt["lane"], nxt["kind"], f"the operator's {nxt['kind']}", nxt["attempt_id"]), notes
         if stop == "owner_stopped":
-            return "end", "owner_stopped", False
+            return ("end", "owner_stopped", False), notes
         if stop == "on_hold" or self.gate.wrong_count(cid) >= settings.wrong_cap:
-            return "end", "on_hold", False
+            return ("end", "on_hold", False), notes
         if stop == "event_ended":
-            return "end", "event_ended", False
+            return ("end", "event_ended", False), notes
+        if stop == "timeout":
+            return ("end", "timeout", False), notes
         if end_reason == "rate_limited":
-            until = now + float(reset_wait_s(record))
+            if not settings.auto_failover:
+                return ("end", "rate_limited", False), notes
+            return self._failover(turn, lane, "rate_limited", f"{lane} hit its vendor's usage limit", notes, agent)
+        if refused in ("vendor", "suspected") and end_reason in ("finished", "error"):
+            notes.append(("refusal", {"text": f"{lane}: refused ({refused}), ended {end_reason}", "refused": refused}))
+            if not settings.auto_failover:
+                return ("end", f"refused:{refused}", False), notes
+            if lane not in turn.retried:
+                notes.append(("retry", {"text": f"{lane} refused; one fresh session on it", "from_lane": lane,
+                                        "to_lane": lane, "reason": f"refused_{refused}"}))
+                return ("next", lane, "retry", "the previous session on this lane was refused; this is a fresh one",
+                        None), notes
+            return self._failover(turn, lane, f"refused_{refused}", f"{lane} refused twice", notes)
+        if end_reason == "timeout":
+            return ("end", "timeout", False), notes
+        if end_reason in ("error", None) or facts["runner_error"]:
+            return ("end", "error", True), notes
+        return ("end", "finished", False), notes
+
+    def _failover(self, turn: Turn, lane: str, reason: str, why: str, notes: list,
+                  skip_agent: str | None = None) -> tuple[tuple, list]:
+        target = self._next_lane(turn, skip_agent)
+        if target is None:
+            return ("end", "chain_exhausted", False), notes
+        notes.append(("failover", {"text": f"{why}; starting {target}", "from_lane": lane, "to_lane": target,
+                                   "reason": reason}))
+        return ("next", target, "failover", why, None), notes
+
+    @staticmethod
+    def _decision_line(decision: tuple) -> dict:
+        if decision[0] == "end":
+            return {"action": "end", "reason": decision[1], "needs_owner": decision[2]}
+        if decision[0] == "next":
+            return {"action": "next", "lane": decision[1], "attempt_reason": decision[2], "why": decision[3],
+                    "attempt_id": decision[4]}
+        return {"action": "interrupted"}
+
+    def _apply(self, turn: Turn, lane: str, facts: dict, decision: tuple, notes: list, attempt_id) -> None:
+        """A decision's effects, after its ``attempt_ended`` line (which already holds them for a restart)."""
+        cid, agent = turn.challenge, self._agent(lane)
+        until = facts["limited_until"]
+        if until is not None:
             self._ledger("cooldown", agent=agent, until=until, challenge=cid)
             with self.lock:
-                self.cooldowns[agent] = {"until": until, "since": now, "challenge": cid}
-            self._event("rate_limited", challenge=cid, attempt_id=record.get("attempt_id"), lane=lane,
-                        text=f"{agent} usage limit on {lane}; its lanes wait until it resets", limited_until=until)
-            if not settings.auto_failover:
-                return "end", "rate_limited", False
-            return self._failover(turn, lane, "rate_limited", f"{lane} hit its vendor's usage limit")
-        if refused in ("vendor", "suspected") and end_reason in ("finished", "error"):
-            self._event("refusal", challenge=cid, attempt_id=record.get("attempt_id"), lane=lane,
-                        text=f"{lane}: refused ({refused}), ended {end_reason}", refused=refused)
-            if not settings.auto_failover:
-                return "end", f"refused:{refused}", False
-            if lane not in turn.retried:
-                self._ledger("retry_used", challenge=cid, lane=lane, turn_n=turn.turn_n)
-                turn.retried.add(lane)
-                self._event("retry", challenge=cid, lane=lane, text=f"{lane} refused; one fresh session on it",
-                            from_lane=lane, to_lane=lane, reason=f"refused_{refused}")
-                return ("next", lane, "retry", "the previous session on this lane was refused; this is a fresh one",
-                        None)
-            return self._failover(turn, lane, f"refused_{refused}", f"{lane} refused twice")
-        if end_reason == "timeout":
-            return "end", "timeout", False
-        if end_reason in ("error", None) or record.get("runner_error"):
-            return "end", "error", True
-        return "end", "finished", False
-
-    def _failover(self, turn: Turn, lane: str, reason: str, why: str) -> tuple:
-        target = self._next_lane(turn)
-        if target is None:
-            return "end", "chain_exhausted", False
-        self._event("failover", challenge=turn.challenge, lane=lane, text=f"{why}; starting {target}",
-                    from_lane=lane, to_lane=target, reason=reason)
-        return "next", target, "failover", why, None
+                self.cooldowns[agent] = {"until": until, "since": self.clock(), "challenge": cid}
+        if decision[0] == "next" and decision[2] == "retry":
+            self._ledger("retry_used", challenge=cid, lane=lane, turn_n=turn.turn_n)
+            turn.retried.add(lane)
+        for kind, data in notes:
+            self._event(kind, challenge=cid, attempt_id=attempt_id, lane=lane, **data)
 
     def _end_turn(self, turn: Turn, reason: str, needs_owner: bool = False, text: str = "") -> None:
         cid = turn.challenge
+        # the container first: while the turn is open in the ledger its cleanup is pending (a restart closes the turn
+        # and stops the container then)
+        self._release_container(cid, "queue")
         self._ledger("turn_ended", challenge=cid, turn_n=turn.turn_n, reason=reason)
-        try:
-            self._stop_container(cid, by="queue")
-        except Exception as error:  # the queue goes on
-            self._event("htb_error", challenge=cid, text=f"container stop: {type(error).__name__}: {error}",
-                        method="container_stop")
         with self.lock:
             self.last_end[cid] = reason
             if self.current is turn:
                 self.current = None
+            if self._next is not None and self._next["challenge"] == cid:
+                self._next = None  # a hint or switch the turn's end overtook
         self._event("turn_ended", challenge=cid, text=f"turn {turn.turn_n + 1} of {cid} ended: {reason}"
                     + (f" ({text})" if text else ""), turn_n=turn.turn_n, reason=reason)
         if needs_owner:
@@ -1303,46 +1575,55 @@ class Controller:
                          + ", ".join(str(v)[:200] for v in bad[:20]))
         return "\n".join(parts) if parts else None
 
-    def _stop_reason(self, attempt_id: str, cid: str) -> str | None:
+    def _stop_reason(self, attempt_id: str, cid: str, deadline: float | None = None) -> str | None:
         with self.lock:
             requested = self._stops.get(attempt_id)
         if requested:
             return requested
+        if self._stopping.is_set():
+            return "shutdown"
+        if cid in self.owner_stopped:  # a `stop` that landed between two attempts of the turn
+            return "owner_stopped"
         if self.gate.is_solved(cid):
             return "solved"
         if self.gate.wrong_count(cid) >= self.settings.wrong_cap:
             return "on_hold"
+        now = self.clock()
         ends_at = self.settings.ends_at
-        if ends_at is not None and self.clock() >= ends_at:
+        if ends_at is not None and now >= ends_at:
             return "event_ended"
+        if deadline is not None and now >= deadline + TURN_GRACE_S:
+            return "timeout"  # the turn's box is over, whatever the runner's own timer says
         return None
 
-    def _attempt(self, turn: Turn, lane_name: str, reason: str, why: str | None, attempt_id: str | None,
-                 remaining: float) -> tuple[dict, str | None]:
+    def _attempt(self, turn: Turn, lane_name: str, reason: str, why: str | None,
+                 attempt_id: str | None) -> tuple:
+        """One attempt of the turn; its decision (``_decide``), written in its ``attempt_ended`` line first."""
         cid, settings = turn.challenge, self.settings
         item = self.store.challenge(cid)
         lane = settings.lane(lane_name)
         agent = lane["agent"]
         attempt_id = attempt_id or new_attempt_id(cid, agent)
-        time_limit = max(1, int(remaining))
-        instance_n = self.store.current_instance(cid)
+        deadline = turn.deadline
         run_dir = self.root / "attempts" / attempt_id
-        attempt = Attempt(cid, attempt_id, run_dir, instance_n=instance_n, lane=lane_name)
         n = self.attempts_n.get(cid, 0) + 1
         note = self._note(cid, n, why, turn.hint)
         now = self.clock()
-        self._ledger("attempt_started", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
-                     instance_n=instance_n, reason=reason, turn_n=turn.turn_n, deadline_at=now + time_limit,
-                     note_sha256=hashlib.sha256(note.encode()).hexdigest() if note else None)
-        with self.lock:
-            self.attempts_n[cid] = n
-            turn.tried[lane_name] = turn.tried.get(lane_name, 0) + 1
-            turn.last_lane = lane_name
-            self.live[cid] = {"lane": lane_name, "attempt_id": attempt_id, "attempt_started_at": now,
-                              "attempt_deadline_at": now + time_limit, "last_note": why}
-            self.active = attempt
+        with self._instance_lock:  # a new instance either comes before this read or sees this attempt (rebind)
+            instance_n = self.store.current_instance(cid)
+            attempt = Attempt(cid, attempt_id, run_dir, instance_n=instance_n, lane=lane_name)
+            self._ledger("attempt_started", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
+                         instance_n=instance_n, reason=reason, turn_n=turn.turn_n, deadline_at=deadline,
+                         note_sha256=hashlib.sha256(note.encode()).hexdigest() if note else None)
+            with self.lock:
+                self.attempts_n[cid] = n
+                turn.tried[lane_name] = turn.tried.get(lane_name, 0) + 1
+                turn.last_lane, turn.last_attempt, turn.decision = lane_name, attempt_id, None
+                self.live[cid] = {"lane": lane_name, "attempt_id": attempt_id, "attempt_started_at": now,
+                                  "attempt_deadline_at": deadline, "last_note": why}
+                self.active = attempt
         self._event("attempt_started", challenge=cid, attempt_id=attempt_id, lane=lane_name,
-                    text=f"attempt {n} on {cid}: {lane_name} ({reason}), {time_limit}s"
+                    text=f"attempt {n} on {cid}: {lane_name} ({reason}), {max(0, int(deadline - now))}s"
                          + (f"; {why}" if why else ""), attempt_n=n, instance_n=instance_n, reason=reason,
                     turn_n=turn.turn_n)
         try:
@@ -1353,35 +1634,48 @@ class Controller:
                              wait_s=settings.wait_s, submissions=self.root / "controller-submissions.jsonl")
             with _ENV_LOCK, evaluate.lane_environment(lane):
                 adapter = self.load_adapter(agent)
-            record = run_attempt(challenge=cid, agent=agent, model=lane["model"], effort=lane.get("effort"),
-                                 set_name="htb", adapter=adapter, runs_root=self.root / "attempts",
-                                 attempt_id=attempt_id, agent_env=dict(lane.get("env") or {}),
-                                 time_limit_s=time_limit, prompt_note=note, htb=htb,
-                                 stop_when=lambda _run_dir: self._stop_reason(attempt_id, cid),
-                                 **settings.kit_for(item.get("category") or "", agent))
+            # right before the worker starts: shutdown, solve, hold, deadline, and what is left of the box now
+            stop = self._stop_reason(attempt_id, cid, deadline)
+            time_limit = int(deadline - self.clock())
+            if stop is None and time_limit < 1:
+                stop = "timeout"
+            if stop is not None:
+                record = {"attempt_id": attempt_id, "not_launched": stop}
+                with self.lock:
+                    self._stops.setdefault(attempt_id, stop)
+            else:
+                record = run_attempt(challenge=cid, agent=agent, model=lane["model"], effort=lane.get("effort"),
+                                     set_name="htb", adapter=adapter, runs_root=self.root / "attempts",
+                                     attempt_id=attempt_id, agent_env=dict(lane.get("env") or {}),
+                                     time_limit_s=time_limit, prompt_note=note, htb=htb,
+                                     stop_when=lambda _run_dir: self._stop_reason(attempt_id, cid, deadline),
+                                     **settings.kit_for(item.get("category") or "", agent))
         except Exception as error:
             record = {"attempt_id": attempt_id, "runner_error": self.redactor.capped(f"{type(error).__name__}: {error}")}
         finally:
             with self.lock:
                 self.active = None
-            try:
-                self.gate.drain(attempt)
-            except Exception as error:
-                self._event("gate_error", challenge=cid, attempt_id=attempt_id,
-                            text=f"drain: {type(error).__name__}: {error}")
+            if run_dir.is_dir():
+                try:
+                    self.gate.drain(attempt)
+                except Exception as error:
+                    self._event("gate_error", challenge=cid, attempt_id=attempt_id,
+                                text=f"drain: {type(error).__name__}: {error}")
         with self.lock:
             stop = self._stops.pop(attempt_id, None) or (record.get("stop_when") or {}).get("reason")
-        result = record.get("result") or {}
-        end_reason = result.get("end_reason") or ("error" if record.get("runner_error") else None)
-        refused = result.get("refused")
+        facts = self._facts(cid, record, stop)
+        decision, notes = self._choose(turn, lane_name, facts)
         self._ledger("attempt_ended", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
-                     end_reason=end_reason, refused=refused, solved_by_gate=self.gate.is_solved(cid),
-                     owner_stopped=stop == "owner_stopped", stop=stop)
+                     owner_stopped=stop == "owner_stopped", decision=self._decision_line(decision), **facts)
+        with self.lock:
+            turn.decision = self._decision_line(decision)
+        end_reason, refused = facts["end_reason"], facts["refused"]
         with self.lock:
             if refused == "vendor":
                 self.blocked_vendor[agent] = {"since": self.clock(), "challenge": cid}
             elif end_reason in ("finished", "timeout"):
                 self.blocked_vendor.pop(agent, None)
+        result = record.get("result") or {}
         duration = round(float(result.get("ended_at") or 0) - float(result.get("started_at") or 0), 1) if result else 0
         self._event("attempt_ended", challenge=cid, attempt_id=attempt_id, lane=lane_name,
                     text=f"attempt on {cid} ({lane_name}) ended: {end_reason}" + (f", refused {refused}" if refused
@@ -1389,7 +1683,8 @@ class Controller:
                     + (f", stopped ({stop})" if stop else "")
                     + (f"; {record['runner_error']}" if record.get("runner_error") else ""),
                     end_reason=end_reason, refused=refused, duration_s=duration, stop=stop)
-        return record, stop
+        self._apply(turn, lane_name, facts, decision, notes, attempt_id)
+        return decision
 
     # ------------------------------------------------------------ the read model
 
@@ -1496,6 +1791,8 @@ class Controller:
                                "done_at": self.clock()})  # the data (flag values in `flags`) is never logged
             return reply(ok, message, data)
         with self._cmd_lock:
+            if self._closing:
+                return reply(False, "the controller is stopping; nothing new is accepted")
             stored = self._acks.get(rid)
             if stored is not None:
                 if stored[0] == sha:
@@ -1776,9 +2073,16 @@ class Controller:
         target = self._text(args, "target", TARGET_CAP)
         if "\n" in target:
             raise Refused("target must be one line")
-        n = self._new_instance(cid, target, "owner", expect=self._int(args, "expect_instance"))
-        with self.lock:
-            self.container_blocked.discard(cid)
+        expect = self._int(args, "expect_instance")
+        lock = self._challenge_lock(cid)
+        if not lock.acquire(timeout=TARGET_WAIT_S):
+            raise Refused(f"a container action on {cid} is in flight; read status and try again when it has finished")
+        try:
+            n = self._new_instance(cid, target, "owner", expect=expect)
+            with self.lock:
+                self.container_blocked.discard(cid)
+        finally:
+            lock.release()
         return True, f"{cid}: instance {n}, TARGET rewritten (the attempt goes on)", {"instance_n": n}
 
     def _op_container(self, args: dict, by: str):
@@ -1799,12 +2103,11 @@ class Controller:
         if expect != current:
             raise Refused(f"{cid} is on instance {current}, not {expect}; read status and try again")
 
-        def run():
+        def run():  # the instance is checked again right before the HTB call, under the challenge's lock
             if action == "start":
                 return "started" if self._start_container(cid, by="owner", expect=expect) else "not started"
-            with self.lock:
-                self.container_running[cid] = True  # the owner asked: stop whatever runs
-            return {True: "stopped", False: "not stopped", None: "nothing to stop"}[self._stop_container(cid, "owner")]
+            stopped = self._stop_container(cid, "owner", expect=expect, force=True)  # the owner asked: whatever runs
+            return {True: "stopped", False: "not stopped", None: "nothing to stop"}[stopped]
 
         op_id = self._operation("container", run, challenge=cid)
         return True, f"container {action} for {cid} (operation {op_id})", {"operation_id": op_id}

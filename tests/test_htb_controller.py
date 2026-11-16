@@ -575,8 +575,10 @@ def test_an_interrupted_container_command_is_checked_before_anything_else(env):
     c._recover()
     observed = env.ledger("container_observed")
     assert observed[0]["state"] == "running" and observed[0]["target"] == "127.0.0.1:31999"
-    assert c.targets["box"] == "127.0.0.1:31999" and c.container_running["box"]
-    assert [x["method"] for x in fake.calls(env.fake_path)][-1] == "container_status"
+    assert env.ledger("instance", "box")[0]["target"] == "127.0.0.1:31999"
+    # the queue started it and no turn followed: recovery stops it, after the status check
+    assert [x["method"] for x in fake.calls(env.fake_path)][-2:] == ["container_status", "container_stop"]
+    assert not c.container_running["box"] and c.targets["box"] is None
     c.shutdown()
     # the same, with no usable client: outcome unknown, container actions wait for the owner's target
     store.append_ledger("container", challenge="box", action="stop", phase="begin", by="owner")
@@ -915,3 +917,312 @@ def test_view_check_passes_on_this_machine(env, capsys):
     assert cli.main(["htb", "view-check"]) == 0
     out = capsys.readouterr().out
     assert "view check: passed" in out and "absent" in out and "mntc hidden" in out
+
+
+# ---------------------------------------------------------------- intake boundaries, container cleanup, recovery
+
+
+class Crash(BaseException):
+    """A controller crash at a chosen point (not an Exception, so no handler in the controller catches it)."""
+
+
+def slow_client(env, method):
+    """A fake client whose ``method`` waits for ``release`` (``entered`` is set once it is inside the call)."""
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+    entered, release = threading.Event(), threading.Event()
+    real = getattr(client, method)
+
+    def slow(htb_id):
+        entered.set()
+        assert release.wait(20)
+        return real(htb_id)
+
+    setattr(client, method, slow)
+    return client, entered, release
+
+
+def test_a_target_change_binds_later_candidates_to_the_new_instance(env):  # S1
+    c = env.serve()
+    assert env.call("challenge_add", id="tb1", category="idle", target="127.0.0.1:9")["ok"]
+    run_dir = wait_for(lambda: c.active is not None and c.active.run_dir, 15, "the attempt")
+    wait_for(lambda: (run_dir / "htb").is_dir() and (run_dir / "agent").is_dir(), 15, "the run folder")
+    printed_candidate(run_dir, "HTB{before_the_change}")
+    assert env.call("target", challenge="tb1", target="127.0.0.1:10", expect_instance=1)["ok"]
+    printed_candidate(run_dir, "HTB{after_the_change}")
+    flags = wait_for(lambda: len(c.gate.flags("tb1")) == 2 and c.gate.flags("tb1"), 15, "both candidates")
+    by_value = {f["value"]: f for f in flags}
+    assert by_value["HTB{before_the_change}"]["instance_n"] == 1  # written before the change: the old instance
+    after = by_value["HTB{after_the_change}"]
+    assert after["instance_n"] == 2 and after.get("reason") != "stale_instance"
+
+
+def test_a_shutdown_racing_the_attempt_start_never_launches_the_worker(env, monkeypatch):  # S2
+    launched = []
+    monkeypatch.setattr(ctl, "run_attempt", lambda **kw: launched.append(kw) or {"attempt_id": kw["attempt_id"]})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("sd1", category="idle")
+    real_note = c._note
+
+    def note(*args):  # the shutdown lands after the loop's check, before the attempt is published
+        c._stopping.set()
+        return real_note(*args)
+
+    monkeypatch.setattr(c, "_note", note)
+    c._run_turn(challenge="sd1", reason="queue")
+    assert launched == []
+    ended = env.ended("sd1")[0]
+    assert ended["stop"] == "shutdown" and ended["decision"] == {"action": "interrupted"}
+    assert not env.ledger("turn_ended", "sd1")  # left open for the resume
+    assert c._stop_reason("any-attempt", "sd1") == "shutdown"
+    c.shutdown()
+
+
+def test_container_cleanup_survives_a_crash_around_the_end_of_a_turn(env, monkeypatch):  # S3
+    env.add_htb(341, "Left", "web", container=True, files=False)
+    fake.write_state(env.fake_path, {**json.loads(env.fake_path.read_text()),
+                                     "containers": {"341": {"state": "running", "target": "127.0.0.1:31998"}}})
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("left", category="web", htb_id=341, has_container=True, source="htb")
+    store.append_ledger("container", challenge="left", action="start", phase="begin", by="queue")
+    store.append_ledger("container", challenge="left", action="start", phase="end", ok=True, by="queue")
+    store.set_instance("left", 2, "127.0.0.1:31998")
+    store.append_ledger("turn_started", challenge="left", turn_n=0, box_start=time.time(), box_s=30, lanes=["solve"],
+                        reason="queue")
+    store.append_ledger("turn_ended", challenge="left", turn_n=0, reason="finished")  # then the controller died
+    c = env.controller()
+    c._recover()
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [341]
+    assert not c.container_running["left"] and c.targets["left"] is None
+    stop = env.ledger("container", "left")[-1]
+    assert (stop["action"], stop["phase"], stop["ok"], stop["by"]) == ("stop", "end", True, "recovery")
+    # the turn's end is written only after its container stop: a crash during the stop leaves the turn open
+    assert c._start_container("left", "queue")
+    turn = Turn("left", 1, time.time(), 30, ["solve"])
+
+    def crash(*args, **kwargs):
+        raise Crash()
+
+    monkeypatch.setattr(c, "_stop_container", crash)
+    with pytest.raises(Crash):
+        c._end_turn(turn, "finished")
+    assert len(env.ledger("turn_ended", "left")) == 1
+    c.shutdown()
+
+
+def test_a_clean_shutdown_stops_the_container_and_the_resume_starts_a_new_instance(env):  # S4
+    env.write_settings(queue={"time_box_s": 120})
+    env.add_htb(351, "Boxed", "idle", container=True, files=False)
+    c = env.serve()
+    wait_for(lambda: c.active is not None, 30, "the attempt")
+    assert c.instances["boxed"] == 2
+    c.shutdown()
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [351]
+    assert not env.ledger("turn_ended", "boxed")  # the turn stays open
+    work = paths.htb_work_dir(EVENT, "boxed")
+    assert (work / "TARGET").read_text() == "\n"
+    c = env.serve()
+    resumed = wait_for(lambda: [a for a in env.ledger("attempt_started", "boxed") if a["reason"] == "resume"], 30,
+                       "the resumed attempt")[0]
+    assert resumed["instance_n"] == 3 and len(fake.calls(env.fake_path, "container_start")) == 2
+    assert (work / "TARGET").read_text() == env.ledger("instance", "boxed")[-1]["target"] + "\n"
+
+
+def test_a_container_started_without_a_target_is_stopped_again(env):  # S4
+    env.add_htb(352, "Notgt", "web", container=True, files=False)
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+    real = client.container_start
+    client.container_start = lambda htb_id: replace(real(htb_id), target=None)
+    c = env.controller(client=client)
+    c.store.add_challenge("notgt", category="web", htb_id=352, has_container=True, source="htb")
+    assert c._prepare("notgt", c.store.challenge("notgt")) is False
+    assert len(fake.calls(env.fake_path, "container_stop")) == 1 and not c.container_running["notgt"]
+    c.shutdown()
+
+
+def test_container_and_target_transitions_of_a_challenge_run_one_at_a_time(env):  # S5
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(361, "Serial", "web", container=True, files=False)
+    client, entered, release = slow_client(env, "container_stop")
+    c = env.serve(client=client)
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("serial", category="web", htb_id=361, has_container=True, source="htb")
+    assert c._start_container("serial", "owner")
+    n = c.store.current_instance("serial")
+    assert env.call("container", challenge="serial", action="stop", expect_instance=n)["ok"]
+    try:
+        assert entered.wait(10)
+        late = env.call("target", challenge="serial", target="127.0.0.1:40000", expect_instance=n)
+        assert not late["ok"] and "in flight" in late["message"]
+    finally:
+        release.set()
+    wait_for(lambda: not c.container_running.get("serial"), 10, "the stop")
+    assert c.targets["serial"] is None and c.store.current_instance("serial") == n
+    starts = len(fake.calls(env.fake_path, "container_start"))  # a start checks the instance right before HTB
+    with pytest.raises(ctl.Refused, match="not 1"):
+        c._start_container("serial", "owner", expect=1)
+    assert len(fake.calls(env.fake_path, "container_start")) == starts
+
+
+def test_a_resume_respects_the_lane_budget_and_cooldowns(env):  # S6
+    retried = {"action": "next", "lane": "idle-a", "attempt_reason": "retry", "why": "refused", "attempt_id": None}
+    open_turn_store(env, "rs2", "aid-rs2-0001", lines=[
+        ("attempt_ended", {"attempt_id": "aid-rs2-0001", "challenge": "rs2", "lane": "idle-a", "agent": "claude",
+                           "end_reason": "finished", "refused": "vendor", "decision": retried}),
+        ("retry_used", {"challenge": "rs2", "lane": "idle-a", "turn_n": 0}),
+        ("attempt_started", {"attempt_id": "aid-rs2-0002", "challenge": "rs2", "lane": "idle-a", "agent": "claude",
+                             "instance_n": 1, "reason": "retry", "turn_n": 0})])
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume.challenge == "rs2" and c._resume.plan[0] == "idle-b"  # idle-a ran twice in this turn
+    c.shutdown()
+    open_turn_store(env, "rs1", "aid-rs1-0001", lines=[
+        ("cooldown", {"agent": "claude", "until": time.time() + 600, "challenge": "other"})])
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume.challenge == "rs1" and c._resume.plan[0] == "idle-b"  # claude (idle-a) cools down
+    assert "on idle-b" in env.events("recovered")[-1]["text"]
+    c.shutdown()
+
+
+def test_a_crash_after_attempt_ended_keeps_its_cooldown_and_failover(env, monkeypatch):  # S7
+    monkeypatch.setattr(ctl, "reset_wait_s", lambda record: 600.0)
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("cr7", category="limit")
+
+    def crash(*args, **kwargs):
+        raise Crash()
+
+    monkeypatch.setattr(c, "_apply", crash)  # the controller dies right after attempt_ended is written
+    with pytest.raises(Crash):
+        c._run_turn(challenge="cr7", reason="queue")
+    ended = env.ended("cr7")[0]
+    assert ended["end_reason"] == "rate_limited" and ended["limited_until"] > time.time() + 500
+    assert ended["decision"]["action"] == "next" and ended["decision"]["lane"] == "finish"
+    assert not env.ledger("cooldown")
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))
+    assert c.cooldowns["claude"]["until"] == ended["limited_until"]
+    c._recover()
+    assert c._resume.plan[:2] == ("finish", "failover")
+    c.shutdown()
+
+
+def test_queue_conditions_are_checked_again_before_a_turn_starts(env):  # S8
+    from sapper.htb import config
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("g1", category="fin")
+    c._refresh_from_htb = lambda now: setattr(c, "paused", True)  # a pause lands during the HTB refresh
+    job = c._next_job()
+    if job:
+        c._run_turn(**job)
+    assert not env.ledger("turn_started")
+    del c._refresh_from_htb
+    c.paused = False
+
+    def solved_while_preparing(cid, item):
+        c.store.append_flag({"flag_id": "F1", "challenge": "g1", "status": "owner_ok", "value": FLAG,
+                             "attempt_id": "a", "request_id": "r1", "decided_at": 1.0})
+        c.gate.fold.apply(c.store.read_flags()[-1])
+        return True
+
+    c._prepare = solved_while_preparing
+    job = c._next_job()
+    assert job and job["challenge"] == "g1"
+    c._run_turn(**job)
+    assert not env.ledger("turn_started")
+    del c._prepare
+    c.store.add_challenge("g2", category="fin")
+    config.update_overrides(c.store, {"ends_at": time.time() - 1})
+    c._pending_start = {"challenge": "g2", "reason": "start", "lane": "finish", "note": None,
+                        "attempt_id": "20260101T000000Z-g2-codex-0001"}
+    c._run_turn(**c._next_job())
+    assert not env.ledger("turn_started") and "ends_at" in env.events("turn_skipped")[-1]["text"]
+    c.shutdown()
+
+
+def test_no_worker_starts_once_the_turn_box_is_over(env, monkeypatch):  # S9
+    env.write_settings(queue={"time_box_s": 5})
+    now = [time.time()]
+    launched = []
+    monkeypatch.setattr(ctl, "run_attempt", lambda **kw: launched.append(kw) or {"attempt_id": kw["attempt_id"]})
+
+    def slow_load(agent):  # setting up the worker outlasts the box
+        now[0] += 10
+        return FakeAdapter()
+
+    c = env.controller(client=DisabledClient("none", "off"), load_adapter=slow_load, clock=lambda: now[0])
+    c.store.add_challenge("tb9", category="idle")
+    c._run_turn(challenge="tb9", reason="queue")
+    assert launched == []
+    assert env.ended("tb9")[0]["stop"] == "timeout" and env.ledger("turn_ended", "tb9")[0]["reason"] == "timeout"
+    assert c._stop_reason("x", "tb9", deadline=now[0] - ctl.TURN_GRACE_S) == "timeout"
+    c.shutdown()
+
+
+def test_recovery_is_complete_only_when_the_workers_are_gone_and_the_drain_worked(env, monkeypatch):  # S10
+    open_turn_store(env, "rc1", "aid-rc1-0001")
+    monkeypatch.setattr(ctl.procs, "kill_marked", lambda aid: [4242])
+    monkeypatch.setattr(ctl.procs, "marked", lambda aid: [4242])
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c.blocked and not env.ledger("reconciled")  # a survivor: the next restart must look again
+    c.shutdown()
+    monkeypatch.setattr(ctl.procs, "marked", lambda aid: [])
+    (env.event_dir / "attempts" / "aid-rc1-0001" / "htb").mkdir(parents=True)
+    c = env.controller(client=DisabledClient("none", "off"))
+
+    def broken(attempt):
+        raise OSError("disk")
+
+    monkeypatch.setattr(c.gate, "drain", broken)
+    c._recover()
+    assert not c.blocked and not env.ledger("reconciled")  # the drain failed: not done either
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert [x["attempt_id"] for x in env.ledger("reconciled")] == ["aid-rc1-0001"]
+    c.shutdown()
+
+
+def test_shutdown_refuses_commands_first_and_keeps_its_lock_until_helpers_settle(env):  # S11
+    env.write_settings(queue={"auto_import": False})
+    env.add_htb(371, "Slowstop", "web", container=True, files=False)
+    client, entered, release = slow_client(env, "container_stop")
+    c = env.serve(client=client)
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("slow", category="web", htb_id=371, has_container=True, source="htb")
+    assert c._start_container("slow", "owner")
+    stopper = threading.Thread(target=c.shutdown)
+    try:
+        assert env.call("container", challenge="slow", action="stop",
+                        expect_instance=c.store.current_instance("slow"))["ok"]
+        assert entered.wait(10)
+        stopper.start()
+        wait_for(lambda: c._stopping.is_set(), 5, "the shutdown")
+        time.sleep(0.3)
+        try:
+            assert not env.call("queue", action="resume")["ok"]
+        except control.ControllerDown:
+            pass
+        assert [x["action"] for x in env.ledger("queue")] == ["pause"]
+        assert stopper.is_alive()
+        with pytest.raises(ControllerError, match="another controller"):
+            Controller(EVENT, settings_path=env.settings)
+    finally:
+        release.set()
+    stopper.join(30)
+    assert not stopper.is_alive()
+    stop = env.ledger("container", "slow")[-1]
+    assert (stop["action"], stop["phase"], stop["ok"]) == ("stop", "end", True)  # finished before the lock went
+    assert env.events()[-1]["type"] == "controller_stopped"
+
+
+def test_an_owner_stop_between_attempts_and_an_overtaken_hint_end_with_the_turn(env):  # extra fixes
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("ex1", category="fin")
+    c.owner_stopped.add("ex1")  # `stop` landed after one attempt ended, before the turn's next one started
+    assert c._stop_reason("the-next-attempt", "ex1") == "owner_stopped"
+    c._next = {"challenge": "ex1", "kind": "hint", "lane": "finish", "note": "x", "attempt_id": "a-0001"}
+    c._end_turn(Turn("ex1", 0, time.time(), 30, ["finish"]), "solved")
+    assert c._next is None  # not carried into the challenge's next turn
+    c.shutdown()

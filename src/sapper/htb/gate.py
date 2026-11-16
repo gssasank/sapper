@@ -103,7 +103,7 @@ class Gate:
         self.clock, self.sleep = clock, sleep
         self.provenance_wait_s, self.reconcile_s = provenance_wait_s, reconcile_s
         self._lock = threading.RLock()
-        self._intake_lock = threading.Lock()
+        self._intake_lock = threading.RLock()  # reentrant: ``rebind`` drains under it
         self._in_flight: str | None = None
         self._reconciling: set[str] = set()  # unknown flags a tick is reconciling now (reserved under _lock)
         with self._lock:
@@ -353,6 +353,18 @@ class Gate:
             if self._intake[attempt.attempt_id]["offset"] == before:
                 break
         return total
+
+    def rebind(self, attempt: Attempt, instance_n: int) -> int:
+        """An intake boundary for a running attempt whose challenge moved to a new instance: the lines it has written
+        so far are read under the instance they were written for, every later line is bound to ``instance_n``
+        (kept in ``intake.json``, so a restart reads on with it). The number of new flags drained."""
+        with self._intake_lock:
+            count = self.drain(attempt)
+            with self._lock:
+                entry = self._register(attempt)
+                entry["instance_n"] = int(instance_n)
+                self.store.write_json(INTAKE_FILE, self._intake)
+            return count
 
     def _log_dirs(self, attempt: Attempt, entry: dict) -> list[Path]:
         earlier = sorted(((e.get("n", 0), e["log_dir"]) for aid, e in self._intake.items()
