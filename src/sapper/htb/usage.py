@@ -40,6 +40,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import weakref
 from datetime import datetime
 from pathlib import Path
 
@@ -90,23 +91,40 @@ def _kill_group(proc: subprocess.Popen) -> None:
         pass
 
 
+_LIVE_LOCK = threading.Lock()
+_LIVE: dict["Child", threading.Thread] = {}  # running children -> the thread that started them (for ``stop``)
+_STOPPING: "weakref.WeakSet[threading.Thread]" = weakref.WeakSet()  # threads that may start no more children
+
+
 class Child:
     """One CLI in its own group and folder, read as bytes against one monotonic deadline; ``close()`` always kills
-    and reaps the group, closes the pipes and removes the folder."""
+    and reaps the group, closes the pipes and removes the folder. ``cancel()`` (from another thread, at shutdown)
+    kills the group at once; the reading thread then fails and runs its own ``close()``."""
 
     def __init__(self, argv: list[str], deadline: float, *, stdin: bool = False, cap: int = OUTPUT_CAP,
                  env: dict | None = None):
         self.deadline, self.cap = deadline, cap
         self.folder = tempfile.mkdtemp(prefix="sapper-usage-")
-        self.buffer, self.total = b"", 0
+        self.buffer, self.total, self.cancelled = b"", 0, False
         try:
-            self.proc = subprocess.Popen(
-                argv, cwd=self.folder, env=env if env is not None else clean_env(),
-                stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+            with _LIVE_LOCK:  # started and registered in one step, so ``stop`` can never miss a child
+                if threading.current_thread() in _STOPPING:
+                    raise ProbeError("cancelled at shutdown")
+                self.proc = subprocess.Popen(
+                    argv, cwd=self.folder, env=env if env is not None else clean_env(),
+                    stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+                _LIVE[self] = threading.current_thread()
         except BaseException:
             shutil.rmtree(self.folder, ignore_errors=True)
             raise
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
 
     def send(self, message: dict) -> None:
         try:
@@ -117,6 +135,8 @@ class Child:
 
     def _fill(self) -> bool:
         """Read what is there (waiting at most until the deadline); False at the end of the output."""
+        if self.cancelled:
+            raise ProbeError("cancelled at shutdown")
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise ProbeError("no answer within the deadline")
@@ -126,17 +146,23 @@ class Child:
             if self.proc.poll() is not None:  # exited; a grandchild may still hold the pipe: stop reading soon
                 ready, _, _ = select.select([fd], [], [], 0.05)
                 if not ready:
-                    return False
+                    return self._ended()
             else:
                 return True
         data = os.read(fd, 65536)
         if not data:
-            return False
+            return self._ended()
         self.total += len(data)
         if self.total > self.cap:
             raise ProbeError(f"more than {self.cap} bytes of output")
         self.buffer += data
         return True
+
+    def _ended(self) -> bool:
+        """The output ended: False, unless the end came from ``cancel()`` (then the probe fails)."""
+        if self.cancelled:
+            raise ProbeError("cancelled at shutdown")
+        return False
 
     def read_all(self) -> bytes:
         while self._fill():
@@ -168,6 +194,8 @@ class Child:
                     except OSError:
                         pass
             shutil.rmtree(self.folder, ignore_errors=True)
+            with _LIVE_LOCK:
+                _LIVE.pop(self, None)
 
 
 def run_cli(argv: list[str], deadline: float, cap: int = OUTPUT_CAP, env: dict | None = None) -> bytes:
@@ -332,12 +360,7 @@ def probe_deepseek(deadline: float, read_key=None, opener=None) -> dict:
         raise ProbeError("balance: no time left")
     try:
         with opener.open(request, timeout=min(remaining, 30)) as reply:
-            body = b""
-            while len(body) <= BALANCE_CAP and time.monotonic() < deadline:
-                chunk = reply.read(8192)
-                if not chunk:
-                    break
-                body += chunk
+            body = _read_by(reply, deadline)
     except ProbeError:
         raise
     except urllib.error.HTTPError as error:
@@ -351,6 +374,28 @@ def probe_deepseek(deadline: float, read_key=None, opener=None) -> dict:
     except ValueError:
         raise ProbeError("balance: reply is not JSON") from None
     return parse_balance(data)
+
+
+def _read_by(reply, deadline: float) -> bytes:
+    """At most ``BALANCE_CAP + 1`` bytes of ``reply``, finished before ``deadline``: each read waits at most the time
+    left (the socket's timeout is set to it before every read, and ``read1`` makes one receive at most), and a reply
+    that is complete only after the deadline is refused."""
+    sock = getattr(getattr(getattr(reply, "fp", None), "raw", None), "_sock", None)
+    read = getattr(reply, "read1", None) or reply.read
+    body = b""
+    while len(body) <= BALANCE_CAP:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ProbeError(f"balance: no complete reply from {BALANCE_HOST} within the deadline")
+        if sock is not None:
+            sock.settimeout(remaining)
+        chunk = read(8192)
+        if not chunk:
+            break
+        body += chunk
+    if time.monotonic() > deadline:
+        raise ProbeError(f"balance: no complete reply from {BALANCE_HOST} within the deadline")
+    return body
 
 
 DEFAULT_PROBES = {"claude": probe_claude, "codex": probe_codex, "deepseek": probe_deepseek}
@@ -382,10 +427,27 @@ class UsageProbes:
             thread.start()
             self._threads.append(thread)
 
-    def stop(self, join_s: float = 5.0) -> None:
+    def stop(self, join_s: float = 10.0) -> None:
+        """Stop the threads: from now on they start no child; every child they run is cancelled (its group killed)
+        and this waits until each one is reaped (``close()``), so no CLI outlives the server. A thread still in an
+        HTTP call (DeepSeek, no child) is left to its own deadline."""
         self._stop.set()
+        with _LIVE_LOCK:
+            _STOPPING.update(self._threads)
+        end = time.monotonic() + join_s
+        while (mine := self._children()) and time.monotonic() < end:
+            for child in mine:
+                child.cancel()
+            for thread in self._threads:
+                thread.join(0.05)
+        for child in self._children():  # a thread that did not get to its cleanup in time: do it here
+            child.close()
         for thread in self._threads:
-            thread.join(join_s)
+            thread.join(0.2)
+
+    def _children(self) -> list:
+        with _LIVE_LOCK:
+            return [child for child, owner in _LIVE.items() if owner in self._threads]
 
     def results(self) -> dict:
         with self._lock:
@@ -405,6 +467,9 @@ class UsageProbes:
             return False
         except Exception as error:  # a probe must never stop its thread; only the type is shown
             self._store(name, tried, error=f"probe failed ({type(error).__name__})")
+            return False
+        if not isinstance(got, dict):
+            self._store(name, tried, error="probe failed (no result)")
             return False
         self._store(name, tried, got=got)
         return True

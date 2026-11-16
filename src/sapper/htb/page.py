@@ -246,6 +246,8 @@ def read_notes(event: str, challenge: str) -> dict:
         return {"text": None, "partial": False, "missing": False, "error": "refused (not a plain one-link file)"}
     except OSError as error:
         return {"text": None, "partial": False, "missing": False, "error": f"unreadable ({type(error).__name__})"}
+    if cut:  # drop the cut last line: a flag across the cap would otherwise leave an unmasked prefix
+        data = data[: data.rfind(b"\n") + 1]
     return {"text": data.decode("utf-8", errors="replace"), "partial": cut, "missing": False, "error": None}
 
 
@@ -277,8 +279,8 @@ class Collector:
         self.buckets: dict[int, int] = {}
         self.tail: EventTail | None = None
         self.flag_values: FlagValues | None = None
-        self.last_view: dict | None = None
-        self.last_details: dict = {}
+        self.last_built: dict | None = None       # the last good view and details, before masking
+        self.last_built_details: dict = {}
         self.stale_since: float | None = None
         self._errors: dict[str, float] = {}
         self._snapshot = Snapshot(view=_json({"schema": views.VIEW_SCHEMA, "loading": True}))
@@ -424,19 +426,31 @@ class Collector:
         masker = views.Masker(flags.values())
         finished = views.finish(built, masker)
         finished_details = {cid: views.finish(d, masker) for cid, d in details.items()}
-        self.last_view, self.last_details, self.stale_since = finished, finished_details, None
+        # the unmasked data stays in memory only, so a stale view can be masked again with newer flag values
+        self.last_built, self.last_built_details, self.stale_since = built, details, None
         self._snapshot = Snapshot(view=_json(finished), details={c: _json(d) for c, d in finished_details.items()},
                                   flags=dict(flags), known=known)
+
+    def _refresh_flags(self) -> dict:
+        """The newest flag values, read even when ``state.json`` cannot be (a stale view is masked with them)."""
+        if self.flag_values is not None:
+            try:
+                self.flag_values.sync()
+            except Exception as error:
+                self._log(error)
+            return dict(self.flag_values.values)
+        return dict(self._snapshot.flags)
 
     def _stale(self, now: float, reason: str) -> None:
         if self.stale_since is None:
             self.stale_since = now
-        base = self.last_view or views.build_view(self._model(now))
-        old = self._snapshot
+        flags = self._refresh_flags()
+        masker = views.Masker(flags.values())
+        base = self.last_built or views.build_view(self._model(now))
         stale = {"stale": True, "stale_since": self.stale_since, "stale_reason": reason, "server_now": now}
-        view = {**base, **stale}
-        details = {cid: _json({**d, **stale}) for cid, d in self.last_details.items()}
-        self._snapshot = Snapshot(view=_json(view), details=details, flags=old.flags, known=old.known)
+        view = views.finish({**base, **stale}, masker)
+        details = {cid: _json(views.finish({**d, **stale}, masker)) for cid, d in self.last_built_details.items()}
+        self._snapshot = Snapshot(view=_json(view), details=details, flags=flags, known=self._snapshot.known)
 
     def _log(self, error: Exception) -> None:
         """One line on stderr, at most once a minute per kind: the type and where, never the exception's text."""

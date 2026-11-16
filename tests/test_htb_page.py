@@ -195,7 +195,7 @@ def test_flags_view_words_counts_rejected_and_reconciling():
     rows = [view.flag_row(f, NOW) for f in flags]
     words = {r["status"] + ("+" if r["reconciling"] else ""): r["word"] for r in rows}
     assert all(word and word.split(" (")[0] == word.split(" (")[0].upper() for word in words.values())
-    assert words["rejected"] == "REJECTED (decoy)" and words["unknown+"] == "RECONCILING"
+    assert words["rejected"] == "REJECTED (looks like a decoy)" and words["unknown+"] == "RECONCILING"
     assert words["not_sent"] == "NOT SENT" and words["owner_ok"] == "OWNER OK"
     counts = view.flag_counts(rows)
     assert counts == {"pending": 5, "ok": 2, "wrong": 2, "held": 2, "rejected": 1, "reconciling": 1, "total": 13}
@@ -258,7 +258,8 @@ def test_system_tiles_and_their_kinds():
                            [flag("F1", "rejected", "a", "x", reject_reason="sanity"),
                             flag("F2", "rejected", "b", "y", reject_reason="decoy")]))
     tile = next(t for t in rejected["strip"] if t["key"] == "flags_rejected")
-    assert tile["kind"] == "note" and tile["title"] == "1 FLAG REJECTED" and "(a)" in tile["reason"]
+    assert tile["kind"] == "note" and tile["title"] == "1 FLAG REJECTED"
+    assert tile["reason"] == "failed the sanity check (A)"
     other = build(state([running()]), current_event="other-ev")
     assert tiles(other)["other_event"] == "note" and other["event"]["other_event"] == "other-ev"
     over = build(state([row("a", "idle")], queue={"state": "idle"}, ends_at=NOW - 1))
@@ -272,6 +273,26 @@ def test_system_tiles_and_their_kinds():
     order = build(state([row("h", "on_hold", wrong_flags=3)], [flag("F1", "held", "h", "x")], heartbeat=NOW - 60))
     assert [t["key"] for t in order["strip"]] == ["controller_down", "flags_held", "challenge:h"]
     assert order["alarm_count"] == 3
+
+
+def test_owner_text_uses_words_not_enum_values():  # H1
+    v = build(state([row("h1", "idle", name="Heapster"), row("c1", "idle", name="LCG Lottery"),
+                     row("e1", "needs_owner", name="Err", last_end="chain_exhausted", eligible=False),
+                     row("o1", "on_hold", name="Hold", hold_reason="client_unavailable"),
+                     row("i1", "idle", name="Idle", last_end="refused:vendor_block"),
+                     row("x1", "idle", name="Odd", last_end="brand_new_end")],
+                    [flag("F1", "held", "h1", "x", held_reason="wrong_cap"),
+                     flag("F2", "unknown", "h1", "x", unknown_kind="no_reply"),
+                     flag("F3", "rejected", "c1", "y", reject_reason="no_provenance")]))
+    reasons = {t["key"]: t["reason"] for t in v["strip"]}
+    assert reasons["flags_held"] == "3 wrong flags reached (Heapster), HTB did not reply (Heapster)"
+    assert reasons["flags_rejected"] == "not seen in a tool output (LCG Lottery)"
+    rows = {r["id"]: r["reason"] for r in v["board"]["rows"]}
+    assert rows["e1"] == "last attempt: every lane tried this turn"
+    assert rows["o1"].startswith("held: HTB client unavailable")
+    assert rows["i1"] == "refused (vendor block)" and rows["x1"] == "brand new end"
+    held = next(f for f in view._Ctx(model(state([], [flag("F1", "held", "h1", "x", held_reason="wrong_cap")]))).flags)
+    assert held["held_reason"] == "wrong_cap"  # the machine value stays in its own field
 
 
 def test_tiles_carry_since_from_the_newest_matching_event():
@@ -373,6 +394,26 @@ def test_collector_keeps_the_last_good_view_and_marks_it_stale(event_root, monke
     monkeypatch.setattr(view, "build_view", lambda m: 1 / 0)  # a bug in a cycle: last view kept, stale
     c.cycle()
     assert json.loads(c.snapshot.view)["stale"]
+
+
+def test_a_stale_view_is_masked_with_flags_recorded_after_the_state_broke(event_root):  # Sol r1 S2
+    store = event_root
+    work = paths.htb_work_dir("ev", "web-1")
+    work.mkdir(parents=True)
+    (work / "NOTES.md").write_text(f"seen {PLAIN}\n")
+    store.write_snapshot(runtime(**{"web-1": {"state": "idle", "last_note": f"note {PLAIN}"}}))
+    c = Collector(event="ev")
+    c.want("web-1")
+    c.cycle()
+    assert PLAIN.encode() in c.snapshot.view and PLAIN.encode() in c.snapshot.details["web-1"]
+    store.path("state.json").write_text("{not json")
+    store.append_flag({"flag_id": "F1", "challenge": "web-1", "attempt_id": "a1", "status": "queued",
+                       "value": PLAIN, "at": time.time()})
+    c.cycle()
+    view_now = json.loads(c.snapshot.view)
+    assert view_now["stale"] and json.loads(c.snapshot.details["web-1"])["stale"]
+    assert PLAIN.encode() not in c.snapshot.view and PLAIN.encode() not in c.snapshot.details["web-1"]
+    assert c.snapshot.flags == {"F1": PLAIN}
 
 
 def test_collector_size_limits_mark_data_partial(event_root, monkeypatch):
@@ -746,7 +787,10 @@ def _wait_gone(pid: int, timeout: float = 5.0) -> bool:
     return False
 
 
-def test_failing_hanging_flooding_and_forking_probes_leave_nothing_behind(tmp_path):
+def test_failing_hanging_flooding_and_forking_probes_leave_nothing_behind(tmp_path, monkeypatch):
+    made = []  # only this test's folders: another test run may be using /tmp at the same time
+    real_mkdtemp = usage.tempfile.mkdtemp
+    monkeypatch.setattr(usage.tempfile, "mkdtemp", lambda **kw: made.append(real_mkdtemp(**kw)) or made[-1])
     started = time.monotonic()
     assert usage.run_cli(["sh", "-c", "exit 3"], time.monotonic() + 5) == b""
     with pytest.raises(usage.ProbeError):
@@ -763,8 +807,27 @@ def test_failing_hanging_flooding_and_forking_probes_leave_nothing_behind(tmp_pa
     grand = tmp_path / "grand"
     out = usage.run_cli(["sh", "-c", f"sleep 60 & echo $! > {grand}; echo done"], time.monotonic() + 5)
     assert out == b"done\n" and _wait_gone(int(grand.read_text()))
-    folders = [p for p in Path(os.environ.get("TMPDIR", "/tmp")).glob("sapper-usage-*")]
-    assert not [p for p in folders if p.stat().st_mtime >= time.time() - 60]
+    assert made and not [folder for folder in made if Path(folder).exists()]  # every probe folder removed
+
+
+def test_stop_cancels_a_hanging_probe_and_leaves_no_child(tmp_path):  # Sol r1 S1
+    pidfile, grand = tmp_path / "pid", tmp_path / "grand"
+
+    def hanging(deadline):
+        return usage.run_cli(["sh", "-c", f"sleep 60 & echo $! > {grand}; echo $$ > {pidfile}; exec sleep 60"],
+                             deadline)
+    probes = usage.UsageProbes({"claude": hanging}, every_s=3600, deadline_s=60)
+    probes.start()
+    end = time.monotonic() + 5
+    while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < end:
+        time.sleep(0.02)
+    pid, grandchild = int(pidfile.read_text()), int(grand.read_text())
+    began = time.monotonic()
+    probes.stop()
+    assert time.monotonic() - began < 5
+    assert _gone(pid) and _wait_gone(grandchild, 1.0)  # killed and reaped before stop() returned
+    assert probes._children() == []
+    assert not probes.results()["claude"]["ok"]
 
 
 def test_the_cli_probes_against_stand_ins(tmp_path):
@@ -816,6 +879,37 @@ class FakeOpener:
         if self.error:
             raise self.error
         return FakeReply(self.reply)
+
+
+class SlowReply(FakeReply):
+    def __init__(self, body: bytes, delay: float, step: int):
+        super().__init__(body)
+        self.delay, self.step = delay, step
+
+    def read1(self, n):
+        time.sleep(self.delay)
+        return self.read(min(n, self.step))
+
+
+class SlowOpener(FakeOpener):
+    def __init__(self, reply):
+        super().__init__()
+        self.slow = reply
+
+    def open(self, request, timeout):
+        return self.slow
+
+
+def test_the_balance_probe_keeps_its_deadline():  # Sol r1 S3
+    body = json.dumps(BALANCE).encode()
+    late = SlowOpener(SlowReply(body, delay=0.6, step=len(body)))  # complete, but after the deadline
+    with pytest.raises(usage.ProbeError, match="deadline"):
+        usage.probe_deepseek(time.monotonic() + 0.4, read_key=lambda: "k", opener=late)
+    began = time.monotonic()
+    trickle = SlowOpener(SlowReply(b" " * 10000, delay=0.1, step=1))  # one byte at a time, never complete
+    with pytest.raises(usage.ProbeError, match="deadline"):
+        usage.probe_deepseek(time.monotonic() + 0.5, read_key=lambda: "k", opener=trickle)
+    assert time.monotonic() - began < 1.5
 
 
 def test_the_balance_probe_with_a_stubbed_key_and_network():

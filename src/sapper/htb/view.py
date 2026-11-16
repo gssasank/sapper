@@ -141,10 +141,18 @@ KNOWN_ROW_KEYS = {
 ALARM_SKIPS = {"max_turns": "turn limit reached", "no_files": "no files: the download failed or is not possible",
                "no_target": "no target: the container cannot be started", "owner_stopped":
                "stopped by the owner: start or pin it to run it again"}
-LAST_END_TEXT = {"solved": "solved", "on_hold": "on hold", "owner_stopped": "stopped by the owner",
-                 "timeout": "time box over", "finished": "finished unsolved", "error": "ended in an error",
-                 "chain_exhausted": "every lane tried this turn", "rate_limited": "usage limit",
-                 "event_ended": "the event ended", "controller_restart": "closed at a controller restart"}
+# The controller's enum values (state.py) in words for the owner, the same words as static/app.js's maps; an unknown
+# value is shown with spaces for underscores (``words``). The machine values stay in their own fields.
+HELD_WORDS = {"manual_mode": "manual mode: held for you to send", "wrong_cap": "3 wrong flags reached",
+              "unknown": "HTB gave no clear answer", "client_unavailable": "HTB client unavailable",
+              "candidate_cap": "too many flag candidates", "stale_instance": "found on an older instance"}
+REJECT_WORDS = {"sanity": "failed the sanity check", "decoy": "looks like a decoy",
+                "no_provenance": "not seen in a tool output"}
+LAST_END_WORDS = {"solved": "solved", "on_hold": "on hold", "owner_stopped": "stopped by you",
+                  "timeout": "time box over", "finished": "finished unsolved", "error": "ended in an error",
+                  "chain_exhausted": "every lane tried this turn", "rate_limited": "usage limit",
+                  "event_ended": "the event ended", "controller_restart": "closed at a controller restart"}
+UNKNOWN_WORDS = {"no_reply": "HTB did not reply", "unparsed_reply": "HTB reply not understood"}
 FLAG_WORDS = {"queued": ("QUEUED", "pending"), "sending": ("SENDING", "pending"), "correct": ("CORRECT", "ok"),
               "incorrect": ("INCORRECT", "bad"), "unknown": ("UNKNOWN", "warn"), "not_sent": ("NOT SENT", "pending"),
               "held": ("HELD", "warn"), "rejected": ("REJECTED", "muted"), "duplicate": ("DUPLICATE", "muted"),
@@ -246,6 +254,26 @@ def _left(value, now: float) -> float | None:
     return max(0.0, ts - now) if ts is not None else None
 
 
+def words(table: dict, value) -> str:
+    """An enum value in words (``table``); ``refused:<kind>`` as "refused (<kind>)"; an unknown value with spaces."""
+    if not isinstance(value, str) or not value:
+        return ""
+    if value in table:
+        return table[value]
+    if table is LAST_END_WORDS and value.startswith("refused:"):
+        return f"refused ({value[len('refused:'):].replace('_', ' ')})"
+    return value.replace("_", " ")
+
+
+def _held_words(flag: dict) -> str:
+    """Why a flag waits for the owner: its held reason, or for an unknown verdict the kind of unknown."""
+    if flag["held_reason"]:
+        return words(HELD_WORDS, flag["held_reason"])
+    if flag["unknown_kind"]:
+        return words(UNKNOWN_WORDS, flag["unknown_kind"])
+    return words(HELD_WORDS, flag["status"])
+
+
 def short_lane(lane) -> str:
     return lane.split("-")[0] if isinstance(lane, str) and lane else ""
 
@@ -301,7 +329,7 @@ def flag_row(flag: dict, now: float) -> dict | None:
     if reconciling:
         word = "RECONCILING"
     if status == "rejected" and _str(flag.get("reject_reason")):
-        word = f"REJECTED ({flag['reject_reason']})"
+        word = f"REJECTED ({words(REJECT_WORDS, flag['reject_reason'])})"
     return {"id": fid, "challenge": _id(flag.get("challenge")), "attempt_id": _str(flag.get("attempt_id")),
             "status": status, "word": word, "tone": tone, "held_reason": _str(flag.get("held_reason")),
             "reject_reason": _str(flag.get("reject_reason")), "unknown_kind": _str(flag.get("unknown_kind")),
@@ -396,15 +424,15 @@ def _display(ctx: _Ctx, c: dict) -> tuple[str, str, str | None, str]:
     if state == "on_hold":
         wrong = _int(c.get("wrong_flags")) or 0
         hold = _str(c.get("hold_reason"))
-        why = f"{wrong} wrong flags" if hold in (None, "wrong_cap") else f"held: {hold}"
+        why = f"{wrong} wrong flags" if hold in (None, "wrong_cap") else f"held: {words(HELD_WORDS, hold)}"
         return "ON HOLD", "on_hold", "alarm", f"{why} · worker stopped, the queue moved on"
     if has_eligible and eligible is False and state != "running" and skip in ALARM_SKIPS:
         return "WON'T RUN", "wont_run", "alarm", ALARM_SKIPS[skip]
     if state == "needs_owner":
-        end = _str(c.get("last_end")) or "error"
+        end = words(LAST_END_WORDS, _str(c.get("last_end")) or "error")
         if eligible or skip == "cooldown":
-            return "ERROR", "error", "note", f"attempt ended: {end} · the queue retries it"
-        return "ERROR", "error", "alarm", f"attempt ended: {end}"
+            return "ERROR", "error", "note", f"last attempt: {end} · the queue retries it"
+        return "ERROR", "error", "alarm", f"last attempt: {end}"
     if state == "stuck":
         until = _num(c.get("retry_after"))
         if until is not None and until > ctx.now:
@@ -433,11 +461,7 @@ def _display(ctx: _Ctx, c: dict) -> tuple[str, str, str | None, str]:
             return "STUCK?", "quiet", "note", f"quiet for {int(quiet // 60)} min"
         return "RUNNING", "running", None, _str(c.get("last_note")) or ""
     if state == "idle":
-        end = _str(c.get("last_end"))
-        text = LAST_END_TEXT.get(end) if end else None
-        if text is None and end and end.startswith("refused:"):
-            text = f"refused ({end.split(':', 1)[1]})"
-        return "IDLE", "idle", None, text or end or ""
+        return "IDLE", "idle", None, words(LAST_END_WORDS, _str(c.get("last_end")))
     if state == "new":
         return "NEW", "new", None, ""
     return state.upper().replace("_", " ")[:40], "unknown", None, ""
@@ -598,7 +622,8 @@ def _system_tiles(ctx: _Ctx, rows: list[dict]) -> list[dict]:
     unsolved_ids = {r["id"] for r in unsolved}
     held = [f for f in ctx.flags if is_held(f) and f["challenge"] in unsolved_ids]
     if held:
-        reasons = sorted({f"{f['held_reason'] or f['unknown_kind'] or f['status']} ({f['challenge']})" for f in held})
+        names = {r["id"]: r["name"] for r in rows}
+        reasons = sorted({f"{_held_words(f)} ({names.get(f['challenge'], f['challenge'])})" for f in held})
         n = len(held)
         tiles.append(_tile("flags_held", "alarm", f"{n} FLAG{'S' if n > 1 else ''} HELD", ", ".join(reasons),
                            since=(ctx.latest_any("flag_held", "flag_unknown") or {}).get("at"), now=now))
@@ -612,9 +637,11 @@ def _note_tiles(ctx: _Ctx, rows, unsolved_ids, over, all_solved, queue_state) ->
     rejected = [f for f in ctx.flags if f["status"] == "rejected" and f["challenge"] in ended_unsolved]
     if rejected:
         n = len(rejected)
+        names = {r["id"]: r["name"] for r in rows}
         tiles.append(_tile("flags_rejected", "note", f"{n} FLAG{'S' if n > 1 else ''} REJECTED",
-                           ", ".join(sorted({f"{f['reject_reason'] or 'rejected'} ({f['challenge']})"
-                                             for f in rejected})), now=now))
+                           ", ".join(sorted({f"{words(REJECT_WORDS, f['reject_reason']) or 'rejected'} "
+                                             f"({names.get(f['challenge'], f['challenge'])})" for f in rejected})),
+                           now=now))
     if ctx.alive and queue_state == "paused" and not over and not all_solved:
         running = any(r["state"] == "running" for r in rows)
         tiles.append(_tile("queue_paused", "note", "QUEUE PAUSED",
@@ -714,12 +741,19 @@ def _activity(steps: list[dict], now: float) -> dict:
     return {"bucket_s": ACTIVITY_BUCKET_S, "end": now, "counts": counts}
 
 
-def _steps_out(info: dict | None, running: bool, n: int) -> list[dict]:
+def _steps_out(info: dict | None, running: bool, n: int, now: float) -> list[dict]:
+    """The last ``n`` steps; a step still running after its attempt ended is ``interrupted``; a step time that is not
+    a number or lies in the future is unknown, and so is its duration."""
     out = []
     for step in ((info or {}).get("steps") or [])[-n:]:
         step = dict(step)
         if step.get("status") == "running" and not running:
             step["status"] = "interrupted"
+        step["at"] = _past(step.get("at"), now)
+        if step["at"] is None:
+            step["inferred"], step["dur_s"] = False, None
+        elif _num(step.get("dur_s")) is None or step["dur_s"] < 0 or step["at"] + step["dur_s"] > now + CLOCK_SLACK_S:
+            step["dur_s"] = None
         out.append(step)
     return out
 
@@ -731,7 +765,7 @@ def _running_block(ctx: _Ctx, rows: list[dict]) -> dict | None:
     current = _id(ctx.queue.get("current"))
     row = next((r for r in live if r["id"] == current), live[0])
     info = ctx.m.steps.get(row["attempt_id"]) if row["attempt_id"] else None
-    steps = _steps_out(info, True, RUNNING_STEPS)
+    steps = _steps_out(info, True, RUNNING_STEPS, ctx.now)
     box = _num(ctx.queue.get("box_deadline_at"))
     deadline = row["attempt_deadline_at"]
     return {"row": row, "steps": steps, "steps_total": (info or {}).get("starts", 0),
@@ -852,7 +886,7 @@ def build_detail(m: Model, cid: str) -> dict | None:
                 break
     return {"schema": VIEW_SCHEMA, "server_now": m.now, "stale": False, "id": cid, "row": row, "attempt_id": aid,
             "attempt_running": attempt_running, "agent": (info or {}).get("agent"),
-            "steps": _steps_out(info, attempt_running, DETAIL_STEPS), "steps_total": (info or {}).get("starts", 0),
+            "steps": _steps_out(info, attempt_running, DETAIL_STEPS, m.now), "steps_total": (info or {}).get("starts", 0),
             "steps_partial": bool((info or {}).get("partial")),
             "steps_unavailable": None if info and not info.get("unavailable") else
             ((info or {}).get("unavailable") or ("no attempt yet" if aid is None else "steps unavailable")),

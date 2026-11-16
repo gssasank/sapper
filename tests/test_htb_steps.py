@@ -93,9 +93,20 @@ def test_the_notes_reader_turns_a_refusal_into_a_message(tmp_path, monkeypatch):
     result = page.read_notes("ev", "c1")
     assert result["text"] is None and result["error"].startswith("refused")
     (folder / "NOTES.md").unlink()
-    (folder / "NOTES.md").write_text("n" * (page.NOTES_CAP + 10))
+    (folder / "NOTES.md").write_text("n" * 100 + "\n" + "n" * (page.NOTES_CAP + 10))
     result = page.read_notes("ev", "c1")
-    assert result["partial"] and len(result["text"]) == page.NOTES_CAP
+    assert result["partial"] and result["text"] == "n" * 100 + "\n"  # only whole lines of a cut file
+
+
+def test_notes_cut_at_the_cap_never_show_a_flag_prefix(tmp_path, monkeypatch):  # Sol r1 S4
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path))
+    folder = tmp_path / "work" / "htb" / "ev" / "c1"
+    folder.mkdir(parents=True)
+    first = "a" * (page.NOTES_CAP - 21) + "\n"
+    (folder / "NOTES.md").write_text(first + "see HTB{fake_canary_boundary_0042}\nmore\n")  # crosses the cap
+    result = page.read_notes("ev", "c1")
+    assert result["partial"] and result["text"] == first
+    assert "fake_can" not in view.finish({"notes_md": result["text"]}, view.Masker())["notes_md"]
 
 
 def test_safe_reads_refuse_a_replaced_or_linked_parent_folder(tmp_path):
@@ -285,3 +296,16 @@ def test_an_ended_attempts_running_step_is_interrupted():
     assert view.build_detail(model, "web-1")["steps"][0]["status"] == "interrupted"
     model.state["challenges"][0]["state"] = "running"
     assert view.build_detail(model, "web-1")["steps"][0]["status"] == "running"
+
+
+def test_future_step_times_are_unknown():  # Sol r1 S5
+    steps = [{"id": "t1", "at": 1000.0, "inferred": True, "tool": "Bash", "text": "a", "status": "ok", "dur_s": 3.0},
+             {"id": "t2", "at": 50.0, "inferred": False, "tool": "Bash", "text": "b", "status": "ok", "dur_s": 80.0},
+             {"id": "t3", "at": 60.0, "inferred": False, "tool": "Bash", "text": "c", "status": "ok", "dur_s": 5.0}]
+    info = {"agent": "claude", "log": "claude.jsonl", "starts": 3, "partial": False, "unavailable": None,
+            "steps": steps}
+    challenge = {"id": "web-1", "name": "Web 1", "category": "web", "state": "running", "attempt_id": CLAUDE_ID}
+    model = view.Model(now=100.0, state={"schema": 1, "challenges": [challenge]}, steps={CLAUDE_ID: info})
+    for out in (view.build_detail(model, "web-1")["steps"], view.build_view(model)["running"]["steps"]):
+        assert [(s["at"], s["dur_s"], s["inferred"]) for s in out] == [(None, None, False), (50.0, None, False),
+                                                                        (60.0, 5.0, False)]
