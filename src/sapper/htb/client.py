@@ -10,9 +10,11 @@ deadline. It calls only the tools named in ``mapping.toml`` (never Join CTF Even
 ``tools/list`` before its first call. Every text it raises or returns passes through its ``Redactor``.
 
 ``submit`` never raises: it returns ``SubmitResult`` with ``outcome`` ``correct`` | ``incorrect`` (only on an
-unambiguous verdict) | ``not_sent`` (failed before the ``tools/call`` request left: connect, DNS, TLS, 401/403 on the
-handshake, mapping mismatch) | ``unknown`` (``kind`` ``no_reply``: timeout, transport error, 5xx, 429; or
-``unparsed_reply``: ``isError``, another result type, a JSON-RPC error, both or neither verdict rule matching).
+unambiguous verdict) | ``not_sent`` (failed before any byte of the ``tools/call`` request left: connect, DNS, TLS or
+pool timeout for that request, 401/403 on the handshake, mapping mismatch, arguments its input schema rejects) |
+``unknown`` (``kind`` ``no_reply``: timeout, transport error, 5xx, 429; or ``unparsed_reply``: ``isError``, another
+result type, a JSON-RPC error, both or neither verdict rule matching). Constructing a ``RealClient`` installs its
+redactor on logging (``redact.install``), so SDK log records never carry the token or a flag.
 """
 
 from __future__ import annotations
@@ -33,7 +35,7 @@ from pathlib import Path
 from typing import Protocol
 
 from . import mapping as mapping_mod
-from .redact import Redactor
+from .redact import Redactor, install as install_redaction, strip_url_queries
 from .token import Secret, TokenError, read_token
 
 HTB_MCP_URL = "https://mcp.hackthebox.ai/v1/ctf/mcp/"
@@ -192,22 +194,39 @@ def safe_name(name, fallback: str) -> str:
     return name or fallback
 
 
-def verdict(rows: mapping_mod.Mapping, payload, text: str) -> str | None:
-    """``correct`` / ``incorrect`` on an unambiguous match of the submit row's rules, else None."""
+FLAG_MASK = "\x00flag\x00"  # matches no verdict rule, so a reply that echoes the flag stays unknown
+
+
+def mask_flag(text: str, flag: str | None) -> str:
+    """``text`` with the submitted flag (raw, stripped, JSON-escaped, URL-encoded) replaced by ``FLAG_MASK``, so the
+    flag's own words (say, a flag containing "correct") cannot sway a verdict."""
+    if not flag or not flag.strip():
+        return text
+    forms = {flag, flag.strip()}
+    for form in list(forms):
+        forms |= {json.dumps(form)[1:-1], urllib.parse.quote(form, safe=""), urllib.parse.quote_plus(form, safe="")}
+    for form in sorted(forms, key=len, reverse=True):
+        text = text.replace(form, FLAG_MASK)
+    return text
+
+
+def verdict(rows: mapping_mod.Mapping, payload, text: str, flag: str | None = None) -> str | None:
+    """``correct`` / ``incorrect`` on an unambiguous match of the submit row's rules (typed status key first, else the
+    whole-message rules), with ``flag`` masked out of the reply first; else None."""
     row = rows.rows["submit"]
     key = row.get("status_key")
     if key and isinstance(payload, dict) and mapping_mod.get(payload, key) is not None:
         value = mapping_mod.get(payload, key)
         if isinstance(value, bool):
             return "correct" if value else "incorrect"
-        value = str(value).strip().lower()
+        value = mask_flag(str(value), flag).strip().lower()
         good = value in {str(v).lower() for v in row.get("correct_values", [])}
         bad = value in {str(v).lower() for v in row.get("incorrect_values", [])}
         return "correct" if good and not bad else "incorrect" if bad and not good else None
     if rows.correct_re is None or rows.incorrect_re is None:
         return None
     message = mapping_mod.get(payload, row["message_key"]) if row.get("message_key") and isinstance(payload, dict) else None
-    message = message if isinstance(message, str) else text
+    message = mask_flag(message if isinstance(message, str) else text, flag)
     good, bad = bool(rows.correct_re.search(message)), bool(rows.incorrect_re.search(message))
     return "correct" if good and not bad else "incorrect" if bad and not good else None
 
@@ -294,6 +313,9 @@ def _save(response, url, dest: Path, name, fallback, cap_bytes, host) -> tuple[s
                 out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
+        if length is not None and total != length:  # urllib returns a premature EOF as a short, clean read
+            os.unlink(tmp)
+            return f"download from {host} failed: incomplete ({total} of {length} bytes)", None
         os.replace(tmp, dest / final)
     except BaseException:
         if os.path.exists(tmp):
@@ -334,6 +356,7 @@ class RealClient:
         self.event_id, self.team_id = event_id, team_id
         self.redactor = redactor or Redactor()
         self.redactor.add(token.reveal())
+        install_redaction(self.redactor)  # before any transport activity: SDK log records carry tokens and flags
         self.connect_s, self.read_s, self.deadline_s, self.download_cap = connect_s, read_s, deadline_s, download_cap
         self._lock = threading.Lock()
         self._tools: list[dict] | None = None
@@ -379,6 +402,8 @@ class RealClient:
         http = create_mcp_http_client(headers={"Authorization": f"Bearer {self._token.reveal()}"},
                                       timeout=httpx2.Timeout(self.connect_s, read=self.read_s))
         http.event_hooks = {"request": [], "response": [record]}
+        http._transport = _Boundary(http._transport, phase)  # every request goes through _transport or a mount
+        http._mounts = {pattern: _Boundary(t, phase) if t is not None else None for pattern, t in http._mounts.items()}
         async with http:
             async with streamable_http_client(self.url, http_client=http) as (read, write):
                 async with ClientSession(read, write, read_timeout_seconds=self.read_s) as session:
@@ -387,8 +412,7 @@ class RealClient:
                         return await list_all(session)
                     if prelist:  # call_tool lists tools after the reply to check output schemas; do it before send
                         await list_all(session)
-                    phase["sent"] = True
-                    return await session.call_tool(tool, arguments)
+                    return await session.call_tool(tool, arguments)  # _Boundary sets phase["sent"]
 
     def _run(self, tool, arguments, phase, responses, prelist: bool = False):
         return asyncio.run(asyncio.wait_for(self._session(tool, arguments, phase, responses, prelist), self.deadline_s))
@@ -421,8 +445,8 @@ class RealClient:
             with self._lock:
                 self.state, self.reason = "down", text
             raise HTBError(text) from None
-        tools = [self.redactor.redact_obj({"name": t.name, "description": t.description,
-                                           "input_schema": t.input_schema}) for t in raw]
+        tools = [strip_url_queries(self.redactor.redact_obj({"name": t.name, "description": t.description,
+                                                             "input_schema": t.input_schema})) for t in raw]
         with self._lock:
             self._tools = tools
             self.checks = mapping_mod.check(self.mapping, tools)
@@ -442,6 +466,25 @@ class RealClient:
             raise MappingMismatch(reason)
         return self.mapping.rows[method]
 
+    def _validate(self, method: str, arguments: dict) -> None:
+        """Refuse arguments that HTB's advertised input schema rejects (types included), before anything is sent."""
+        import jsonschema
+
+        tool = self.mapping.rows[method]["tool"]
+        offered = next((t for t in self._tools or [] if t.get("name") == tool), None)
+        schema = (offered or {}).get("input_schema") or {}
+        try:
+            cls = jsonschema.validators.validator_for(schema)
+            cls.check_schema(schema)
+            error = jsonschema.exceptions.best_match(cls(schema).iter_errors(arguments))
+        except jsonschema.exceptions.SchemaError:
+            raise MappingMismatch(mapping_mod.mismatch(method, tool, "its input schema is not valid JSON Schema")) from None
+        if error is not None:  # name the argument and the rule, never the value (it may be the flag)
+            where = ".".join(str(p) for p in error.absolute_path)
+            rule = f"{error.validator} {json.dumps(error.validator_value, default=str)}"
+            what = f"argument {where!r} fails its input schema ({rule})" if where else f"arguments fail its input schema ({error.validator})"
+            raise MappingMismatch(self.redactor.capped(mapping_mod.mismatch(method, tool, what)))
+
     def _arguments(self, method: str, values: dict) -> dict:
         row = self.mapping.rows[method]
         arguments = {row["args"][name]: value for name, value in values.items()}
@@ -452,6 +495,7 @@ class RealClient:
                 arguments[htb_name] = self.event_id
             else:
                 arguments[htb_name] = self._team_id()
+        self._validate(method, arguments)
         return arguments
 
     def _team_id(self):
@@ -606,12 +650,55 @@ class RealClient:
         payload, text = self._payload(result)
         if result.is_error:
             return SubmitResult("unknown", "unparsed_reply", self.redactor.capped(f"HTB reported an error: {text}"))
-        outcome = verdict(self.mapping, payload, text)
+        outcome = verdict(self.mapping, payload, text, flag)
         message = mapping_mod.get(payload, row["message_key"]) if row.get("message_key") and isinstance(payload, dict) else None
         shown = message if isinstance(message, str) else text
         if outcome is None:
             return SubmitResult("unknown", "unparsed_reply", self.redactor.capped(f"no clear verdict: {shown}"))
         return SubmitResult(outcome, None, self.redactor.capped(shown))
+
+
+class _Boundary:
+    """An httpx2 transport wrapper that decides whether the submit ``tools/call`` request may have left.
+
+    ``phase["sent"]`` turns true once a ``tools/call`` request has reached the inner transport, unless that attempt
+    failed while establishing its connection (connect error, connect timeout, pool timeout: no byte of it was
+    written). Any other outcome (a response, a write or read error, a cancel) may have transmitted it; a redirect hop
+    follows a request that was sent, so ``sent`` never goes back to false."""
+
+    def __init__(self, inner, phase: dict):
+        self._inner, self._phase = inner, phase
+
+    async def handle_async_request(self, request):
+        is_call = False
+        if request.method == "POST":
+            try:
+                is_call = json.loads(request.content).get("method") == "tools/call"
+            except Exception:  # cannot tell: assume it is the submission
+                is_call = True
+        if not is_call:
+            return await self._inner.handle_async_request(request)
+        import httpx2
+
+        try:
+            response = await self._inner.handle_async_request(request)
+        except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout):
+            raise
+        except BaseException:
+            self._phase["sent"] = True
+            raise
+        self._phase["sent"] = True
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    async def __aenter__(self):
+        await self._inner.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc) -> None:
+        await self._inner.__aexit__(*exc)
 
 
 def _has(error: BaseException, types_: tuple) -> bool:

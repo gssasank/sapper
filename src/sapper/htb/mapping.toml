@@ -95,10 +95,17 @@ context = { event_id = "ctf_id" }
 status_key = "status"
 correct_values = ["correct"]
 incorrect_values = ["incorrect", "wrong"]
-# Otherwise exactly one of these anchored rules must match the message (message_key, else the whole text). They are
-# checked at load against the examples: each must match its own and neither the other's, or submit is disabled.
+# Otherwise exactly one of these rules must match the WHOLE message (message_key, else the whole text), with the
+# submitted flag masked out first. Each rule names explicit adjudication messages only: anchored ^…$, and no wildcard
+# (an unescaped ".", "[^", \S, \W or \D) that could swallow a negation, an error or an echoed flag; anything else
+# (negations, auth or operational errors, queued/pending, a reply that echoes a flag) stays unknown. The loader checks
+# the rules against the examples: each must match its own, neither the other's nor any unknown_examples entry, or
+# submit is disabled.
 message_key = "message"
-correct_when = '(?is)^(?!.*\b(?:in ?correct|wrong|invalid|not correct)\b).*\b(?:correct|congratulations|solved)\b.*$'
-incorrect_when = '(?is)^.*\b(?:in ?correct|wrong|invalid|not correct)\b.*$'
+correct_when = '(?i)^\s*(?:correct flag|correct|flag (?:is )?correct|congratulations[.!]? challenge solved|challenge solved)[.!]*\s*$'
+incorrect_when = '(?i)^\s*(?:(?:incorrect|wrong) flag(?:,? try again)?|incorrect|wrong|flag (?:is )?(?:incorrect|wrong)|that flag is (?:not correct|incorrect|wrong))[.!]*\s*$'
 correct_examples = ["Correct flag!", "Congratulations! Challenge solved."]
 incorrect_examples = ["Incorrect flag", "Wrong flag, try again", "That flag is not correct"]
+unknown_examples = ["Challenge not solved", "Submission queued: HTB{correct}", "Invalid API token",
+                    "Not correct", "Correct flag! HTB{x}", "Incorrect flag HTB{x}", "HTB{this_is_correct}",
+                    "HTB{incorrect}", "Flag HTB{correct} received", "Submission pending", "Rate limited, try again"]

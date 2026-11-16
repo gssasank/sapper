@@ -96,8 +96,24 @@ def redact_all(text) -> str:
     return text
 
 
+def strip_queries(text: str) -> str:
+    """``text`` with the query string of every http(s) URL replaced by ``[redacted]`` (signatures live there)."""
+    return _URL_QUERY.sub(lambda m: m.group(1) + "?" + MASK, text)
+
+
+def strip_url_queries(obj):
+    """The same structure with ``strip_queries`` applied to every string (keys included)."""
+    if isinstance(obj, str):
+        return strip_queries(obj)
+    if isinstance(obj, dict):
+        return {strip_url_queries(k) if isinstance(k, str) else k: strip_url_queries(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [strip_url_queries(v) for v in obj]
+    return obj
+
+
 def _log_text(text) -> str:
-    return _URL_QUERY.sub(lambda m: m.group(1) + "?" + MASK, redact_all(text))
+    return strip_queries(redact_all(text))
 
 
 def _clean_record(record: logging.LogRecord) -> None:

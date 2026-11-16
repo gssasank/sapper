@@ -148,6 +148,13 @@ class Downloads:
                     return self._send(200, b"data", [("Content-Disposition", 'attachment; filename="../../.evil name.zip"')])
                 if path == "/big":
                     return self._send(200, b"x" * 5000)
+                if path == "/short":  # advertises 12 bytes, delivers 3, then hangs up
+                    self.send_response(200)
+                    self.send_header("Content-Length", "12")
+                    self.end_headers()
+                    self.wfile.write(b"abc")
+                    self.close_connection = True
+                    return None
                 if path == "/big-chunked":  # no Content-Length: the cap must hold while streaming
                     self.send_response(200)
                     self.end_headers()
@@ -345,14 +352,14 @@ def test_outcome_phases(stubs, tmp_path):
     state["raise"] = False
 
     # Regex rules only (no status key in the reply): neither, then both.
-    overlapping = custom_mapping(tmp_path, correct_when=r"^.*\bok\b.*$", incorrect_when=r"^.*\bno\b.*$",
+    overlapping = custom_mapping(tmp_path, correct_when=r"^ok(?: no)?$", incorrect_when=r"^(?:ok )?no$",
                                  correct_examples=["ok"], incorrect_examples=["no"])
     client = real(stub.url, mapping=overlapping)
     state["reply"] = {"message": "Something happened"}
     assert (client.submit(101, "HTB{x}").kind) == "unparsed_reply"
     state["reply"] = {"message": "ok no"}
     assert (client.submit(101, "HTB{x}").kind) == "unparsed_reply"
-    state["reply"] = {"message": "ok then"}
+    state["reply"] = {"message": "ok"}
     assert client.submit(101, "HTB{x}").outcome == "correct"
     state["reply"] = {"status": "pending"}  # a typed key with an unknown value
     assert client.submit(101, "HTB{x}").kind == "unparsed_reply"
@@ -383,7 +390,11 @@ def test_mapping_mismatch(stubs, tmp_path):
 
     # A bad verdict rule disables submit at load, before any call.
     for rules, why in ((dict(correct_when=r"correct"), "not anchored"),
-                       (dict(correct_when=r"(?i)^.*(correct|solved).*$"), "also matches the other rule's example"),
+                       (dict(correct_when=r"(?is)^.*(correct|solved).*$"), "has a wildcard"),
+                       (dict(correct_when=r"(?i)^(?:correct flag!|congratulations! challenge solved\.|incorrect flag)$"),
+                        "also matches the other rule's example"),
+                       (dict(correct_when=r"(?i)^(?:correct flag!|congratulations! challenge solved\.|challenge not solved)$"),
+                        "matches the unknown example"),
                        (dict(correct_when=r"^(unclosed$"), "does not compile"),
                        (dict(correct_when=None), "both rules are needed")):
         bad = custom_mapping(tmp_path, **rules)
@@ -392,6 +403,102 @@ def test_mapping_mismatch(stubs, tmp_path):
         result = offline.submit(101, "HTB{x}")
         assert result.outcome == "not_sent" and why in result.text
     assert not mapping.load().disabled  # the packaged mapping's own rules pass
+
+
+def test_verdict_rules_refuse_ambiguous():
+    rows = mapping.load()
+    assert not rows.disabled
+    probes = ("Challenge not solved", "Submission queued: HTB{correct}", "Invalid API token")
+    assert set(probes) <= set(rows.rows["submit"]["unknown_examples"])
+    for probe in probes:  # no wildcard verdict: negations, errors and queued replies stay unknown
+        assert hc.verdict(rows, {"message": probe}, probe, "HTB{x}") is None, probe
+        assert hc.verdict(rows, probe, probe, "HTB{x}") is None, probe
+    for flag in ("Correct flag!", "HTB{correct}", "incorrect", "HTB{incorrect}"):  # the flag's own words never decide
+        for reply in (flag, f"Correct flag! {flag}", f"Incorrect flag {flag}", f"Flag {flag} received"):
+            assert hc.verdict(rows, {"message": reply}, reply, flag) is None, (flag, reply)
+        assert hc.verdict(rows, {"status": flag}, "", flag) is None, flag
+    assert hc.verdict(rows, {"message": "Correct flag!"}, "", "HTB{correct}") == "correct"
+    assert hc.verdict(rows, {"message": "Wrong flag, try again"}, "", "HTB{incorrect}") == "incorrect"
+    assert hc.verdict(rows, {"status": "correct", "message": "Challenge not solved"}, "", "HTB{x}") == "correct"
+
+
+def test_library_client_redacts_sdk_logs(stubs, tmp_path, monkeypatch, caplog):
+    token, flag = "canary-tok-s2-91b7d3e0aa", "HTB{s2_flag_6c1e0f7d}"  # known to no earlier redactor
+    token_file = _token_dir(tmp_path, "config") / "htb-mcp-token"
+    token_file.write_text(token + "\n")
+    token_file.chmod(0o600)
+    stub = stubs(default_tools())
+    monkeypatch.setenv("SAPPER_HTB_TOKEN_FILE", str(token_file))
+    monkeypatch.setenv("SAPPER_HTB_MCP_URL", stub.url)
+    loggers = {name: logging.getLogger(name).level for name in ("mcp", "client", "httpx2")}
+    caplog.set_level(logging.DEBUG)
+    try:
+        for name in loggers:  # an embedding program with the whole SDK at DEBUG, and no redact.install() call
+            logging.getLogger(name).setLevel(logging.DEBUG)
+        client = hc.make_client(event_id=1)
+        assert client.submit(101, flag).outcome == "incorrect"
+    finally:
+        for name, level in loggers.items():
+            logging.getLogger(name).setLevel(level)
+    assert caplog.records
+    logged = "".join(r.getMessage() + (r.exc_text or "") for r in caplog.records)
+    assert token not in logged and flag not in logged
+
+
+def test_submit_sent_at_transport_boundary(stubs, monkeypatch):
+    import httpx2
+
+    stub = stubs(default_tools())
+    client = real(stub.url, read_s=2, deadline_s=10)
+    client.tools()
+    original = httpx2.AsyncHTTPTransport.handle_async_request
+    fail = {"how": None}
+
+    async def injected(self, request):
+        is_call = request.method == "POST" and json.loads(request.content).get("method") == "tools/call"
+        if is_call and fail["how"] == "connect":  # refused before any byte of the submission could leave
+            raise httpx2.ConnectError("connection refused (injected)")
+        response = await original(self, request)
+        if is_call and fail["how"] == "after_write":  # the request reached HTB; the reply is lost
+            await response.aclose()
+            raise httpx2.ReadError("connection reset (injected)")
+        return response
+
+    monkeypatch.setattr(httpx2.AsyncHTTPTransport, "handle_async_request", injected)
+    fail["how"] = "connect"
+    result = client.submit(101, "HTB{x}")
+    assert (result.outcome, result.kind) == ("not_sent", None) and "ConnectError" in result.text
+    assert not stub.called("submit_flag")
+    fail["how"] = "after_write"
+    result = client.submit(101, "HTB{x}")
+    assert (result.outcome, result.kind) == ("unknown", "no_reply")
+    assert len(stub.called("submit_flag")) == 1
+
+
+def test_arguments_checked_against_input_schema(stubs):
+    def submit_flag(challenge_id: bool, flag: bool, ctf_id: bool) -> dict:   # the names fit, the types do not
+        return {"status": "correct"}
+
+    def container_status(challenge_id: bool) -> dict:
+        return {"status": "running"}
+
+    stub = stubs(default_tools(extra={"submit_flag": submit_flag, "container_status": container_status}))
+    client = real(stub.url)
+    result = client.submit(101, CANARY_FLAG)
+    assert (result.outcome, result.kind) == ("not_sent", None)
+    assert result.text.startswith("mapping mismatch: submit → submit_flag: argument ") and "boolean" in result.text
+    assert CANARY_FLAG not in result.text
+    with pytest.raises(hc.MappingMismatch, match="^mapping mismatch: container_status → container_status: argument 'challenge_id'"):
+        client.container_status(101)
+    assert not stub.called("submit_flag") and not stub.called("container_status")
+    assert client.container_start(101).state == "running"  # a fitting schema still works
+
+
+def test_tools_strip_url_queries(stubs):
+    signed = f"https://files.example.invalid/web1.zip?sig={CANARY_SIG}&exp=1"
+    stub = stubs(default_tools(), descriptions={"get_download_link": f"Returns a link such as {signed}"})
+    text = json.dumps(real(stub.url).tools())
+    assert CANARY_SIG not in text and "https://files.example.invalid/web1.zip?[redacted]" in text
 
 
 def test_join_not_exposed(stubs, tmp_path):
@@ -498,8 +605,8 @@ def test_canary_never_leaks(stubs, downloads, tmp_path, monkeypatch, capfd, capl
     client = hc.make_client()
     redact.install(client.redactor)
     client.event_id = 1
-    first = client.submit(101, CANARY_FLAG)  # the reply echoes the flag and the token
-    assert first.outcome == "incorrect"
+    first = client.submit(101, CANARY_FLAG)  # the reply echoes the flag and the token: no clear verdict
+    assert (first.outcome, first.kind) == ("unknown", "unparsed_reply")
     texts.append(first.text)
     stub.fault = 500
     texts.append(client.submit(101, CANARY_FLAG).text)
@@ -560,6 +667,13 @@ def test_downloads(downloads, tmp_path):
     assert hc.fetch(f"{downloads.url}/disposition", dest, None, r) == "evil_name.zip"
     assert hc.fetch(f"{downloads.url}/file/x", dest, "../../.hidden;rm -rf.zip", r) == "hidden_rm_-rf.zip"
     assert hc.safe_name("..", "fallback") == "fallback" and len(hc.safe_name("a" * 300, "f")) == 100
+
+
+def test_download_short_body_refused(downloads, tmp_path):
+    dest = tmp_path / "dl"
+    with pytest.raises(hc.HTBError, match=r"^download from 127\.0\.0\.1 failed: incomplete \(3 of 12 bytes\)$"):
+        hc.fetch(f"{downloads.url}/short?sig={CANARY_SIG}", dest, "short.bin", redact.Redactor())
+    assert not list(dest.iterdir())  # neither the truncated file nor its temp file
 
 
 @pytest.fixture

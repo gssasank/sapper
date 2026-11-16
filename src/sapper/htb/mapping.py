@@ -1,7 +1,8 @@
 """Loads and checks ``mapping.toml``: which HTB tool, arguments and result keys each client method uses.
 
-``load()`` validates the file. A structural error raises ``ValueError``; a bad submit verdict rule (unanchored, does
-not compile, matches the other rule's examples or misses its own) disables ``submit`` only. ``check(mapping, tools)``
+``load()`` validates the file. A structural error raises ``ValueError``; a bad submit verdict rule (unanchored, has a
+wildcard, does not compile, misses its own examples, matches the other rule's or an ``unknown_examples`` entry)
+disables ``submit`` only. ``check(mapping, tools)``
 compares the rows with a ``tools/list`` result: a tool that is absent, or whose input schema lacks an argument we send
 or requires one we do not, disables that method with ``mapping mismatch: <method> → <tool>: <what>``. Nothing guesses.
 """
@@ -46,6 +47,29 @@ def _anchored(rule: str) -> bool:
     return body.startswith("^") and body.endswith("$") and not body.endswith("\\$")
 
 
+def _wildcard(rule: str) -> bool:
+    """Whether a rule can swallow arbitrary text: an unescaped ``.`` outside a class, ``[^…]``, ``\\S``, ``\\W``
+    or ``\\D``. A verdict rule must spell out the messages it accepts."""
+    i, in_class = 0, False
+    while i < len(rule):
+        c = rule[i]
+        if c == "\\":
+            if rule[i + 1:i + 2] in ("S", "W", "D"):
+                return True
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+            if rule[i + 1:i + 2] == "^":
+                return True
+        elif c == ".":
+            return True
+        i += 1
+    return False
+
+
 def _verdict_rules(row: dict) -> tuple[re.Pattern | None, re.Pattern | None, str | None]:
     """The compiled verdict rules, or the reason submit is disabled."""
     key = row.get("status_key")
@@ -63,6 +87,8 @@ def _verdict_rules(row: dict) -> tuple[re.Pattern | None, re.Pattern | None, str
             return None, None, f"{name} missing (both rules are needed)"
         if not _anchored(rule):
             return None, None, f"{name} is not anchored (^…$)"
+        if _wildcard(rule):
+            return None, None, f"{name} has a wildcard (., [^…], \\S, \\W or \\D); spell out the messages"
         try:
             compiled[name] = re.compile(rule)
         except re.error as error:
@@ -77,6 +103,8 @@ def _verdict_rules(row: dict) -> tuple[re.Pattern | None, re.Pattern | None, str
             return None, None, f"{name} does not match its own example {missed[0]!r}"
         if hit := [e for e in other if rule.search(e)]:
             return None, None, f"{name} also matches the other rule's example {hit[0]!r}"
+        if hit := [e for e in row.get("unknown_examples", []) if rule.search(e)]:
+            return None, None, f"{name} matches the unknown example {hit[0]!r}"
     return compiled["correct_when"], compiled["incorrect_when"], None
 
 
