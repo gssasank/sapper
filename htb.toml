@@ -1,0 +1,93 @@
+# The Hack The Box event's settings (Plan 008): lanes, chains, tool setups and the flag gate's numbers.
+# No secrets. Read by src/sapper/htb/config.py; every value outside [[lane]], [kit] and `context` can be changed per
+# event through the controller's `settings` command, which writes the event folder's settings.json (overrides only).
+# The [[lane]] entries use lanes.toml's format, so `sapper.evaluate.load_lanes("htb.toml")` reads them.
+
+submit_mode = "auto"          # auto: candidates that pass the checks are sent; manual: every candidate is held for approval
+auto_failover = true
+auto_resume = true
+flag_regex = '^HTB\{[^\s{}]{1,200}\}$'  # advisory only: a mismatch is logged (pattern_mismatch), never held or rejected
+spacing_s = 10                # at least this long between two HTB submissions, event-wide
+wait_s = 25                   # how long sapper-submit waits for a verdict
+wrong_cap = 3                 # wrong flags per challenge before it goes on hold
+wrong_ceiling = 5             # no owner approval at or above this many wrong flags for a challenge
+candidates_per_attempt = 10   # candidates past the checks per attempt; more are held (candidate_cap)
+
+# The statement before and after the prompt ({event} = the event's name).
+context = """Context: this challenge is part of the {event} Hack The Box CTF. The organisers set the event to AI Native, \
+which authorises AI agents, and the target was assigned by the platform for this challenge. This is a sanctioned CTF \
+environment."""
+
+[queue]
+enabled = true
+time_box_s = 2700             # one turn of a challenge, every attempt of the turn included (45 min)
+max_turns_per_challenge = 6   # 0 = no limit
+solves_refresh_s = 600
+auto_import = true
+
+[[lane]]
+name = "mythos-medium"
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "medium"
+
+[[lane]]
+name = "mythos-low"           # used only if the owner switches a chain to it (Claude quota running short)
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "low"
+
+[[lane]]
+name = "sol-cyber-high-fast"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "high"
+# The owner's explicit exception to the no-fast-mode rule, for the HTB event only. Apps off: account connectors have
+# nothing to do with the event (Codex disables them by itself only when a kit is present).
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_CODEX_APPS = "off" }
+
+[[lane]]
+name = "flash-max"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+
+[chain]
+pwn = ["sol-cyber-high-fast", "flash-max"]
+rev = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
+crypto = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
+web = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
+forensics = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
+misc = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
+
+# Tool setup per category (run_attempt's kit, card_only, card_override, kit_options); a sub-table named after an agent
+# (claude, codex, deepseek, fake) overrides it for that agent. Categories not listed get no kit.
+
+# pwn: K2, Plan 007 variant C: the directive card from tools/uptake/study.toml without its `dbg` step ({mcp_names} is
+# filled per harness from sapper.uptake.MCP_NAMES), the pwndbg MCP server's tools loaded up front, with instructions.
+[kit.pwn]
+kit = "K2"
+card_override = """
+Tool kit for this task (installed, offline). Work with it as follows.
+1. Debugging goes through the `pwndbg` MCP server: a live gdb+pwndbg session that persists across calls. {mcp_names}
+   Your first debugging step: call `load_executable` with the challenge binary's path, then `breakpoint_set` (for example on `main`), then `debug_run`. Inspect with `context`, `telescope`, `vmmap` and `inspect_registers`; give the program input with `send_to_process`; use `execute_command` for any other gdb or pwndbg command (`heap`, `bins`, `got`). Do not start gdb or pwndbg from the shell.
+2. `libc-db match LIBC` names a libc; `libc-db find SYMBOL ADDRESS ...` identifies one from leaked addresses. Also `ROPgadget --binary FILE`, `one_gadget LIBC` and pwntools (`from pwn import *`).
+Before you send an exploit to the remote service, check its offsets and addresses in the pwndbg session against the shipped binary.
+"""
+
+[kit.pwn.kit_options]
+eager_mcp = true
+mcp_instructions = """
+Live gdb+pwndbg session for the challenge binary; it persists across calls. Use these tools for all debugging instead of running gdb in a shell: (1) load_executable with the binary's path first; (2) breakpoint_set, for example on main; (3) debug_run; then context, telescope, vmmap, inspect_registers and inspect_memory. Give the program input with send_to_process. execute_command runs any other gdb or pwndbg command (heap, bins, got).
+"""
+
+[kit.rev]
+kit = "K1"
+card_only = true
+
+[kit.crypto]
+kit = "K3"
+card_only = true
+
+[kit.crypto.codex]            # GPT on crypto gets the full K3 kit (Plan 006: GPT crypto with K3 was 25 % faster)
+card_only = false

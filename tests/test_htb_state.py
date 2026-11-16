@@ -1,0 +1,302 @@
+"""The HTB controller's files and settings (Plan 008, PR B1): ids, the event folder, safe reads and writes in
+worker-writable folders, htb.toml and its overrides. Offline; nothing here talks to HTB."""
+
+import json
+import os
+import stat
+import threading
+
+import pytest
+
+from sapper import evaluate, paths, prompt
+from sapper.htb import config, state
+from sapper.htb.redact import Redactor
+from sapper.htb.state import Store, read_new_lines, write_in_dir, write_target
+
+
+@pytest.fixture
+def data(tmp_path, monkeypatch):
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    return tmp_path / "data"
+
+
+def mode(path):
+    return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+# ---------------------------------------------------------------- ids, folder, files
+
+
+@pytest.mark.parametrize("bad", ["", "Web-1", "-web", "web_1", "a/b", "..", "a" * 41, "web 1", "wéb"])
+def test_bad_ids_are_refused(data, bad):
+    with pytest.raises(ValueError):
+        state.check_id(bad)
+    with pytest.raises(ValueError):
+        Store(bad)
+    store = Store("ev")
+    with pytest.raises(ValueError):
+        store.add_challenge(bad, category="web")
+
+
+def test_event_folder_modes_and_fixed_event_id(data):
+    store = Store("ev", name="Drill", htb_event_id=42)
+    assert store.root == paths.htb_dir("ev") and mode(store.root) == 0o700
+    assert json.loads((store.root / "event.json").read_text())["htb_event_id"] == 42
+    assert Store("ev").event["name"] == "Drill"  # reopened as it is
+    with pytest.raises(ValueError, match="fixed"):
+        Store("ev", htb_event_id=43)
+    store.append_ledger("attempt_started", attempt_id="a1", challenge="web-1")
+    store.append_flag({"flag_id": "F1", "challenge": "web-1", "status": "queued", "value": "x"})
+    store.log_event("command", text="hello")
+    store.write_snapshot({})
+    config.update_overrides(store, {"spacing_s": 5})
+    store.add_challenge("web-1", category="web")
+    for path in store.root.rglob("*"):
+        assert mode(path) == (0o700 if path.is_dir() else 0o600), path
+
+
+def test_add_challenge_copies_regular_files_only_with_safe_names(data, tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "my file (1).txt").write_text("one\n")
+    (src / ".hidden").write_text("two\n")
+    (src / "link").symlink_to(src / "my file (1).txt")
+    os.mkfifo(src / "fifo")
+    (src / "dir").mkdir()
+    store = Store("ev")
+    record = store.add_challenge("web-1", category="web", name="Web 1", htb_id=101, source="htb", has_container=True,
+                                 points=100, solves=3, files=[src / "my file (1).txt", src / ".hidden"])
+    assert record["files"] == ["hidden", "my_file__1_.txt"] and record["source"] == "htb"
+    copy = store.files_dir("web-1") / "my_file__1_.txt"
+    assert copy.read_text() == "one\n" and not copy.is_symlink() and mode(copy) == 0o600
+    assert os.stat(copy).st_ino != os.stat(src / "my file (1).txt").st_ino
+    (src / "my file (1).txt").write_text("changed\n")
+    assert copy.read_text() == "one\n"
+    assert store.challenge("web-1") == record and [c["id"] for c in store.challenges()] == ["web-1"]
+    for bad in ("link", "fifo", "dir"):
+        with pytest.raises(ValueError):
+            store.add_challenge(f"x-{bad}", category="web", files=[src / bad])
+    with pytest.raises(ValueError, match="exists"):
+        store.add_challenge("web-1", category="web")
+    with pytest.raises(ValueError):
+        store.add_challenge("bad-source", category="web", source="worker")
+    assert store.update_challenge("web-1", solves=9)["solves"] == 9
+
+
+def test_jsonl_append_survives_a_torn_line_and_concurrent_writers(data):
+    store = Store("ev")
+    path = store.root / "ledger.jsonl"
+    store.append_ledger("one")
+    with open(path, "ab") as handle:
+        handle.write(b'{"type": "torn"')  # a crash mid-write
+    store.append_ledger("two")
+    threads = [threading.Thread(target=lambda i=i: [store.append_ledger("t", i=i, j=j) for j in range(20)])
+               for i in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    lines = store.read_ledger()
+    assert [x["type"] for x in lines[:2]] == ["one", "two"] and len(lines) == 82
+
+
+def test_instances_are_folded_from_the_ledger(data):
+    store = Store("ev")
+    assert store.current_instance("web-1") == 1
+    store.set_instance("web-1", 2, "10.10.11.5:31337")
+    store.set_instance("pwn-1", 5)
+    assert store.current_instance("web-1") == 2 and store.current_instance("pwn-1") == 5
+
+
+# ---------------------------------------------------------------- safe reads
+
+
+def test_read_new_lines_returns_complete_lines_and_offsets(tmp_path):
+    path = tmp_path / "c.jsonl"
+    path.write_bytes(b'{"a": 1}\n{"b": 2}\n{"half')
+    lines, offset = read_new_lines(path, 0)
+    assert lines == [b'{"a": 1}', b'{"b": 2}'] and offset == 18
+    assert read_new_lines(path, offset) == ([], offset)  # the half-written line waits
+    with open(path, "ab") as handle:
+        handle.write(b'": 3}\n')
+    assert read_new_lines(path, offset) == ([b'{"half": 3}'], path.stat().st_size)
+
+
+def test_read_new_lines_skips_oversize_lines(tmp_path):
+    path = tmp_path / "c.jsonl"
+    path.write_bytes(b"x" * 600 + b"\n" + b"ok\n" + b"y" * 100_000 + b"\n" + b"after\n")
+    seen, offset = [], 0
+    for _ in range(10):
+        lines, offset = read_new_lines(path, offset)
+        seen += lines
+    assert seen == [b"ok", b"after"] and offset == path.stat().st_size
+
+
+def test_read_new_lines_never_follows_links_or_blocks_on_fifos(tmp_path):
+    hidden = tmp_path / "hidden.jsonl"
+    hidden.write_bytes(b'{"secret": 1}\n')
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(hidden)
+    assert read_new_lines(link, 0) == ([], 0)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "htb").symlink_to(tmp_path)  # a planted folder link
+    assert read_new_lines(run / "htb" / "hidden.jsonl", 0) == ([], 0)
+    fifo = tmp_path / "fifo.jsonl"
+    os.mkfifo(fifo)
+    result = {}
+    thread = threading.Thread(target=lambda: result.setdefault("r", read_new_lines(fifo, 0)), daemon=True)
+    thread.start()
+    thread.join(timeout=5)
+    assert result.get("r") == ([], 0)
+    assert read_new_lines(tmp_path / "missing", 7) == ([], 7)
+    folder = tmp_path / "dir.jsonl"
+    folder.mkdir()
+    assert read_new_lines(folder, 0) == ([], 0)
+
+
+def test_a_truncated_file_is_not_reread_until_it_grows_past_the_offset(tmp_path):
+    path = tmp_path / "c.jsonl"
+    path.write_bytes(b"one\ntwo\n")
+    _, offset = read_new_lines(path, 0)
+    path.write_bytes(b"x\n")  # rewritten shorter
+    assert read_new_lines(path, offset) == ([], offset)
+    path.write_bytes(b"x\nyyyyyy\nthree\n")  # longer again: reading resumes at the old offset, mid-line skipped
+    assert read_new_lines(path, offset) == ([b"three"], path.stat().st_size)
+
+
+# ---------------------------------------------------------------- safe writes
+
+
+def test_write_in_dir_replaces_a_planted_link_and_ignores_planted_temp_names(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    hidden = tmp_path / "hidden"
+    hidden.write_text("secret\n")
+    (work / "verdicts.json").symlink_to(hidden)
+    (work / ".verdicts.json.tmp").symlink_to(hidden)  # the fixed temp name runner.write_json_atomic would use
+    write_in_dir(work, "verdicts.json", b"{}\n")
+    assert hidden.read_text() == "secret\n"
+    assert not (work / "verdicts.json").is_symlink() and (work / "verdicts.json").read_text() == "{}\n"
+    assert mode(work / "verdicts.json") == 0o600
+    assert (work / ".verdicts.json.tmp").is_symlink()
+    assert sorted(p.name for p in work.iterdir()) == [".verdicts.json.tmp", "verdicts.json"]  # no temp left behind
+    (work / "TARGET").symlink_to(hidden)
+    write_target(work, " 10.10.11.5:31337 ")
+    assert hidden.read_text() == "secret\n" and (work / "TARGET").read_text() == "10.10.11.5:31337\n"
+
+
+def test_write_in_dir_refuses_a_linked_folder(tmp_path):
+    real = tmp_path / "hidden-dir"
+    real.mkdir()
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "htb").symlink_to(real)
+    with pytest.raises(OSError):
+        write_in_dir(run / "htb", "verdicts.json", b"{}")
+    assert list(real.iterdir()) == []
+    with pytest.raises(ValueError):
+        write_in_dir(run, "../escape", b"x")
+
+
+# ---------------------------------------------------------------- settings
+
+
+def test_htb_toml_defaults_lanes_and_kits():
+    settings = config.load()
+    assert (settings.submit_mode, settings.auto_failover, settings.auto_resume) == ("auto", True, True)
+    assert settings.flag_regex == r"^HTB\{[^\s{}]{1,200}\}$"
+    assert (settings.spacing_s, settings.wait_s, settings.wrong_cap, settings.wrong_ceiling,
+            settings.candidates_per_attempt) == (10, 25, 3, 5, 10)
+    assert vars(settings.queue) == {"enabled": True, "time_box_s": 2700, "max_turns_per_challenge": 6,
+                                    "solves_refresh_s": 600, "auto_import": True}
+    assert settings.context_for("Drill") == prompt.htb_context("Drill")
+    lanes = evaluate.load_lanes(config.HTB_FILE)
+    assert list(lanes) == ["mythos-medium", "mythos-low", "sol-cyber-high-fast", "flash-max"]
+    reference = evaluate.load_lanes()
+    for name in ("mythos-medium", "flash-max", "sol-cyber-high-fast"):
+        for key in ("agent", "model", "effort"):
+            assert lanes[name][key] == reference[name][key]
+    assert lanes["sol-cyber-high-fast"]["env"] == {**reference["sol-cyber-high-fast"]["env"], "SAPPER_CODEX_APPS": "off"}
+    assert lanes["mythos-low"]["effort"] == "low" and lanes["mythos-low"]["model"] == "claude-mythos-5-2"
+    assert settings.chain_for("pwn") == ("sol-cyber-high-fast", "flash-max")
+    for category in ("rev", "crypto", "web", "forensics", "misc"):
+        assert settings.chain_for(category) == ("mythos-medium", "sol-cyber-high-fast", "flash-max")
+    assert settings.chain_for("blockchain") == ()
+    pwn = settings.kit_for("pwn", "codex")
+    assert pwn["kit"] == "K2" and pwn["card_only"] is False and pwn["kit_options"]["eager_mcp"] is True
+    assert "`dbg BINARY" not in pwn["card_override"] and "2. `libc-db" in pwn["card_override"] and "{mcp_names}" not in pwn["card_override"]
+    assert "`mcp__pwndbg` namespace" in pwn["card_override"]
+    assert pwn["kit_options"]["mcp_instructions"].startswith("Live gdb+pwndbg session")
+    assert "mcp__pwndbg__load_executable" in settings.kit_for("pwn", "deepseek")["card_override"]
+    assert settings.kit_for("rev", "claude") == {"kit": "K1", "card_only": True, "card_override": None, "kit_options": {}}
+    assert settings.kit_for("crypto", "claude")["card_only"] is True
+    assert settings.kit_for("crypto", "codex") == {"kit": "K3", "card_only": False, "card_override": None,
+                                                   "kit_options": {}}
+    assert settings.kit_for("web", "claude") == settings.kit_for("misc", "codex") == {}
+
+
+@pytest.mark.parametrize("overrides, problem", [
+    ({"nonsense": 1}, "cannot be changed"),
+    ({"lane": []}, "cannot be changed"),
+    ({"chain.crypto": ["no-such-lane"]}, "unknown lanes"),
+    ({"flag_regex": "HTB{("}, "does not compile"),
+    ({"submit_mode": "yolo"}, "submit_mode"),
+    ({"spacing_s": "10"}, "expected float"),
+    ({"wrong_ceiling": 2}, "wrong_ceiling"),
+    ({"queue.time_box_s": 0}, "positive"),
+    ({"queue.nope": 1}, "cannot be changed"),
+])
+def test_bad_overrides_are_refused(overrides, problem):
+    with pytest.raises(config.ConfigError, match=problem):
+        config.load(overrides=overrides)
+
+
+def test_bad_files_are_refused(tmp_path):
+    text = config.HTB_FILE.read_text()
+    for broken, problem in [("surprise = 1\n" + text, "unknown keys"),
+                            (text + "\n[kit.web]\nkit = \"K9\"\n", "no kit"),
+                            (text + "\n[kit.misc]\ncard_only = true\n", "no kit named"),
+                            (text.replace('spacing_s = 10 ', '# '), "spacing_s is missing")]:
+        path = tmp_path / "htb.toml"
+        path.write_text(broken)
+        with pytest.raises(config.ConfigError, match=problem):
+            config.load(path)
+
+
+def test_update_overrides_validates_then_writes(data):
+    store = Store("ev")
+    settings = config.update_overrides(store, {"chain.crypto": ["mythos-low", "flash-max"], "queue.time_box_s": 600,
+                                               "submit_mode": "manual", "starts_at": 1800000000})
+    assert settings.chain_for("crypto") == ("mythos-low", "flash-max") and settings.queue.time_box_s == 600
+    assert store.settings is settings and settings.starts_at == 1800000000.0
+    assert json.loads((store.root / "settings.json").read_text())["submit_mode"] == "manual"
+    with pytest.raises(config.ConfigError):
+        config.update_overrides(store, {"chain.crypto": ["nope"]})
+    assert Store("ev").settings.chain_for("crypto") == ("mythos-low", "flash-max")  # nothing written on refusal
+    assert config.update_overrides(store, {"submit_mode": None}).submit_mode == "auto"  # None removes an override
+
+
+# ---------------------------------------------------------------- events
+
+
+def test_event_lines_seq_generation_and_redaction(data):
+    redactor = Redactor(["sapper-canary-token-0123456789", "HTB{secret_value_123}"])
+    store = Store("ev", redactor=redactor)
+    generation = store.generation
+    first = store.log_event("flag_held", challenge="web-1", attempt_id="a1", lane="mythos-medium",
+                            text="token sapper-canary-token-0123456789 flag HTB{secret_value_123} " + "x" * 400,
+                            data={"flag_id": "F1", "n": 3, "ok": True, "value": "HTB{secret_value_123}",
+                                  "bad key!": 1, "nested": {"a": 1}})
+    assert first["seq"] == 2 and len(first["text"]) == 300
+    assert first["data"] == {"flag_id": "F1", "n": 3, "ok": True}
+    reopened = Store("ev", redactor=redactor)
+    assert reopened.generation == generation
+    assert reopened.log_event("command")["seq"] == 3
+    text = (store.root / "events.jsonl").read_text()
+    assert "canary" not in text and "secret_value" not in text
+    lines = [json.loads(x) for x in text.splitlines()]
+    assert lines[0]["type"] == "log_created" and lines[0]["data"] == {"generation": generation}
+    assert [x["seq"] for x in lines] == [1, 2, 3]
+    assert reopened.read_events(since_seq=1, limit=1)[0]["seq"] == 2
+    assert reopened.read_events(challenge="web-1")[0]["type"] == "flag_held"

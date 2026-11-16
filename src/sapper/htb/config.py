@@ -1,0 +1,244 @@
+"""The HTB event's settings (Plan 008): ``htb.toml`` in the repository, overridden per event by ``settings.json``.
+
+``load(path=None, overrides=None)`` returns one validated ``Settings``. ``overrides`` are flat, dotted keys
+(``{"spacing_s": 5, "chain.crypto": ["mythos-low"], "queue.time_box_s": 1800}``); only the gate's numbers, the
+modes, ``starts_at``/``ends_at``, ``queue.*`` and ``chain.*`` can be overridden (lanes, kits and the context
+statement live in the file). Unknown keys, unknown lanes in a chain, bad types and a ``flag_regex`` that does not
+compile are a ``ConfigError``. ``update_overrides(store, changes)`` is the only writer of ``settings.json``: it merges
+``changes`` (a ``None`` value removes an override), validates the result and writes it through the store.
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import evaluate, kits
+
+HTB_FILE = Path(__file__).resolve().parents[3] / "htb.toml"
+OVERRIDES_FILE = "settings.json"
+SUBMIT_MODES = ("auto", "manual")
+AGENTS = ("claude", "codex", "deepseek", "fake")
+KIT_KEYS = ("kit", "card_only", "card_override", "kit_options")
+KIT_OPTION_KEYS = ("eager_mcp", "mcp_instructions", "instructions", "record_programs")
+# Top-level keys and their types; every one but `context` may be overridden.
+SCALARS = {"submit_mode": str, "auto_failover": bool, "auto_resume": bool, "flag_regex": str, "spacing_s": float,
+           "wait_s": float, "wrong_cap": int, "wrong_ceiling": int, "candidates_per_attempt": int,
+           "starts_at": float, "ends_at": float}
+OPTIONAL = ("starts_at", "ends_at")  # may be null
+QUEUE = {"enabled": bool, "time_box_s": int, "max_turns_per_challenge": int, "solves_refresh_s": int,
+         "auto_import": bool}
+FILE_KEYS = {*SCALARS, "context", "queue", "lane", "chain", "kit"}
+
+
+class ConfigError(ValueError):
+    """The settings file or an override is not valid."""
+
+
+@dataclass(frozen=True)
+class Queue:
+    enabled: bool
+    time_box_s: int
+    max_turns_per_challenge: int
+    solves_refresh_s: int
+    auto_import: bool
+
+
+@dataclass(frozen=True)
+class Settings:
+    submit_mode: str
+    auto_failover: bool
+    auto_resume: bool
+    flag_regex: str
+    spacing_s: float
+    wait_s: float
+    wrong_cap: int
+    wrong_ceiling: int
+    candidates_per_attempt: int
+    starts_at: float | None
+    ends_at: float | None
+    context: str
+    queue: Queue
+    lanes: dict[str, dict]                 # lane name -> evaluate.load_lanes's definition
+    chain: dict[str, tuple[str, ...]]      # category -> lane names, in order
+    kits: dict[str, dict]                  # category -> setup; per-agent overrides under "agents"
+    overrides: dict = field(default_factory=dict)
+    source: Path = HTB_FILE
+
+    def chain_for(self, category: str) -> tuple[str, ...]:
+        """The category's lanes in order; ``()`` for a category with no chain (the owner names the lane)."""
+        return self.chain.get(category, ())
+
+    def lane(self, name: str) -> dict:
+        if name not in self.lanes:
+            raise ConfigError(f"no lane {name!r} in {self.source.name}")
+        return self.lanes[name]
+
+    def kit_for(self, category: str, agent: str) -> dict:
+        """``run_attempt``'s ``kit``, ``card_only``, ``card_override`` and ``kit_options`` for a category on an agent
+        (``{}`` when the category has no kit). ``{mcp_names}`` in a card is filled with the agent's tool names."""
+        setup = self.kits.get(category)
+        if not setup:
+            return {}
+        merged = {k: v for k, v in setup.items() if k != "agents"} | setup.get("agents", {}).get(agent, {})
+        out = {"kit": merged["kit"], "card_only": bool(merged.get("card_only", False)),
+               "card_override": merged.get("card_override"), "kit_options": dict(merged.get("kit_options") or {})}
+        if out["card_override"] is not None:
+            from ..uptake import MCP_NAMES
+            out["card_override"] = out["card_override"].strip().replace("{mcp_names}", MCP_NAMES.get(agent, ""))
+        if "mcp_instructions" in out["kit_options"]:
+            out["kit_options"]["mcp_instructions"] = str(out["kit_options"]["mcp_instructions"]).strip()
+        return out
+
+    def context_for(self, event_name: str) -> str:
+        return self.context.replace("{event}", event_name).strip()
+
+    def as_dict(self) -> dict:
+        """The settings a ``settings`` ack shows (no secrets exist here)."""
+        return {**{k: getattr(self, k) for k in SCALARS}, "queue": vars(self.queue).copy(),
+                "chain": {k: list(v) for k, v in self.chain.items()}, "lanes": list(self.lanes),
+                "overrides": dict(self.overrides)}
+
+
+def _typed(value, kind, where: str, optional: bool = False):
+    if value is None and optional:
+        return None
+    if kind is float and isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if kind is int and isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if kind in (bool, str) and isinstance(value, kind):
+        return value
+    raise ConfigError(f"{where}: expected {kind.__name__}, got {value!r}")
+
+
+def _apply(data: dict, overrides: dict) -> dict:
+    data = {**data, "queue": dict(data.get("queue") or {}), "chain": dict(data.get("chain") or {})}
+    for key, value in overrides.items():
+        if key in SCALARS:
+            data[key] = value
+        elif key.startswith("queue.") and key[6:] in QUEUE:
+            data["queue"][key[6:]] = value
+        elif key.startswith("chain.") and key[6:]:
+            data["chain"][key[6:]] = value
+        else:
+            raise ConfigError(f"setting {key!r} cannot be changed (allowed: {sorted(SCALARS)}, queue.<field>, "
+                              "chain.<category>)")
+    return data
+
+
+def _kit_setup(category: str, raw) -> dict:
+    if not isinstance(raw, dict):
+        raise ConfigError(f"kit.{category}: expected a table")
+    setup: dict = {"agents": {}}
+    for key, value in raw.items():
+        if key in AGENTS:
+            if not isinstance(value, dict) or set(value) - set(KIT_KEYS):
+                raise ConfigError(f"kit.{category}.{key}: expected a table of {KIT_KEYS}")
+            setup["agents"][key] = _kit_fields(f"kit.{category}.{key}", value)
+        elif key in KIT_KEYS:
+            setup.update(_kit_fields(f"kit.{category}", {key: value}))
+        else:
+            raise ConfigError(f"kit.{category}: unknown key {key!r} (setup keys {KIT_KEYS} or an agent {AGENTS})")
+    if "kit" not in setup:
+        raise ConfigError(f"kit.{category}: no kit named")
+    for agent, override in setup["agents"].items():
+        merged = {**setup, **override}
+        if merged.get("card_only") and merged["kit"] == kits.CONTROL:
+            raise ConfigError(f"kit.{category}.{agent}: card_only needs a kit other than {kits.CONTROL}")
+    return setup
+
+
+def _kit_fields(where: str, values: dict) -> dict:
+    out = {}
+    for key, value in values.items():
+        if key == "kit":
+            if not isinstance(value, str) or not kits.NAME_RE.fullmatch(value) or not (
+                    kits.KITS_DIR / value / "kit.toml").is_file():
+                raise ConfigError(f"{where}: no kit {value!r} under {kits.KITS_DIR}")
+            out[key] = value
+        elif key == "card_only":
+            out[key] = _typed(value, bool, f"{where}.card_only")
+        elif key == "card_override":
+            out[key] = _typed(value, str, f"{where}.card_override")
+        elif key == "kit_options":
+            if not isinstance(value, dict) or set(value) - set(KIT_OPTION_KEYS):
+                raise ConfigError(f"{where}.kit_options: expected a table of {KIT_OPTION_KEYS}")
+            out[key] = dict(value)
+    return out
+
+
+def load(path: Path | str | None = None, overrides: dict | None = None) -> Settings:
+    """``htb.toml`` (or ``path``) with ``overrides`` applied, validated."""
+    source = Path(path) if path is not None else HTB_FILE
+    try:
+        data = tomllib.loads(source.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ConfigError(f"{source}: {error}") from None
+    unknown = set(data) - FILE_KEYS
+    if unknown:
+        raise ConfigError(f"{source.name}: unknown keys {sorted(unknown)}")
+    overrides = dict(overrides or {})
+    data = _apply(data, overrides)
+    try:
+        lanes = evaluate.load_lanes(source)
+    except ValueError as error:
+        raise ConfigError(str(error)) from None
+    values = {}
+    for key, kind in SCALARS.items():
+        if key not in data and key not in OPTIONAL:
+            raise ConfigError(f"{source.name}: {key} is missing")
+        values[key] = _typed(data.get(key), kind, key, optional=key in OPTIONAL)
+    if values["submit_mode"] not in SUBMIT_MODES:
+        raise ConfigError(f"submit_mode must be one of {SUBMIT_MODES}, not {values['submit_mode']!r}")
+    try:
+        re.compile(values["flag_regex"])
+    except re.error as error:
+        raise ConfigError(f"flag_regex does not compile: {error}") from None
+    for key in ("spacing_s", "wait_s"):
+        if values[key] < 0:
+            raise ConfigError(f"{key} must not be negative")
+    for key in ("wrong_cap", "wrong_ceiling", "candidates_per_attempt"):
+        if values[key] < 1:
+            raise ConfigError(f"{key} must be at least 1")
+    if values["wrong_ceiling"] < values["wrong_cap"]:
+        raise ConfigError("wrong_ceiling must be at least wrong_cap")
+    queue_raw = data.get("queue") or {}
+    if set(queue_raw) - set(QUEUE) or set(QUEUE) - set(queue_raw):
+        raise ConfigError(f"[queue] must have exactly {sorted(QUEUE)}")
+    queue = Queue(**{k: _typed(queue_raw[k], kind, f"queue.{k}") for k, kind in QUEUE.items()})
+    if min(queue.time_box_s, queue.solves_refresh_s) < 1 or queue.max_turns_per_challenge < 0:
+        raise ConfigError("queue: time_box_s and solves_refresh_s must be positive, max_turns_per_challenge >= 0")
+    chain = {}
+    for category, names in (data.get("chain") or {}).items():
+        if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+            raise ConfigError(f"chain.{category}: expected a non-empty list of lane names")
+        missing = [n for n in names if n not in lanes]
+        if missing:
+            raise ConfigError(f"chain.{category}: unknown lanes {missing} (lanes: {list(lanes)})")
+        chain[category] = tuple(names)
+    kit_table = data.get("kit") or {}
+    setups = {category: _kit_setup(category, raw) for category, raw in kit_table.items()}
+    context = data.get("context")
+    if not isinstance(context, str) or not context.strip():
+        raise ConfigError(f"{source.name}: context (the HTB context statement) is missing")
+    return Settings(**values, context=context, queue=queue, lanes=lanes, chain=chain, kits=setups,
+                    overrides=overrides, source=source)
+
+
+def update_overrides(store, changes: dict, path: Path | str | None = None) -> Settings:
+    """Merge ``changes`` into the event's overrides (``None`` removes one), validate, write ``settings.json`` through
+    ``store`` (its lock, an atomic 0600 write) and return the new settings. Nothing is written if they are invalid."""
+    with store.lock:
+        merged = dict(store.read_json(OVERRIDES_FILE) or {})
+        for key, value in changes.items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        settings = load(path if path is not None else store.settings_path, merged)
+        store.write_json(OVERRIDES_FILE, merged)
+        store.settings = settings
+        return settings
