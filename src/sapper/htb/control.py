@@ -48,7 +48,7 @@ TEXT_FIELDS = frozenset({"message", "text", "why", "last_note", "last_end"})
 # Keys whose value is opaque data: never changed, and every string under them is protected inside text fields.
 OPAQUE_FIELDS = frozenset({"value", "id", "challenge", "attempt_id", "flag_id", "command_id", "htb_id", "name",
                            "description", "target", "file", "files", "host", "hostname", "next_attempt_id",
-                           "operation_id", "result", "reason", "note", "category"})
+                           "operation_id", "result", "reason", "note", "category", "htb_category"})
 _TOKEN = r"(?<![A-Za-z0-9_-])({})(?![A-Za-z0-9_-])"
 
 
@@ -123,7 +123,8 @@ def public(value, names: dict[str, str], keep=()):
     ``value``, ``id``, ``challenge``,              never changed, nor anything under them (``result``: HTB's
     ``attempt_id``, ``flag_id``, ``command_id``,   own data in ``htb_info``; flag records' ``value`` and
     ``htb_id``, ``name``, ``description``,         ``reason``), and protected where quoted in text
-    ``target``, ``reason``, ``note``, files, ...
+    ``target``, ``reason``, ``note``, files,
+    ``category``, ``htb_category``, ...
     every other field                              unchanged (strings are not scanned)
     every key                                      never changed
     =============================================  =========================================================

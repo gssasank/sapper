@@ -1598,7 +1598,8 @@ class Controller:
             self.container_running[cid], self.container_by[cid] = True, by
         if adopted:
             self._event("container", challenge=cid, action="adopted",
-                        text=f"{cid}: a container already runs at HTB ({existing.state or 'unknown'}); using it")
+                        text=f"{cid}: a container already runs at HTB ({existing.state or 'unknown'}); using it",
+                        keep=(existing.state,))
         if self._stopping.is_set():  # the shutdown began during the HTB call: undo the start before it settles
             self._abandon_start(cid, by, adopted, release="shutdown")
             raise Refused(f"the controller began stopping during the start; the container of {cid} was stopped "
@@ -1957,7 +1958,8 @@ class Controller:
             learned["challenges"].update(new_c)
             self.store.write_json(CATEGORIES_FILE, learned)
         self._event("categories_learned", text=f"category names from HTB's {source}: "
-                    + ", ".join(f"{k} = {v}" for k, v in {**new, **new_c}.items())[:200])
+                    + ", ".join(f"{k} = {v}" for k, v in {**new, **new_c}.items())[:200],
+                    keep=(*new.values(), *new_c.values()))
         for item in self.store.challenges():
             if item.get("source") == "htb":
                 self._refresh_category(item["id"])
@@ -2036,7 +2038,7 @@ class Controller:
         self.store.update_challenge(cid, category=category, category_source=source)
         if old != category:
             self._event("category_changed", challenge=cid, text=f"{cid}: category {old} → {category} ({source})",
-                        category=category, source=source)
+                        keep=(old, category), category=category, source=source)
         return category, source
 
     # ------------------------------------------------------------ difficulty, box, parallel mode
@@ -2680,7 +2682,8 @@ class Controller:
                 elif row["skip_reason"] in ("solved", "on_hold"):
                     parallel = False
                 else:
-                    parallel = self._next_parallel(row["item"], now)
+                    parallel = self._next_parallel({**row["item"], "category": turn.category}
+                                                   if turn is not None and turn.category else row["item"], now)
                 challenges[cid] = {
                     "state": state, "lane": live.get("lane"), "attempt_id": live.get("attempt_id"),
                     "attempt_n": self.attempts_n.get(cid, 0), "instance_n": self.instances.get(cid, 1),
@@ -3312,6 +3315,8 @@ class Controller:
         with self.lock:
             if attempt_id:
                 self._running_on(cid, attempt_id)
+            if self.current is not None and self.current.challenge == cid and self.current.category:
+                item = {**item, "category": self.current.category}  # the running turn's category, as `_attempt` uses
             changed = self.parallel_mode.get(cid, "auto") != mode
             if changed:
                 self._ledger("parallel_set", challenge=cid, mode=mode)

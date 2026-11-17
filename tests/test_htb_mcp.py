@@ -716,3 +716,5 @@ def test_public_translates_lane_fields_and_never_keys_or_opaque_values():
                                         "name": "box gpt-6-sol"}]
     assert control.public({"text": "box gpt-6-sol on mythos-medium"}, names, keep=["box gpt-6-sol"]) == {
         "text": "box gpt-6-sol on cc1-medium"}
+    record = {"category": "mythos-medium", "htb_category": "gpt-6-sol", "last_note": "gpt-6-sol / mythos-medium"}
+    assert control.public(record, names) == record  # categories (the owner's, HTB's) are opaque

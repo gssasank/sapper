@@ -2072,6 +2072,27 @@ def test_parallel_without_a_running_codex_attempt_is_stored_for_the_next_sol_ses
     wait_for(lambda: env.ledger("turn_ended", "cr"), 15, "the turn to end")
 
 
+def test_parallel_auto_follows_the_running_turns_category_not_an_owner_category_set_during_it(env):
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS,
+                       queue={"helpers": True, "helpers_off": ["web"], "time_box_s": 300})
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="kz", category="pwn")["ok"]
+    aid = env.call("start", challenge="kz")["data"]["attempt_id"]
+    started_ok(env, c, aid)
+    assert env.ledger("attempt_started", "kz")[-1]["parallel"] is True
+    assert env.call("category", challenge="kz", category="web")["ok"]  # applies from the next turn
+    assert row(c, "kz")["parallel"] is True
+    reply = env.call("parallel", challenge="kz", mode="auto")
+    assert reply["ok"] and not reply["data"]["restarted"] and reply["data"]["helpers"] is True, reply
+    assert "for pwn" in reply["message"]
+    time.sleep(0.5)
+    assert len(env.ledger("attempt_started", "kz")) == 1 and c.active.attempt_id == aid
+    assert env.call("stop", challenge="kz", attempt_id=aid)["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "kz"), 15, "the turn to end")
+    assert row(c, "kz")["parallel"] is False  # its next turn is web
+
+
 def fake_running(c, cid, lane, parallel, attempt_id="aid-run-0001"):
     """A running attempt as the op sees it (no worker): ``c.active`` and its ``live`` row."""
     attempt = Attempt(cid, attempt_id, c.root / "attempts" / attempt_id, lane=lane)
