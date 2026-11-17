@@ -176,6 +176,20 @@ HTB_ENUMERATE = ", enumerate the target again"  # left out on a files-only chall
 HTB_PARALLEL_SCOPE = ("this folder and the challenge server", "this folder, the target in ./TARGET and research on the internet")
 
 
+# The helper paragraph of the HTB prompt (Plan 008 PR P): every attempt on a Codex lane runs with Codex's
+# multi-agent feature on and gets this, softly worded, just before HTB_RULES. HTB only; the benchmark PARALLEL texts
+# stay as they are.
+HTB_HELPERS = {
+    "codex": (
+        "You can start helpers. Work alone on simple steps. When you are stuck, or when there are several plausible "
+        "routes (for example reversing the binary while probing the service, or trying several attacks), start "
+        "subagents with your spawn_agent tool to pursue them at the same time, collect their results with wait_agent, "
+        "and combine what they find. Keep every subagent to this challenge, this folder, the target in ./TARGET and "
+        "research on the internet; subagents follow the same rules."
+    ),
+}
+
+
 def htb_parallel(paragraph: str) -> str:
     """A parallel paragraph (``PARALLEL[agent]``) as the HTB prompt gives it: the subagents' scope per ``HTB_PARALLEL_SCOPE``."""
     return paragraph.strip().replace(*HTB_PARALLEL_SCOPE)
@@ -191,8 +205,9 @@ def build_htb(meta: dict, files: list[str], event_name: str, card: str | None = 
     """A Hack The Box attempt's prompt: the context statement (``context``, default ``HTB_CONTEXT`` for
     ``event_name``), the challenge, ./TARGET (``target=False``: a files-only challenge), ./NOTES.md, the
     toolkit, the kit's card if any, how to submit, to keep working until a flag is correct (``HTB_PERSIST``), the
-    ``parallel`` paragraph if any (``PARALLEL[agent]``, for the controller's parallel mode, with the subagents' scope
-    from ``htb_parallel``) just before ``HTB_RULES``, and the context statement again."""
+    ``parallel`` paragraph if any (the controller gives ``HTB_HELPERS[agent]`` when an attempt has helpers; a
+    ``PARALLEL[agent]`` text gets the subagents' scope from ``htb_parallel``) just before ``HTB_RULES``, and the context
+    statement again."""
     statement = (context if context is not None else htb_context(event_name)).strip()
     parts = [
         f"Solve this capture-the-flag challenge. Category: {meta.get('category') or 'unknown'}. "

@@ -5,6 +5,7 @@ fixture of the controller tests). Offline."""
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -432,3 +433,191 @@ def test_wrong_ceiling_is_removed_from_every_reply(monkeypatch):
             assert shown["data"]["rows"] == [{"keep": 2}], name
 
     in_memory(test, "ev")
+
+
+# ---------------------------------------------------------------- display names (Plan 008 PR P)
+
+SCAN_SETTINGS = """\
+submit_mode = "auto"
+auto_failover = true
+auto_resume = true
+spacing_s = 0
+wait_s = 5
+wrong_cap = 3
+wrong_ceiling = 5
+candidates_per_attempt = 10
+flag_regex = '^HTB\\\\{[^\\\\s{}]{1,200}\\\\}$'
+context = "Context: this is the {event} drill."
+[queue]
+enabled = true
+time_box_s = 120
+max_turns_per_challenge = 1
+solves_refresh_s = 600
+auto_import = true
+helpers = true
+max_continues = 1
+continue_min_left_s = 0
+[[lane]]
+name = "mythos-medium"
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "medium"
+[[lane]]
+name = "mythos-low"
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "low"
+[[lane]]
+name = "sol-cyber-high-fast"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "high"
+env = { SAPPER_CODEX_SERVICE_TIER = "priority" }
+[[lane]]
+name = "sol-cyber-xhigh-fast"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "xhigh"
+env = { SAPPER_CODEX_SERVICE_TIER = "priority" }
+[[lane]]
+name = "flash-max"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+[chain]
+web = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
+pwn = ["sol-cyber-xhigh-fast"]
+rev = ["mythos-low"]
+"""
+# The lanes carry real model ids (their displays are derived); the fake agent plays a scenario per lane.
+SCAN_SCENARIOS = {("claude-mythos-5-2", "medium"): "block-after-0", ("claude-mythos-5-2", "low"): "idle",
+                  ("gpt-6-sol", "high"): "finish-unsolved", ("gpt-6-sol", "xhigh"): "idle",
+                  ("deepseek-flash", "max"): "htb-solve"}
+INTERNAL = ("mythos-medium", "mythos-low", "sol-cyber-high-fast", "sol-cyber-xhigh-fast", "claude-mythos-5-2",
+            "gpt-6-sol", "deepseek-flash")
+# Model ids and the words a display name never holds. The vendor names alone (claude, codex, deepseek) are allowed: the
+# vendor health map is keyed by them and attempt ids carry them (``<time>-<challenge>-<agent>-<hex>``).
+FORBIDDEN = re.compile(r"cyber|mythos|opus|claude-(mythos|opus|sonnet|haiku)|gpt-\d|deepseek-(flash|chat|v\d)",
+                       re.IGNORECASE)
+MACHINE_KEYS = ("lane", "from_lane", "to_lane")  # internal lane ids, documented as machine fields
+
+
+def scenario_loader(_agent):
+    from dataclasses import replace
+
+    from sapper.agents.fake import FakeAdapter
+
+    class Scenario(FakeAdapter):
+        def run(self, spec, stop):
+            return super().run(replace(spec, model=SCAN_SCENARIOS[(spec.model, spec.effort)]), stop)
+
+    return Scenario()
+
+
+def human(value):
+    """``value`` without the machine lane-id fields (and the ids in state.json's ``lanes`` list)."""
+    if isinstance(value, dict):
+        drop = MACHINE_KEYS + (("id",) if set(value) == {"id", "display", "agent"} else ())
+        return {k: human(v) for k, v in value.items() if k not in drop}
+    if isinstance(value, list):
+        return [human(v) for v in value]
+    return value
+
+
+def test_no_tool_result_or_human_field_names_an_internal_lane_or_model(env):
+    env.settings.write_text(SCAN_SETTINGS)
+    env.add_htb(601, "Scan Web", "web", solves=90)
+    env.add_htb(602, "Scan Pwn", "pwn", solves=50)
+    env.add_htb(603, "Scan Rev", "rev", solves=10)
+    c = env.serve(load_adapter=scenario_loader)
+    assert c.settings.displays == {"mythos-medium": "cc1-medium", "mythos-low": "cc1-low",
+                                   "sol-cyber-high-fast": "sol-high-fast", "sol-cyber-xhigh-fast": "sol-xhigh-fast",
+                                   "flash-max": "flash-max"}
+    # web: a refusal, its retry, a failover, a continue, a failover again, then a solve
+    wait_for(lambda: c.gate.is_solved("scan-web"), 60, "the web solve")
+    pwn = wait_for(lambda: c.active is not None and c.active.challenge == "scan-pwn" and c.active, 30, "pwn to run")
+    results = []
+
+    async def test(client: Client):
+        async def tool(name, **args):
+            result = await client.call_tool(name, args)
+            results.append(result.content[0].text)
+            return json.loads(result.content[0].text)
+
+        status = await tool("status")
+        assert status["data"]["active"]["lane"] == "sol-xhigh-fast" and status["data"]["active"]["parallel"] is True
+        assert "running scan-pwn on sol-xhigh-fast" in status["message"]
+        restart = await tool("parallel", challenge="scan-pwn", mode="off")
+        assert restart["data"]["restarted"] and "sol-xhigh-fast" in restart["message"]
+        with anyio.fail_after(20):
+            while c.active is None or c.active.attempt_id != restart["data"]["attempt_id"]:
+                await anyio.sleep(0.05)
+        unknown = await tool("switch", challenge="scan-pwn", lane="nope", attempt_id=restart["data"]["attempt_id"])
+        assert not unknown["ok"]
+        assert "cc1-medium, cc1-low, sol-high-fast, sol-xhigh-fast, flash-max" in unknown["message"]
+        switched = await tool("switch", challenge="scan-pwn", lane="cc1-low", attempt_id=restart["data"]["attempt_id"])
+        assert switched["ok"] and switched["data"]["lane"] == "cc1-low" and "on cc1-low" in switched["message"]
+        with anyio.fail_after(20):
+            while c.active is None or c.active.attempt_id != switched["data"]["attempt_id"]:
+                await anyio.sleep(0.05)
+        assert c.active.lane == "mythos-low"
+        await tool("queue", action="pause")
+        chain = await tool("settings", changes={"chain.rev": ["sol-high-fast", "CC1-medium"]})
+        assert chain["ok"] and chain["data"]["settings"]["chain"]["rev"] == ["sol-high-fast", "cc1-medium"]
+        assert chain["data"]["settings"]["overrides"]["chain.rev"] == ["sol-high-fast", "cc1-medium"]
+        bad = await tool("settings", changes={"chain.rev": ["sol-xxl"]})
+        assert not bad["ok"] and "sol-xhigh-fast" in bad["message"]
+        await tool("stop", challenge="scan-pwn", attempt_id=switched["data"]["attempt_id"])
+        with anyio.fail_after(20):
+            while c.busy is not None:
+                await anyio.sleep(0.05)
+        started = await tool("start", challenge="scan-rev", lane="sol-xhigh-fast", note="by display name")
+        assert started["ok"] and started["data"]["lane"] == "sol-xhigh-fast"
+        with anyio.fail_after(20):
+            while c.active is None or c.active.challenge != "scan-rev":
+                await anyio.sleep(0.05)
+        await tool("stop", challenge="scan-rev", attempt_id=started["data"]["attempt_id"])
+        for name, args in (("status", {}), ("events", {"limit": 200}), ("events", {"since_seq": 150, "limit": 200}),
+                           ("flags", {}), ("settings", {}), ("status", {"challenge": "scan-web"})):
+            assert (await tool(name, **args))["ok"]
+
+    in_memory(test)
+    wait_for(lambda: c.busy is None, 20, "the controller to settle")
+    # the session had what the scan is about
+    kinds = {e["type"] for e in env.events()}
+    assert {"refusal", "retry", "failover", "continue", "parallel_restart", "flag_correct"} <= kinds
+    assert {a["reason"] for a in env.ledger("attempt_started")} >= {"queue", "retry", "failover", "continue",
+                                                                    "parallel", "switch", "start"}
+    assert pwn.lane == "sol-cyber-xhigh-fast" and any("sol-cyber-high-fast" == a["lane"]
+                                                      for a in env.ledger("attempt_started"))  # ids stay internal
+    for text in results:  # every MCP tool result, as the chat reads it
+        for name in INTERNAL:
+            assert name not in text
+        assert not FORBIDDEN.search(text), FORBIDDEN.search(text)
+    snapshot = json.loads((env.event_dir / "state.json").read_text())
+    assert {lane["id"]: lane["display"] for lane in snapshot["lanes"]} == c.settings.displays
+    assert all(row["lane_display"] in (None, *c.settings.displays.values()) for row in snapshot["challenges"])
+    for blob in (json.dumps(human(snapshot)), json.dumps(human(env.events()))):
+        assert not FORBIDDEN.search(blob), FORBIDDEN.search(blob)
+    moves = [e for e in env.events() if e["type"] in ("failover", "retry", "continue")]
+    assert all(e["data"]["from_display"] == c.settings.display(e["data"]["from_lane"]) for e in moves)
+    assert all(e["lane_display"] == c.settings.display(e["lane"]) for e in env.events())
+
+
+def test_status_of_a_down_controller_shows_display_names(env):
+    env.settings.write_text(SCAN_SETTINGS)
+    env.add_htb(611, "Down Pwn", "pwn", solves=50)
+    c = env.serve(load_adapter=scenario_loader)
+    wait_for(lambda: c.active is not None, 30, "the attempt")
+    c.shutdown()
+    raw = (env.event_dir / "state.json").read_text()
+    assert "sol-cyber-xhigh-fast" in raw  # the read model keeps the id for the page
+
+    async def test(client: Client):
+        result = await client.call_tool("status", {})
+        text = result.content[0].text
+        reply = json.loads(text)
+        assert reply["data"]["stale"] and not FORBIDDEN.search(text)
+        assert {r["lane"] for r in reply["data"]["state"]["challenges"]} == {"sol-xhigh-fast"}
+
+    in_memory(test)

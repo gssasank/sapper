@@ -62,8 +62,11 @@ ends ``finished``. Before rule 7 is decided, the gate's answer to every flag the
 queued, sending or unknown is waited for (a held flag is not; the wait ends at a solve, a hold, an owner request, the
 shutdown, the deadline or when too little box is left), so a continue never races a verdict. No lane left → ends
 ``chain_exhausted`` (rule 7: ``finished``). So a lane runs at most 1 + 1 (its refusal retry, or a resume after a
-restart) + ``max_continues`` times per turn. With ``auto_failover = false`` rules 3 and 4 end the turn, and rule 7
-continues on the same lane but ends ``finished`` instead of changing lane.
+restart) + ``max_continues`` times per turn, plus the owner's restarts (``hint``, ``switch``, ``parallel``), which are
+not bounded: each is the owner's choice. They count in the lane's runs of the turn (``Turn.tried``), which only bounds
+whether a crash resume reruns the interrupted lane; they never use its refusal retry or its continues. With
+``auto_failover = false`` rules 3 and 4 end the turn, and rule 7 continues on the same lane but ends ``finished``
+instead of changing lane.
 At a turn's end the gate has drained the last attempt, the container is stopped if one runs (a failure
 is logged; the queue goes on) and the work folder is kept, except when the queue would pick the same challenge next
 (nothing else waits): then its container keeps running and its next turn starts at once on the next lane of its chain
@@ -90,10 +93,22 @@ target is stopped again. Once a shutdown has begun no container starts (checked 
 HTB), and a start already at HTB then is stopped again before the shutdown settles its helpers. A turn's container is
 stopped **before** ``turn_ended`` is written, so a crash in between leaves the turn open (cleanup still pending).
 
-**Parallel mode** (Codex lanes only): the owner's ``parallel`` on/off, else with ``queue.parallel_pwn`` a pwn challenge
-of difficulty insane (from its first attempt) or hard (from its second attempt on). Such an attempt's adapter is built
-with ``SAPPER_SUBAGENTS=on`` added to the lane's environment (inside the same ``lane_environment`` block, so nothing
-stays set) and the worker's env, and its prompt carries ``prompt.PARALLEL["codex"]`` before the rules.
+**Helpers** (Codex lanes only; ``parallel`` in the ledger, events and read model): the owner's per-challenge
+``parallel`` on/off, else (``auto``) the rule: ``queue.helpers`` and the challenge's category not in
+``queue.helpers_off``, for every difficulty and from the first attempt. Decided when the attempt is published (under the
+controller's lock, so an owner ``parallel`` either comes before and is used, or after and sees the attempt). Such an
+attempt's adapter is built with ``SAPPER_SUBAGENTS=on`` added to the lane's environment (inside the same
+``lane_environment`` block, so nothing stays set; Codex then keeps its session on disk in a private folder, which its
+spawn tools need) and the worker's env, and its prompt carries ``prompt.HTB_HELPERS["codex"]`` before the rules. An
+owner ``parallel`` that changes what the running Codex attempt would get restarts it at once on the same lane
+(``_op_parallel``): restart kind ``parallel``, the same machinery as ``hint``/``switch``.
+
+**Names.** The ledger and the controller's decisions use lane ids. Everything a person reads uses display names
+(``config.Settings.display``): event text and data strings (``from_lane``/``to_lane`` stay ids, with
+``from_display``/``to_display`` beside them), ``why`` notes (``last_note``), reply messages. A reply to ``by: mcp`` is
+passed through ``control.public`` with ``Settings.public_names()``: every lane id and vendor model id in it (any field,
+old event text included) becomes its display name, so a chat never sees an internal name. Lane arguments (``start``,
+``switch``, ``settings chain.*``) accept an id or a display name (``Settings.resolve_lane``).
 
 **Files.** ``ledger.jsonl`` is the controller's own record (never the worker-writable run folder); each line has
 ``type`` and ``at``: ``turn_started`` {challenge, turn_n, box_start, box_s, lanes, reason, difficulty,
@@ -163,7 +178,7 @@ from urllib.parse import urlsplit
 from .. import agents, evaluate, paths, procs, prompt
 from ..agents.claude import SUBAGENTS_ENV
 from ..runner import HtbAttempt, new_attempt_id, run_attempt
-from . import checks, config, scoreboard
+from . import checks, config, control, scoreboard
 from .client import DEADLINE_S, DisabledClient, HTBError, make_client
 from .gate import Attempt, Gate, Refused
 from .redact import Redactor, install as install_redaction
@@ -191,6 +206,7 @@ LANE_RUNS = 2              # a lane runs at most twice per turn (a refusal retry
 PENDING_FLAGS = ("queued", "sending", "unknown", "not_sent")  # a verdict is still to come
 CONTINUE_WHY = ("the previous session stopped without a correct flag; continue from NOTES.md; do not stop until "
                 "sapper-submit prints correct")
+PARALLEL_WHY = "restarted with helpers {} at the owner's request; continue from NOTES.md"
 TARGET_WAIT_S = 2.0        # `target` waits this long for a container action on the challenge, then is refused
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
 MAX_LINE = 1 << 20
@@ -522,6 +538,10 @@ class Controller:
         self._dirty.set()
         self._wake.set()
 
+    def _show(self, lane: str | None) -> str | None:
+        """The lane's display name (what a person reads)."""
+        return self.settings.display(lane)
+
     def _agent(self, lane: str) -> str | None:
         definition = self.settings.lanes.get(lane)
         return definition["agent"] if definition else None
@@ -840,7 +860,8 @@ class Controller:
         self._ledger("turn_resumed", challenge=cid, turn_n=turn.turn_n, resumes=self.resumes[cid], lane=plan[0])
         left = max(0, int(turn.deadline - self.clock()))
         self._event("recovered", challenge=cid, lane=plan[0],
-                    text=f"resuming turn {turn.turn_n + 1} of {cid} on {plan[0]} ({plan[1]}) with {left}s left of its "
+                    text=f"resuming turn {turn.turn_n + 1} of {cid} on {self._show(plan[0])} ({plan[1]}) with {left}s "
+                         f"left of its "
                          f"time box (resume {self.resumes[cid]} of {MAX_RESUMES})",
                     turn_n=turn.turn_n, resumes=self.resumes[cid])
         self._resume = turn
@@ -862,7 +883,7 @@ class Controller:
                 return (lane, decision.get("attempt_reason") or "resume", decision.get("why"),
                         decision.get("attempt_id")), False
             other = self._next_lane(turn)
-            return ((other, "failover", f"{lane} is in a vendor cooldown", None) if other else None), False
+            return ((other, "failover", f"{self._show(lane)} is in a vendor cooldown", None) if other else None), False
         why = "the controller restarted during the previous attempt"
         lane = turn.last_lane
         runs = LANE_RUNS + self.settings.queue.max_continues
@@ -1600,24 +1621,22 @@ class Controller:
             self.store.update_challenge(cid, difficulty=resolved[0], difficulty_source=resolved[1])
         return resolved
 
-    def _parallel_for(self, item: dict, agent: str | None, attempt_n: int) -> bool:
-        """Parallel mode for the challenge's ``attempt_n``-th attempt on ``agent``: Codex lanes only; the owner's
-        on/off, else (``queue.parallel_pwn``) pwn + insane from the first attempt, pwn + hard from the second."""
+    def _parallel_for(self, item: dict, agent: str | None) -> bool:
+        """Helpers for an attempt of the challenge on ``agent``: Codex lanes only; the owner's on/off, else (auto) the
+        rule: ``queue.helpers`` and the challenge's category not in ``queue.helpers_off``."""
         if agent != "codex":
             return False
         mode = self.parallel_mode.get(item.get("id"), "auto")
         if mode != "auto":
             return mode == "on"
-        if not self.settings.queue.parallel_pwn or normalise_category(item.get("category")) != "pwn":
-            return False
-        difficulty = self._difficulty(item)[0]
-        return difficulty == "insane" or (difficulty == "hard" and attempt_n >= 2)
+        queue = self.settings.queue
+        return queue.helpers and normalise_category(item.get("category")) not in queue.helpers_off
 
     def _next_parallel(self, item: dict, now: float) -> bool:
-        """Whether the challenge's next attempt would be parallel (the first free lane of its next turn)."""
+        """Whether the challenge's next attempt would have helpers (the first free lane of its next turn)."""
         lane = next((x for x in self._rotation(item, self.turns.get(item["id"], 0))
                      if x in self.settings.lanes and not self._limited(self._agent(x), now)), None)
-        return self._parallel_for(item, self._agent(lane) if lane else None, self.attempts_n.get(item["id"], 0) + 1)
+        return self._parallel_for(item, self._agent(lane) if lane else None)
 
     def _set_deadline_live(self, turn: Turn) -> None:
         live = self.live.get(turn.challenge)
@@ -1731,7 +1750,8 @@ class Controller:
                          lanes=order, reason=reason, difficulty=difficulty, difficulty_source=difficulty_source,
                          deadline_at=turn.deadline, container_reused=reused)
             self._event("turn_started", challenge=cid, text=f"turn {k + 1} of {cid} ({reason}); time box "
-                                                            f"{turn.box_s}s ({difficulty}); lanes {', '.join(order)}"
+                                                            f"{turn.box_s}s ({difficulty}); lanes "
+                                                            f"{', '.join(map(self._show, order))}"
                                                             + ("; same container" if reused else ""),
                         turn_n=k, box_s=turn.box_s, difficulty=difficulty)
             first = lane or self._next_lane(turn)
@@ -1801,10 +1821,10 @@ class Controller:
         """The decision without its effects, and the events to log with it."""
         cid, settings = turn.challenge, self.settings
         end_reason, refused, stop = facts["end_reason"], facts["refused"], facts["stop"]
-        agent = self._agent(lane)
+        agent, shown = self._agent(lane), self._show(lane)
         notes: list = []
         if facts["limited_until"] is not None:
-            notes.append(("rate_limited", {"text": f"{agent} usage limit on {lane}; its lanes wait until it resets",
+            notes.append(("rate_limited", {"text": f"{agent} usage limit on {shown}; its lanes wait until it resets",
                                            "limited_until": facts["limited_until"]}))
         if self.gate.is_solved(cid):
             return ("end", "solved", False), notes
@@ -1816,7 +1836,8 @@ class Controller:
                 self._next = None
         if nxt is not None:
             turn.hint = nxt["note"] or turn.hint
-            return ("next", nxt["lane"], nxt["kind"], f"the operator's {nxt['kind']}", nxt["attempt_id"]), notes
+            why = None if nxt["kind"] == "parallel" else f"the operator's {nxt['kind']}"  # parallel: _attempt says
+            return ("next", nxt["lane"], nxt["kind"], why, nxt["attempt_id"]), notes
         if stop == "owner_stopped":
             return ("end", "owner_stopped", False), notes
         if stop == "on_hold" or self.gate.wrong_count(cid) >= settings.wrong_cap:
@@ -1830,17 +1851,18 @@ class Controller:
         if end_reason == "rate_limited":
             if not settings.auto_failover:
                 return ("end", "rate_limited", False), notes
-            return self._failover(turn, lane, "rate_limited", f"{lane} hit its vendor's usage limit", notes, agent)
+            return self._failover(turn, lane, "rate_limited", f"{shown} hit its vendor's usage limit", notes, agent)
         if refused in ("vendor", "suspected") and end_reason in ("finished", "error"):
-            notes.append(("refusal", {"text": f"{lane}: refused ({refused}), ended {end_reason}", "refused": refused}))
+            notes.append(("refusal", {"text": f"{shown}: refused ({refused}), ended {end_reason}", "refused": refused}))
             if not settings.auto_failover:
                 return ("end", f"refused:{refused}", False), notes
             if lane not in turn.retried:
-                notes.append(("retry", {"text": f"{lane} refused; one fresh session on it", "from_lane": lane,
-                                        "to_lane": lane, "reason": f"refused_{refused}"}))
+                notes.append(("retry", {"text": f"{shown} refused; one fresh session on it", "from_lane": lane,
+                                        "to_lane": lane, "from_display": shown, "to_display": shown,
+                                        "reason": f"refused_{refused}"}))
                 return ("next", lane, "retry", "the previous session on this lane was refused; this is a fresh one",
                         None), notes
-            return self._failover(turn, lane, f"refused_{refused}", f"{lane} refused twice", notes)
+            return self._failover(turn, lane, f"refused_{refused}", f"{shown} refused twice", notes)
         if end_reason == "timeout":
             return ("end", "timeout", False), notes
         if end_reason in ("error", None) or facts["runner_error"]:
@@ -1866,15 +1888,17 @@ class Controller:
             # owner `difficulty`) does not start a continue that would race their verdicts
             return ("end", "finished", False), notes
         used, most = turn.continues.get(lane, 0), self.settings.queue.max_continues
+        shown = self._show(lane)
         if used < most:
-            notes.append(("continue", {"text": f"{lane} stopped without a correct flag; fresh session {used + 1} of "
+            notes.append(("continue", {"text": f"{shown} stopped without a correct flag; fresh session {used + 1} of "
                                                f"{most} on it", "from_lane": lane, "to_lane": lane,
+                                       "from_display": shown, "to_display": shown,
                                        "reason": "finished_unsolved", "continues": used + 1}))
             return ("next", lane, "continue", CONTINUE_WHY, None), notes
         if not self.settings.auto_failover:
             return ("end", "finished", False), notes
         decision, notes = self._failover(turn, lane, "finished_unsolved",
-                                         f"{lane} stopped without a correct flag {used + 1} times", notes)
+                                         f"{shown} stopped without a correct flag {used + 1} times", notes)
         return (("end", "finished", False) if decision[0] == "end" else decision), notes
 
     def _unjudged(self, cid: str, attempt_id: str | None) -> bool:
@@ -1919,8 +1943,9 @@ class Controller:
         target = self._next_lane(turn, skip_agent)
         if target is None:
             return ("end", "chain_exhausted", False), notes
-        notes.append(("failover", {"text": f"{why}; starting {target}", "from_lane": lane, "to_lane": target,
-                                   "reason": reason}))
+        notes.append(("failover", {"text": f"{why}; starting {self._show(target)}", "from_lane": lane,
+                                   "to_lane": target, "from_display": self._show(lane),
+                                   "to_display": self._show(target), "reason": reason}))
         return ("next", target, "failover", why, None), notes
 
     @staticmethod
@@ -2072,27 +2097,32 @@ class Controller:
         deadline = turn.deadline
         run_dir = self.root / "attempts" / attempt_id
         n = self.attempts_n.get(cid, 0) + 1
-        note = self._note(cid, n, why, turn.hint)
-        parallel = self._parallel_for(item, agent, n)
-        if parallel:  # Codex's multi-agent feature for this attempt only (the lane's own env stays as it is)
-            lane = {**lane, "env": {**dict(lane.get("env") or {}), SUBAGENTS_ENV: "on"}}
         now = self.clock()
         with self._instance_lock:  # a new instance either comes before this read or sees this attempt (rebind)
-            instance_n = self.store.current_instance(cid)
-            attempt = Attempt(cid, attempt_id, run_dir, instance_n=instance_n, lane=lane_name)
-            self._ledger("attempt_started", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
-                         instance_n=instance_n, reason=reason, turn_n=turn.turn_n, deadline_at=deadline,
-                         note_sha256=hashlib.sha256(note.encode()).hexdigest() if note else None, parallel=parallel)
+            # Helpers are decided under the lock that publishes the attempt: an owner `parallel` (which holds it)
+            # either lands before and is used here, or after and sees this attempt running (and may restart it).
             with self.lock:
+                parallel = self._parallel_for(item, agent)
+                if reason == "parallel":
+                    why = PARALLEL_WHY.format("on" if parallel else "off")
+                note = self._note(cid, n, why, turn.hint)
+                instance_n = self.store.current_instance(cid)
+                attempt = Attempt(cid, attempt_id, run_dir, instance_n=instance_n, lane=lane_name)
+                self._ledger("attempt_started", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
+                             instance_n=instance_n, reason=reason, turn_n=turn.turn_n, deadline_at=deadline,
+                             note_sha256=hashlib.sha256(note.encode()).hexdigest() if note else None,
+                             parallel=parallel)
                 self.attempts_n[cid] = n
                 turn.tried[lane_name] = turn.tried.get(lane_name, 0) + 1
                 turn.last_lane, turn.last_attempt, turn.decision = lane_name, attempt_id, None
                 self.live[cid] = {"lane": lane_name, "attempt_id": attempt_id, "attempt_started_at": now,
                                   "attempt_deadline_at": deadline, "last_note": why, "parallel": parallel}
                 self.active = attempt
+        if parallel:  # Codex's multi-agent feature for this attempt only (the lane's own env stays as it is)
+            lane = {**lane, "env": {**dict(lane.get("env") or {}), SUBAGENTS_ENV: "on"}}
         self._event("attempt_started", challenge=cid, attempt_id=attempt_id, lane=lane_name,
-                    text=f"attempt {n} on {cid}: {lane_name} ({reason}), {max(0, int(deadline - now))}s"
-                         + ("; parallel (subagents)" if parallel else "") + (f"; {why}" if why else ""),
+                    text=f"attempt {n} on {cid}: {self._show(lane_name)} ({reason}), {max(0, int(deadline - now))}s"
+                         + ("; with helpers" if parallel else "") + (f"; {why}" if why else ""),
                     attempt_n=n, instance_n=instance_n, reason=reason, turn_n=turn.turn_n, parallel=parallel)
         try:
             htb = HtbAttempt(meta={k: item.get(k) or "" for k in ("id", "name", "category", "description")},
@@ -2100,7 +2130,7 @@ class Controller:
                              event_name=str(self.store.event.get("name") or self.slug),
                              context=settings.context_for(str(self.store.event.get("name") or self.slug)),
                              wait_s=settings.wait_s, submissions=self.root / "controller-submissions.jsonl",
-                             parallel=prompt.PARALLEL[agent] if parallel else None)
+                             parallel=prompt.HTB_HELPERS[agent] if parallel else None)
             with _ENV_LOCK, evaluate.lane_environment(lane):
                 adapter = self.load_adapter(agent)
             # right before the worker starts: shutdown, solve, hold, deadline, and what is left of the box now
@@ -2161,7 +2191,8 @@ class Controller:
         result = record.get("result") or {}
         duration = round(float(result.get("ended_at") or 0) - float(result.get("started_at") or 0), 1) if result else 0
         self._event("attempt_ended", challenge=cid, attempt_id=attempt_id, lane=lane_name,
-                    text=f"attempt on {cid} ({lane_name}) ended: {end_reason}" + (f", refused {refused}" if refused
+                    text=f"attempt on {cid} ({self._show(lane_name)}) ended: {end_reason}"
+                         + (f", refused {refused}" if refused
                                                                                    else "")
                     + (f", stopped ({stop})" if stop else "")
                     + (f"; {record['runner_error']}" if record.get("runner_error") else ""),
@@ -2257,7 +2288,14 @@ class Controller:
             append_jsonl(self.root / "commands.jsonl", record)
 
     def handle(self, request) -> dict:
-        """One request (a decoded JSON object) → its reply. Thread-safe; mutating ops run one at a time."""
+        """One request (a decoded JSON object) → its reply. Thread-safe; mutating ops run one at a time. A reply to
+        ``by: mcp`` shows display names only (``control.public``; the stored ack keeps the controller's own form)."""
+        reply_to = self._handle(request)
+        if isinstance(request, dict) and request.get("by") == "mcp":
+            return control.public(reply_to, self.settings.public_names())
+        return reply_to
+
+    def _handle(self, request) -> dict:
         rid = request.get("id") if isinstance(request, dict) else None
 
         def reply(ok, message, data=None):
@@ -2336,12 +2374,14 @@ class Controller:
         return value
 
     def _lane_arg(self, args: dict, required: bool) -> str | None:
+        """The lane ``args["lane"]`` names (its id or its display name: ``Settings.resolve_lane``)."""
         lane = args.get("lane")
         if lane is None and not required:
             return None
-        if lane not in self.settings.lanes:
-            raise Refused(f"no lane {lane!r}; lanes: {', '.join(self.settings.lanes)}")
-        return lane
+        try:
+            return self.settings.resolve_lane(lane)
+        except config.ConfigError as error:
+            raise Refused(str(error)) from None
 
     def _busy_message(self) -> str | None:
         if self._pending_start is not None:
@@ -2360,6 +2400,7 @@ class Controller:
             if self.active is not None:
                 a = self.active
                 active = {"challenge": a.challenge, "attempt_id": a.attempt_id, "lane": a.lane,
+                          "lane_display": self._show(a.lane),
                           "deadline_at": (self.live.get(a.challenge) or {}).get("attempt_deadline_at"),
                           "box_deadline_at": self.current.deadline if self.current else None,
                           "box_extensions": self.current.extensions if self.current else 0,
@@ -2367,12 +2408,13 @@ class Controller:
         held = sum(c["held_flags"] for c in snap["challenges"])
         queue, ctl = snap["queue"], snap["controller"]
         message = (f"{self.slug}: queue {queue['state']}; "
-                   + (f"running {active['challenge']} on {active['lane']}" if active else
+                   + (f"running {active['challenge']} on {active['lane_display']}" if active else
                       f"preparing {queue['current']}" if queue["current"] else "nothing running")
                    + f"; HTB client {ctl['htb_client']} {ctl['htb_client_state']}; {held} held flag(s)"
                    + (f"; BLOCKED: {self.blocked}" if self.blocked else ""))
         return True, message, {"controller": ctl, "event": snap["event"], "queue": queue, "vendors": snap["vendors"],
-                               "active": active, "challenges": snap["challenges"], "held_flags": held}
+                               "active": active, "challenges": snap["challenges"], "held_flags": held,
+                               "lanes": snap["lanes"]}
 
     def _op_events(self, args: dict, by: str):
         since = args.get("since_seq", 0)
@@ -2508,7 +2550,8 @@ class Controller:
                                    "attempt_id": attempt_id}
         if cleared:
             self._ledger("owner_cleared", challenge=cid)
-        return True, f"starting {cid} on {first} (attempt {attempt_id})", {"attempt_id": attempt_id, "lane": first}
+        return True, f"starting {cid} on {self._show(first)} (attempt {attempt_id})", {
+            "attempt_id": attempt_id, "lane": first, "lane_display": self._show(first)}
 
     def _running_on(self, cid: str, attempt_id) -> Attempt | None:
         """The attempt running on ``cid`` if ``attempt_id`` names it; refuses a stale or missing id. An attempt whose
@@ -2549,8 +2592,8 @@ class Controller:
                 new_id = new_attempt_id(cid, self._agent(lane))
                 self._next = {"challenge": cid, "kind": kind, "lane": lane, "note": note, "attempt_id": new_id}
                 self._stops[active.attempt_id] = kind
-                return True, f"restarting {cid} on {lane} ({kind}; attempt {new_id}, same time box)", {
-                    "attempt_id": new_id, "lane": lane}
+                return True, f"restarting {cid} on {self._show(lane)} ({kind}; attempt {new_id}, same time box)", {
+                    "attempt_id": new_id, "lane": lane, "lane_display": self._show(lane)}
         return self._op_start({"challenge": cid, "lane": lane, "note": note}, by)
 
     def _op_hint(self, args: dict, by: str):
@@ -2615,6 +2658,9 @@ class Controller:
         if not isinstance(changes, dict):
             raise Refused("changes must be an object of setting -> value (null removes an override)")
         changes = dict(changes)
+        for key, value in changes.items():  # a chain may name lanes by id or display name; settings.json keeps ids
+            if key.startswith("chain.") and isinstance(value, list):
+                changes[key] = [self._lane_arg({"lane": v}, True) if isinstance(v, str) else v for v in value]
         event_id = changes.pop("htb_event_id", None) if "htb_event_id" in changes else None
         if event_id is not None:
             if isinstance(event_id, bool) or not isinstance(event_id, int):
@@ -2760,17 +2806,84 @@ class Controller:
         return True, f"{cid}: time box extended by {amount}", {"added_s": added, "box_deadline_at": deadline}
 
     def _op_parallel(self, args: dict, by: str):
-        """The owner's parallel mode for a challenge: on, off or auto (the rule); applies from its next attempt."""
+        """The owner's helpers mode for a challenge: ``on``, ``off`` or ``auto`` (the rule), stored in the ledger
+        (``parallel_set``, only when it changes) and applied at once. Safe to call repeatedly (the page's button):
+
+        - the running attempt (a worker, or an ended one whose flags' verdicts are awaited) is on a Codex lane, not
+          already stopping, and would now get the other helpers value: it is stopped and a fresh attempt starts on the
+          same lane in the same turn, time box, folder, container and NOTES.md (restart kind ``parallel``, the same
+          machinery as ``hint``/``switch``: the new attempt id is in the reply; its note says it was restarted with
+          helpers on/off at the owner's request);
+        - a restart of the challenge (hint, switch or parallel) is already pending: nothing more is started; the
+          pending attempt reads the mode when it starts, so rapid on/off/on calls never leave two attempts;
+        - the running attempt is on another vendor's lane, is already stopping (solved, on hold, owner stop, box over),
+          the controller is stopping, the challenge is solved or on hold, or nothing runs on it: no restart; the mode
+          applies to its next Codex attempt;
+        - the mode and the running attempt already agree: nothing changes.
+
+        The reply says which of these happened. ``attempt_id`` is optional; when given it must name the running attempt
+        (a stale or missing one is refused). A restart does not use the lane's refusal retry or its continues."""
         cid = self._cid(args)
         mode = args.get("mode")
         if mode not in PARALLEL_MODES:
             raise Refused(f"mode must be one of {', '.join(PARALLEL_MODES)}")
-        self._ledger("parallel_set", challenge=cid, mode=mode)
+        attempt_id = self._text(args, "attempt_id", 100, required=False)
+        item = self.store.challenge(cid)
+        restart, agree = None, False
         with self.lock:
-            if mode == "auto":
-                self.parallel_mode.pop(cid, None)
+            if attempt_id:
+                self._running_on(cid, attempt_id)
+            changed = self.parallel_mode.get(cid, "auto") != mode
+            if changed:
+                self._ledger("parallel_set", challenge=cid, mode=mode)
+                if mode == "auto":
+                    self.parallel_mode.pop(cid, None)
+                else:
+                    self.parallel_mode[cid] = mode
+            wanted = self._parallel_for(item, "codex")
+            word = "on" if wanted else "off"
+            later = f"helpers {word} for {cid} from its next sol session"
+            active = self.active if self.active is not None and self.active.challenge == cid else None
+            if active is None and self._awaiting is not None and self._awaiting.challenge == cid:
+                active = self._awaiting
+            pending = self._next if self._next is not None and self._next["challenge"] == cid else None
+            if pending is not None:
+                shown = self._show(pending["lane"])
+                message = (f"a restart of {cid} is already pending (attempt {pending['attempt_id']} on {shown}); it "
+                           + (f"starts with helpers {word}" if self._agent(pending["lane"]) == "codex" else
+                              f"is not a sol session: {later}"))
+            elif self._stopping.is_set():
+                message = f"{later}; the controller is stopping"
+            elif self.gate.is_solved(cid) or self.gate.wrong_count(cid) >= self.settings.wrong_cap:
+                message = f"{cid} is {'solved' if self.gate.is_solved(cid) else 'on hold'}; {later}"
+            elif active is None:
+                message = f"{later}; nothing runs on it now"
+            elif self._agent(active.lane) != "codex":
+                message = f"{later}; the current session is on {self._show(active.lane)}"
+            elif active.attempt_id in self._stops:
+                message = (f"{later}; the current session ({active.attempt_id}) is already stopping "
+                           f"({self._stops[active.attempt_id]})")
+            elif bool((self.live.get(cid) or {}).get("parallel")) == wanted:
+                agree = True
+                message = (f"helpers already {word} for {cid}'s session on {self._show(active.lane)}; "
+                           + ("mode stored, no restart" if changed else "nothing changed"))
             else:
-                self.parallel_mode[cid] = mode
-        return True, (f"{cid}: parallel mode {mode} from its next attempt (Codex lanes only"
-                      + ("; queue.parallel_pwn is off, so auto never applies" if mode == "auto"
-                         and not self.settings.queue.parallel_pwn else "") + ")"), {"mode": mode}
+                new_id = new_attempt_id(cid, "codex")
+                self._next = {"challenge": cid, "kind": "parallel", "lane": active.lane, "note": None,
+                              "attempt_id": new_id}
+                self._stops[active.attempt_id] = "parallel"
+                restart = (active, new_id)
+                message = (f"restarting {cid} on {self._show(active.lane)} with helpers {word}: attempt {new_id} "
+                           "(same time box, folder and container; it continues from NOTES.md)")
+        if mode == "auto":
+            message += f" (auto: the rule gives helpers {word} for {normalise_category(item.get('category'))})"
+        elif not changed and restart is None and not agree:
+            message += f" (mode {mode} unchanged)"
+        if restart is not None:
+            old, new_id = restart
+            self._event("parallel_restart", challenge=cid, attempt_id=old.attempt_id, lane=old.lane,
+                        text=f"{cid}: restarting on {self._show(old.lane)} with helpers {word} at the owner's request "
+                             f"(attempt {new_id})", helpers=wanted, next_attempt_id=new_id)
+        data = {"mode": mode, "helpers": wanted, "changed": changed, "restarted": restart is not None,
+                "attempt_id": restart[1] if restart else None}
+        return True, message, data

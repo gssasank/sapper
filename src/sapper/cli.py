@@ -314,7 +314,8 @@ def _htb_print(op: str, data: dict) -> None:
             skip = row.get("skip_reason") or ("eligible" if row.get("eligible") else "")
             print(f"  {row['id']:24} {row['category']:9} {row.get('difficulty') or '-':7} {row['state']:11} "
                   f"turns {row.get('turns', 0)} wrong {row['wrong_flags']} held {row['held_flags']}  "
-                  f"{row.get('lane') or '-':22} {skip}" + ("  parallel" if row.get("parallel") else ""))
+                  f"{row.get('lane_display') or row.get('lane') or '-':22} {skip}"
+                  + ("  helpers" if row.get("parallel") else ""))
         for agent, vendor in (data.get("vendors") or {}).items():
             if vendor.get("health") != "ok":
                 print(f"  vendor {agent}: {vendor['health']} until {when(vendor.get('limited_until'))}")
@@ -580,7 +581,7 @@ def main(argv: list[str] | None = None) -> int:
         "download": not a.no_download}))
     p = control_parser("start", "start a turn on a challenge now (refused while another runs)")
     p.add_argument("challenge")
-    p.add_argument("--lane", default=None)
+    p.add_argument("--lane", default=None, help="a lane's display name (or its id)")
     p.add_argument("--note", default=None)
     p.set_defaults(func=lambda a: _htb_request(a, "start", {"challenge": a.challenge, "lane": a.lane, "note": a.note}))
     p = control_parser("stop", "stop the running attempt; the challenge stays out of the queue until started or pinned")
@@ -595,7 +596,7 @@ def main(argv: list[str] | None = None) -> int:
                                                            "attempt_id": a.attempt_id}))
     p = control_parser("switch", "restart the running attempt on another lane (same time box)")
     p.add_argument("challenge")
-    p.add_argument("lane")
+    p.add_argument("lane", help="a lane's display name (or its id)")
     p.add_argument("--attempt-id", default=None, help="required when an attempt runs on the challenge")
     p.add_argument("--note", default=None)
     p.set_defaults(func=lambda a: _htb_request(a, "switch", {"challenge": a.challenge, "lane": a.lane,
@@ -647,10 +648,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("attempt_id")
     p.set_defaults(func=lambda a: _htb_request(a, "extend", {"challenge": a.challenge, "minutes": a.minutes,
                                                              "attempt_id": a.attempt_id}))
-    p = control_parser("parallel", "parallel mode for a challenge (Codex subagents): on, off or auto")
+    p = control_parser("parallel", "helpers (Codex subagents) for a challenge: on, off or auto (the rule); a running "
+                                   "sol session whose helpers change is restarted at once on the same lane")
     p.add_argument("challenge")
     p.add_argument("mode", choices=["on", "off", "auto"])
-    p.set_defaults(func=lambda a: _htb_request(a, "parallel", {"challenge": a.challenge, "mode": a.mode}))
+    p.add_argument("--attempt-id", default=None, help="optional: refused unless it names the running attempt")
+    p.set_defaults(func=lambda a: _htb_request(a, "parallel", {"challenge": a.challenge, "mode": a.mode,
+                                                               "attempt_id": a.attempt_id}))
     p = control_parser("queue", "pause, resume, pin <challenge> or unpin the automatic queue")
     p.add_argument("action", choices=["pause", "resume", "pin", "unpin"])
     p.add_argument("challenge", nargs="?", default=None)

@@ -6,6 +6,8 @@ and returns the reply ``{"id", "ok", "message", "data"}``. The socket is found t
 same request id is sent once more (the controller answers a repeated id with its stored ack, so nothing happens
 twice); a socket that is absent or refuses raises ``ControllerDown`` (nothing is queued while the controller is
 down). ``read_state(event=None)`` reads ``state.json`` for a status when the controller is down.
+``public(value, names)`` is a reply as the chat may see it: every internal name in ``names`` (lane ids, model ids:
+``config.Settings.public_names``, or ``state.json``'s ``lanes``) replaced by its display name, in every string and key.
 
 The CLI (``sapper htb ...``) and the MCP server (``sapper htb mcp``) use this module.
 """
@@ -15,6 +17,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import socket
 import time
 import uuid
@@ -31,6 +34,33 @@ MAX_REPLY = 64 << 20
 
 class ControllerDown(RuntimeError):
     """No controller answers on the event's socket."""
+
+
+def public(value, names: dict[str, str]):
+    """``value`` with every whole occurrence of a key of ``names`` (not part of a longer ``A-Z a-z 0-9 _ -`` word)
+    replaced by its value, in every string and dict key at any depth."""
+    names = {k: v for k, v in names.items() if k and k != v}
+    if not names:
+        return value
+    pattern = re.compile(r"(?<![A-Za-z0-9_-])(" + "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+                         + r")(?![A-Za-z0-9_-])")
+
+    def walk(item):
+        if isinstance(item, str):
+            return pattern.sub(lambda m: names[m.group(1)], item)
+        if isinstance(item, dict):
+            return {walk(k) if isinstance(k, str) else k: walk(v) for k, v in item.items()}
+        if isinstance(item, (list, tuple)):
+            return [walk(v) for v in item]
+        return item
+
+    return walk(value)
+
+
+def state_names(state: dict | None) -> dict[str, str]:
+    """``public``'s table from a ``state.json`` (its ``lanes`` list: id -> display)."""
+    return {lane["id"]: lane["display"] for lane in (state or {}).get("lanes") or []
+            if isinstance(lane, dict) and isinstance(lane.get("id"), str) and isinstance(lane.get("display"), str)}
 
 
 def current_file() -> Path:

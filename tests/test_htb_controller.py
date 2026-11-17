@@ -98,8 +98,9 @@ class Env:
         lines = [f"{k} = {toml(v)}" for k, v in {**BASE, **top}.items()]
         lines += ["flag_regex = '^HTB\\{[^\\s{}]{1,200}\\}$'", 'context = "Context: this is the {event} drill."',
                   "[queue]"] + [f"{k} = {toml(v)}" for k, v in {**QUEUE, **(queue or {})}.items()]
-        for name, (agent, model) in (lanes or LANES).items():
+        for name, (agent, model, *display) in (lanes or LANES).items():  # (agent, fake scenario[, display name])
             lines += ["[[lane]]", f'name = "{name}"', f'agent = "{agent}"', f'model = "{model}"']
+            lines += [f'display = "{display[0]}"'] if display else []
         lines += ["[chain]"] + [f"{k} = {json.dumps(v)}" for k, v in (chains or CHAINS).items()]
         self.settings.write_text("\n".join(lines) + "\n" + kits + "\n")
 
@@ -856,20 +857,21 @@ def build_sample(root: Path, monkeypatch) -> tuple[str, str]:
         c._event("turn_started", challenge="web-1", text="turn 1 of web-1 (queue); time box 2700s (medium)",
                  turn_n=0, box_s=2700, difficulty="medium")
         c._event("attempt_started", challenge="web-1", attempt_id="20271115T085500Z-web-1-claude-0004",
-                 lane="mythos-medium", text="attempt 1 on web-1: mythos-medium (queue), 2699s", attempt_n=1,
+                 lane="mythos-medium", text="attempt 1 on web-1: cc1-medium (queue), 2699s", attempt_n=1,
                  instance_n=1, reason="queue", turn_n=0, parallel=False)
         c._event("attempt_ended", challenge="web-1", attempt_id="20271115T085500Z-web-1-claude-0004",
-                 lane="mythos-medium", text="attempt on web-1 (mythos-medium) ended: rate_limited",
+                 lane="mythos-medium", text="attempt on web-1 (cc1-medium) ended: rate_limited",
                  end_reason="rate_limited", refused=None, duration_s=40.5, stop=None, parallel=False)
         until = clock.t + 3600
         c.cooldowns["claude"] = {"until": until, "since": clock.t, "challenge": "web-1"}
         c._event("rate_limited", challenge="web-1", lane="mythos-medium",
-                 text="claude usage limit on mythos-medium; its lanes wait until it resets", limited_until=until)
+                 text="claude usage limit on cc1-medium; its lanes wait until it resets", limited_until=until)
         c._event("failover", challenge="web-1", lane="mythos-medium",
-                 text="mythos-medium hit its vendor's usage limit; starting sol-cyber-high-fast",
-                 from_lane="mythos-medium", to_lane="sol-cyber-high-fast", reason="rate_limited")
+                 text="cc1-medium hit its vendor's usage limit; starting sol-high-fast",
+                 from_lane="mythos-medium", to_lane="sol-cyber-high-fast", from_display="cc1-medium",
+                 to_display="sol-high-fast", reason="rate_limited")
         c._event("attempt_started", challenge="web-1", attempt_id=web.attempt_id, lane="sol-cyber-high-fast",
-                 text="attempt 2 on web-1: sol-cyber-high-fast (failover), 2650s", attempt_n=2, instance_n=1,
+                 text="attempt 2 on web-1: sol-high-fast (failover), 2650s", attempt_n=2, instance_n=1,
                  reason="failover", turn_n=0, parallel=False)
         turn.granted_s, turn.extensions, turn.last_attempt = 1800, 1, web.attempt_id
         c._event("box_extended", challenge="web-1", attempt_id=web.attempt_id,
@@ -882,7 +884,7 @@ def build_sample(root: Path, monkeypatch) -> tuple[str, str]:
         c.turns["web-1"], c.attempts_n["web-1"] = 1, 2
         c.live["web-1"] = {"lane": "sol-cyber-high-fast", "attempt_id": web.attempt_id,
                            "attempt_started_at": clock.t, "attempt_deadline_at": turn.deadline,
-                           "last_note": "mythos-medium hit its vendor's usage limit", "parallel": False}
+                           "last_note": "cc1-medium hit its vendor's usage limit", "parallel": False}
         c.probe["web-1"] = {"ok": True, "checked_at": clock.t, "fails": 0}
         c._queue_mode("running")
         written = c._write_state()
@@ -908,8 +910,9 @@ def shape(value, key=None):
 
 
 def test_read_model_fixture_contract(env, monkeypatch):
-    env.write_settings(lanes={"mythos-medium": ("claude", "idle"), "sol-cyber-high-fast": ("codex", "idle"),
-                              "flash-max": ("deepseek", "idle")},
+    env.write_settings(lanes={"mythos-medium": ("claude", "idle", "cc1-medium"),
+                              "sol-cyber-high-fast": ("codex", "idle", "sol-high-fast"),
+                              "flash-max": ("deepseek", "idle", "flash-max")},
                        chains={"web": ["mythos-medium", "sol-cyber-high-fast", "flash-max"],
                                "rev": ["mythos-medium"], "pwn": ["sol-cyber-high-fast"],
                                "misc": ["mythos-medium", "sol-cyber-high-fast"]},
@@ -948,6 +951,14 @@ def test_read_model_fixture_contract(env, monkeypatch):
     assert (rows["pwn-1"]["difficulty"], rows["pwn-1"]["difficulty_source"]) == ("insane", "owner")
     assert rows["web-1"]["box_extensions"] == 1 and rows["misc-1"]["parallel"] and not rows["web-1"]["parallel"]
     assert s["queue"]["box_deadline_at"] == rows["web-1"]["attempt_deadline_at"]
+    assert s["lanes"] == [{"id": "mythos-medium", "display": "cc1-medium", "agent": "claude"},
+                          {"id": "sol-cyber-high-fast", "display": "sol-high-fast", "agent": "codex"},
+                          {"id": "flash-max", "display": "flash-max", "agent": "deepseek"}]
+    assert (rows["web-1"]["lane"], rows["web-1"]["lane_display"]) == ("sol-cyber-high-fast", "sol-high-fast")
+    assert all(e["lane_display"] == {None: None, "mythos-medium": "cc1-medium", "sol-cyber-high-fast": "sol-high-fast"}[
+        e["lane"]] for e in fixture_events)
+    for e in fixture_events:  # what a person reads names no internal lane
+        assert "mythos" not in e["text"] and "cyber" not in e["text"]
     assert [e["seq"] for e in fixture_events] == list(range(1, len(fixture_events) + 1))
     assert all(e["text"] is not None and len(e["text"]) <= 300 for e in fixture_events)
     assert {"flag_correct", "on_hold", "flag_held", "failover", "command", "box_extended"} <= {
@@ -1859,41 +1870,60 @@ def test_a_lower_difficulty_never_moves_the_running_deadline_into_the_past(env):
     c.shutdown()
 
 
-def test_parallel_mode_rule_and_owner_override(env):
-    env.write_settings(queue={"parallel_pwn": True})
+HELPER_LANES = {**LANES, "par": ("codex", "idle", "sol-par"), "cl": ("claude", "idle", "cc1-x"),
+                "ds": ("deepseek", "idle", "flash-x"), "fk": ("fake", "idle")}
+HELPER_CHAINS = {**CHAINS, "pwn": ["par"], "web": ["par"], "rev": ["par"], "crypto": ["cl"], "forensics": ["ds"],
+                 "toy": ["fk"]}
+
+
+def test_the_helper_rule_covers_every_codex_attempt_and_the_owner_overrides_it(env):
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS, queue={"helpers": True})
     c = env.controller(client=DisabledClient("none", "off"))
-    for cid, category, difficulty in (("p-ins", "pwn", "insane"), ("p-hard", "pwn", "hard"),
-                                      ("p-mid", "pwn", "medium"), ("w-ins", "web", "insane")):
+    for cid, category, difficulty in (("p-easy", "pwn", "easy"), ("p-ins", "pwn", "insane"),
+                                      ("w-mid", "web", "medium"), ("r-hard", "rev", "hard")):
         c.store.add_challenge(cid, category=category)
         c._op_difficulty({"challenge": cid, "difficulty": difficulty}, "cli")
 
-    def par(cid, agent="codex", n=1):
-        return c._parallel_for(c.store.challenge(cid), agent, n)
+    def par(cid, agent="codex"):
+        return c._parallel_for(c.store.challenge(cid), agent)
 
-    assert par("p-ins") and not par("p-hard") and par("p-hard", n=2) and not par("p-mid", n=5)
-    assert not par("w-ins", n=3) and not par("p-ins", "claude") and not par("p-ins", "deepseek")
-    assert c._op_parallel({"challenge": "w-ins", "mode": "on"}, "cli")[0]
-    assert par("w-ins") and not par("w-ins", "claude")  # Codex lanes only, whatever the owner says
+    # every category and difficulty, from the first attempt; Codex lanes only
+    assert all(par(cid) for cid in ("p-easy", "p-ins", "w-mid", "r-hard"))
+    assert not any(par("p-ins", agent) for agent in ("claude", "deepseek", "fake", None))
+    config.update_overrides(c.store, {"queue.helpers_off": ["Web"]})
+    assert not par("w-mid") and par("p-easy")
+    assert c._op_parallel({"challenge": "w-mid", "mode": "on"}, "cli")[0]
+    assert par("w-mid") and not par("w-mid", "claude")  # `on` beats helpers_off; still Codex only
     c._op_parallel({"challenge": "p-ins", "mode": "off"}, "cli")
     assert not par("p-ins")
     c._op_parallel({"challenge": "p-ins", "mode": "auto"}, "cli")
     assert par("p-ins")
     with pytest.raises(ctl.Refused, match="mode must be"):
         c._op_parallel({"challenge": "p-ins", "mode": "maybe"}, "cli")
-    config.update_overrides(c.store, {"queue.parallel_pwn": False})
-    assert not par("p-ins") and par("w-ins")  # the switch turns the rule off; an owner `on` still applies
+    config.update_overrides(c.store, {"queue.helpers": False})
+    assert not par("p-ins") and par("w-mid")  # the rule is off; an owner `on` still applies
     c.shutdown()
     c = env.controller(client=DisabledClient("none", "off"))  # modes come back from the ledger
-    assert c.parallel_mode == {"w-ins": "on"}
+    assert c.parallel_mode == {"w-mid": "on"}
     c.shutdown()
 
 
-def test_a_parallel_attempt_gets_subagents_and_the_paragraph_only_for_itself(env, monkeypatch):
-    monkeypatch.delenv("SAPPER_SUBAGENTS", raising=False)
-    env.write_settings(lanes={**LANES, "par": ("codex", "idle")}, chains={**CHAINS, "pwn": ["par"], "web": ["par"]},
-                       queue={"parallel_pwn": True})
-    seen = []
+def test_the_old_parallel_pwn_key_is_still_read(env, tmp_path):
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS, queue={"parallel_pwn": False})
+    assert config.load(env.settings).queue.helpers is False  # the rule was off: no helpers by rule
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS, queue={"helpers": True, "parallel_pwn": True})
+    assert config.load(env.settings).queue.helpers is True
+    # an old event folder's override: parallel_pwn = false switches the rule off unless helpers itself is overridden
+    assert config.load(env.settings, {"queue.parallel_pwn": False}).queue.helpers is False
+    assert config.load(env.settings, {"queue.parallel_pwn": False, "queue.helpers": True}).queue.helpers is True
+    with pytest.raises(config.ConfigError, match="expected bool"):
+        config.load(env.settings, {"queue.parallel_pwn": "no"})
+    with pytest.raises(config.ConfigError, match="list of category names"):
+        config.load(env.settings, {"queue.helpers_off": "web"})
+    assert "parallel_pwn" not in vars(config.load(env.settings).queue)
 
+
+def recording_loader(seen):
     class Recording(FakeAdapter):
         def run(self, spec, stop):
             seen[-1].update(run=os.environ.get("SAPPER_SUBAGENTS"), spec=spec.env.get("SAPPER_SUBAGENTS"),
@@ -1904,36 +1934,269 @@ def test_a_parallel_attempt_gets_subagents_and_the_paragraph_only_for_itself(env
         seen.append({"agent": agent, "load": os.environ.get("SAPPER_SUBAGENTS")})
         return Recording()
 
-    c = env.serve(load_adapter=load)
+    return load
+
+
+def test_every_codex_attempt_gets_subagents_and_the_paragraph_and_no_other_agent_does(env, monkeypatch):
+    monkeypatch.delenv("SAPPER_SUBAGENTS", raising=False)
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS, queue={"helpers": True, "helpers_off": ["web"]})
+    seen = []
+    c = env.serve(load_adapter=recording_loader(seen))
     assert env.call("queue", action="pause")["ok"]
-    assert env.call("challenge_add", id="pz", category="pwn")["ok"]
-    assert env.call("challenge_add", id="wz", category="web")["ok"]
-    assert env.call("difficulty", challenge="pz", difficulty="insane")["ok"]
-    assert row(c, "pz")["parallel"] and not row(c, "wz")["parallel"]  # what the next attempt would be
-    for i, cid in enumerate(("pz", "wz")):
+    cases = [("pz", "pwn", True), ("rz", "rev", True), ("wz", "web", False), ("cz", "crypto", False),
+             ("dz", "forensics", False), ("tz", "toy", False)]
+    for cid, category, _ in cases:
+        assert env.call("challenge_add", id=cid, category=category)["ok"]
+    for i, (cid, _, helpers) in enumerate(cases):
+        assert row(c, cid)["parallel"] is helpers  # what the next attempt would be
         aid = env.call("start", challenge=cid)["data"]["attempt_id"]
         wait_for(lambda: c.active is not None and c.active.attempt_id == aid and len(seen) > i and "prompt" in seen[i],
                  15, cid)
-        written = json.loads((env.event_dir / "state.json").read_text()) if cid == "pz" else None
-        assert row(c, cid)["parallel"] is (cid == "pz")
+        assert row(c, cid)["parallel"] is helpers
         assert env.call("stop", challenge=cid, attempt_id=aid)["ok"]
         wait_for(lambda: env.ledger("turn_ended", cid), 15, f"{cid} to stop")
-        if written is not None:
-            wait_for(lambda: next(r for r in json.loads((env.event_dir / "state.json").read_text())["challenges"]
-                                  if r["id"] == "pz")["parallel"], 5, "parallel in state.json")
-    pwn, web = seen
-    assert pwn["agent"] == web["agent"] == "codex"
-    assert (pwn["load"], pwn["spec"], pwn["run"]) == ("on", "on", None)  # nothing process-wide stays set
-    assert (web["load"], web["spec"], web["run"]) == (None, None, None)
+    paragraph = prompts.HTB_HELPERS["codex"]
+    rules = prompts.HTB_RULES.splitlines()[0]
+    for (cid, _, helpers), got in zip(cases, seen):
+        expected = "on" if helpers else None
+        assert (got["load"], got["spec"], got["run"]) == (expected, expected, None), cid  # nothing stays set
+        if helpers:
+            text = got["prompt"]
+            assert text.index("Work autonomously") < text.index(paragraph) < text.index(rules)
+        else:
+            assert "spawn_agent" not in got["prompt"]
+    assert [x["agent"] for x in seen] == ["codex", "codex", "codex", "claude", "deepseek", "fake"]
     assert os.environ.get("SAPPER_SUBAGENTS") is None
-    paragraph = prompts.htb_parallel(prompts.PARALLEL["codex"])
-    text = pwn["prompt"]
-    assert text.index("Work autonomously") < text.index(paragraph) < text.index(prompts.HTB_RULES.splitlines()[0])
-    assert paragraph not in web["prompt"]
-    assert [a["parallel"] for a in env.ledger("attempt_started")] == [True, False]
-    assert [e["data"]["parallel"] for e in env.events("attempt_started")] == [True, False]
-    assert [e["data"]["parallel"] for e in env.events("attempt_ended")] == [True, False]
+    assert [a["parallel"] for a in env.ledger("attempt_started")] == [h for _, _, h in cases]
+    assert [e["data"]["parallel"] for e in env.events("attempt_started")] == [h for _, _, h in cases]
+    assert [e["data"]["parallel"] for e in env.events("attempt_ended")] == [h for _, _, h in cases]
     assert c.settings.lanes["par"]["env"] == {}  # the lane itself is unchanged
+    assert "Work alone on simple steps" in paragraph and "subagents follow the same rules" in paragraph
+    assert paragraph not in prompts.PARALLEL["codex"]  # the benchmark texts are untouched
+
+
+def started_ok(env, c, aid, timeout=15):
+    return wait_for(lambda: c.active is not None and c.active.attempt_id == aid, timeout, f"attempt {aid}")
+
+
+def test_parallel_off_and_on_restart_the_running_codex_attempt_at_once(env, monkeypatch):
+    monkeypatch.delenv("SAPPER_SUBAGENTS", raising=False)
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS, queue={"helpers": True, "time_box_s": 300})
+    env.add_htb(501, "Heap", "pwn", container=True)
+    seen = []
+    c = env.serve(load_adapter=recording_loader(seen))
+    first = wait_for(lambda: env.ledger("attempt_started", "heap"), 20, "the first attempt")[0]
+    started_ok(env, c, first["attempt_id"])
+    wait_for(lambda: seen and "prompt" in seen[0], 10, "the first prompt")
+    assert first["parallel"] is True and seen[0]["spec"] == "on"
+    containers, instance = len(env.ledger("container")), c.store.current_instance("heap")
+    stale = env.call("parallel", challenge="heap", mode="off", attempt_id="20260101T000000Z-heap-codex-0000")
+    assert not stale["ok"] and first["attempt_id"] in stale["message"]  # a stale id is refused, nothing changes
+    assert not env.ledger("parallel_set")
+    reply = env.call("parallel", challenge="heap", mode="off", attempt_id=first["attempt_id"])
+    assert reply["ok"] and reply["data"]["restarted"] and reply["data"]["helpers"] is False
+    second_id = reply["data"]["attempt_id"]
+    assert f"restarting heap on sol-par with helpers off: attempt {second_id}" in reply["message"]
+    started_ok(env, c, second_id)
+    second = env.ledger("attempt_started", "heap")[1]
+    assert (second["attempt_id"], second["lane"], second["reason"], second["parallel"], second["turn_n"]) == (
+        second_id, "par", "parallel", False, 0)
+    ended = env.ended("heap")[0]
+    assert ended["stop"] == "parallel" and ended["decision"]["attempt_reason"] == "parallel"
+    assert ended["decision"]["attempt_id"] == second_id and ended["decision"]["lane"] == "par"
+    assert len(env.ledger("turn_started")) == 1 and second["deadline_at"] == first["deadline_at"]  # same turn, box
+    assert len(env.ledger("container")) == containers and c.store.current_instance("heap") == instance
+    wait_for(lambda: len(seen) > 1 and "prompt" in seen[1], 10, "the second prompt")
+    assert seen[1]["spec"] is None and prompts.HTB_HELPERS["codex"] not in seen[1]["prompt"]
+    assert ctl.PARALLEL_WHY.format("off") in seen[1]["prompt"]
+    assert not env.ledger("retry_used", "heap") and not env.ledger("continue_used", "heap")
+    events = [e for e in env.events("parallel_restart") if e["challenge"] == "heap"]
+    assert len(events) == 1 and events[0]["data"]["next_attempt_id"] == second_id
+    assert "sol-par" in events[0]["text"] and events[0]["lane_display"] == "sol-par"
+    # the same mode again: nothing changes, nothing restarts
+    again = env.call("parallel", challenge="heap", mode="off")
+    assert again["ok"] and not again["data"]["restarted"] and "nothing changed" in again["message"]
+    assert len(env.ledger("parallel_set")) == 1 and c.active.attempt_id == second_id
+    # back on: the same in reverse
+    back = env.call("parallel", challenge="heap", mode="on")
+    assert back["data"]["restarted"] and "with helpers on" in back["message"]
+    started_ok(env, c, back["data"]["attempt_id"])
+    wait_for(lambda: len(seen) > 2 and "prompt" in seen[2], 10, "the third prompt")
+    assert seen[2]["spec"] == "on" and prompts.HTB_HELPERS["codex"] in seen[2]["prompt"]
+    assert ctl.PARALLEL_WHY.format("on") in seen[2]["prompt"]
+    # rapid toggles: each acts on the then-running attempt and never leaves two attempts
+    replies = [env.call("parallel", challenge="heap", mode=m) for m in ("off", "on", "off", "auto", "off")]
+    assert all(r["ok"] for r in replies)
+    restarts = sum(r["data"]["restarted"] for r in replies)
+    assert restarts >= 1  # the first one at least; the others restart or find a restart pending, by timing
+    wait_for(lambda: c._next is None and len(env.ledger("attempt_started", "heap")) == 3 + restarts, 15,
+             "the toggles to settle")
+    started = env.ledger("attempt_started", "heap")
+    started_ok(env, c, started[-1]["attempt_id"])
+    assert started[-1]["parallel"] is False  # the last mode wins
+    order = [(x["type"], x["attempt_id"]) for x in env.ledger() if x["type"] in ("attempt_started", "attempt_ended")]
+    for k in range(1, len(order), 2):  # strictly started, ended, started, ended, ...: never two at once
+        assert order[k - 1][0] == "attempt_started" and order[k] == ("attempt_ended", order[k - 1][1])
+    stop = env.call("stop", challenge="heap", attempt_id=started[-1]["attempt_id"])
+    assert stop["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "heap"), 15, "the turn to end")
+
+
+def test_parallel_without_a_running_codex_attempt_is_stored_for_the_next_sol_session(env):
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS, queue={"helpers": True, "time_box_s": 300})
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="cr", category="crypto")["ok"]  # its chain: cl (claude)
+    idle = env.call("parallel", challenge="cr", mode="off")
+    assert idle["ok"] and not idle["data"]["restarted"]
+    assert idle["message"] == "helpers off for cr from its next sol session; nothing runs on it now"
+    assert env.ledger("parallel_set")[-1] == {**env.ledger("parallel_set")[-1], "challenge": "cr", "mode": "off"}
+    aid = env.call("start", challenge="cr")["data"]["attempt_id"]
+    started_ok(env, c, aid)
+    other = env.call("parallel", challenge="cr", mode="on")
+    assert other["ok"] and not other["data"]["restarted"]
+    assert other["message"] == "helpers on for cr from its next sol session; the current session is on cc1-x"
+    time.sleep(0.5)
+    assert len(env.ledger("attempt_started", "cr")) == 1 and c.active.attempt_id == aid
+    switched = env.call("switch", challenge="cr", lane="sol-par", attempt_id=aid)  # by display name
+    assert switched["ok"] and switched["data"]["lane"] == "par"
+    started_ok(env, c, switched["data"]["attempt_id"])
+    assert env.ledger("attempt_started", "cr")[-1]["parallel"] is True  # the stored `on` applies to the sol session
+    assert env.call("stop", challenge="cr", attempt_id=switched["data"]["attempt_id"])["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "cr"), 15, "the turn to end")
+
+
+def fake_running(c, cid, lane, parallel, attempt_id="aid-run-0001"):
+    """A running attempt as the op sees it (no worker): ``c.active`` and its ``live`` row."""
+    attempt = Attempt(cid, attempt_id, c.root / "attempts" / attempt_id, lane=lane)
+    with c.lock:
+        c.active, c.busy = attempt, cid
+        c.live[cid] = {"lane": lane, "attempt_id": attempt_id, "parallel": parallel}
+    return attempt
+
+
+def test_parallel_edge_cases_never_restart_twice_or_against_a_stop(env):
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS, queue={"helpers": True})
+    c = env.controller(client=DisabledClient("none", "off"))
+    for cid in ("e1", "e2", "e3", "e4", "e5"):
+        c.store.add_challenge(cid, category="pwn")
+
+    def op(cid, mode, **extra):
+        return c._op_parallel({"challenge": cid, "mode": mode, **extra}, "cli")
+
+    # the verdict wait: the ended attempt is still the turn's; a change restarts it (the wait ends on the pending _next)
+    waiting = Attempt("e1", "aid-e1-0001", c.root / "attempts" / "aid-e1-0001", lane="par")
+    c._awaiting, c.live["e1"] = waiting, {"lane": "par", "attempt_id": "aid-e1-0001", "parallel": True}
+    ok, message, data = op("e1", "off", attempt_id="aid-e1-0001")
+    assert ok and data["restarted"] and c._stops["aid-e1-0001"] == "parallel"
+    assert c._next == {"challenge": "e1", "kind": "parallel", "lane": "par", "note": None,
+                       "attempt_id": data["attempt_id"]}
+    pending = op("e1", "on")  # a restart is pending: no second one; the pending attempt reads the mode when it starts
+    assert not pending[2]["restarted"] and "already pending" in pending[1] and "starts with helpers on" in pending[1]
+    assert c._next["attempt_id"] == data["attempt_id"]
+    c._awaiting, c._next = None, None
+    # already stopping (solved, a box over, an owner stop): stored, no restart
+    fake_running(c, "e2", "par", True, "aid-e2-0001")
+    c._stops["aid-e2-0001"] = "time_box"
+    ok, message, data = op("e2", "off")
+    assert not data["restarted"] and "already stopping (time_box)" in message and c._next is None
+    c._stops.clear()
+    # solved / on hold: stored, no restart
+    c.active = None
+    for cid, status in (("e3", "solved"), ("e4", "on hold")):
+        fake_running(c, cid, "par", True, f"aid-{cid}-0001")
+        if status == "solved":
+            c.gate.is_solved = lambda x, real=c.gate.is_solved: x == "e3" or real(x)
+        else:
+            c.gate.wrong_count = lambda x, real=c.gate.wrong_count: 9 if x == "e4" else real(x)
+        ok, message, data = op(cid, "off")
+        assert not data["restarted"] and message.startswith(f"{cid} is {status}") and c._next is None
+    # the shutdown has begun: stored, no restart; once it closes, the command is refused before the op
+    fake_running(c, "e5", "par", True, "aid-e5-0001")
+    c._stopping.set()
+    ok, message, data = op("e5", "off")
+    assert not data["restarted"] and "the controller is stopping" in message and c._next is None
+    c._closing = True
+    refused = c.handle({"id": "cmd-par-00000001", "op": "parallel", "args": {"challenge": "e5", "mode": "on"}})
+    assert not refused["ok"] and "stopping" in refused["message"]
+    c._stopping.clear()
+    c._closing = False
+    # a stale attempt_id is refused whatever runs; nothing running and a given id: refused too
+    with pytest.raises(ctl.Refused, match="not the running attempt"):
+        op("e5", "on", attempt_id="aid-e5-9999")
+    c.active = None
+    with pytest.raises(ctl.Refused, match="is not running"):
+        op("e5", "on", attempt_id="aid-e5-0001")
+    assert c.parallel_mode["e5"] == "off"  # the refused calls changed nothing
+    c.shutdown()
+
+
+def test_the_fallback_lanes_load_and_switch_and_start_reach_them_by_id_or_display_name(env, monkeypatch):
+    monkeypatch.delenv("SAPPER_SUBAGENTS", raising=False)
+    seen = []
+
+    class Idle(FakeAdapter):
+        def run(self, spec, stop):
+            seen.append((spec.model, spec.effort, spec.env.get("SAPPER_SUBAGENTS")))
+            return super().run(replace(spec, model="idle"), stop)
+
+    c = env.serve(settings_path=None, load_adapter=lambda agent: Idle())  # the real htb.toml
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="fb", category="web")["ok"]
+    start = env.call("start", challenge="fb", lane="sol-xhigh-fast")
+    assert start["ok"] and start["data"]["lane"] == "sol-cyber-xhigh-fast" and "on sol-xhigh-fast" in start["message"]
+    started_ok(env, c, start["data"]["attempt_id"])
+    up = env.call("switch", challenge="fb", lane="mythos-high", attempt_id=start["data"]["attempt_id"])  # by id
+    assert up["ok"] and up["data"]["lane_display"] == "cc1-high" and "mythos" not in up["message"]
+    started_ok(env, c, up["data"]["attempt_id"])
+    back = env.call("switch", challenge="fb", lane="SOL-XHIGH-FAST", attempt_id=up["data"]["attempt_id"])
+    assert back["ok"] and back["data"]["lane"] == "sol-cyber-xhigh-fast"
+    started_ok(env, c, back["data"]["attempt_id"])
+    wait_for(lambda: len(seen) == 3, 10, "three sessions")
+    assert seen == [("gpt-6-sol", "xhigh", "on"), ("claude-mythos-5-2", "high", None), ("gpt-6-sol", "xhigh", "on")]
+    assert [a["lane"] for a in env.ledger("attempt_started", "fb")] == ["sol-cyber-xhigh-fast", "mythos-high",
+                                                                        "sol-cyber-xhigh-fast"]
+    status = env.call("status")
+    assert status["data"]["active"]["lane_display"] == "sol-xhigh-fast" and "on sol-xhigh-fast" in status["message"]
+    assert env.call("stop", challenge="fb", attempt_id=back["data"]["attempt_id"])["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "fb"), 15, "the turn to end")
+    texts = " ".join(e["text"] for e in env.events() if e["challenge"] == "fb")
+    assert "cyber" not in texts and "mythos" not in texts and "cc1-high" in texts
+
+
+def test_a_crash_with_a_pending_parallel_restart_resumes_it_in_the_stored_mode(env):
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS, queue={"helpers": True})
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("pr", category="pwn")
+    store.append_ledger("turn_started", challenge="pr", turn_n=0, box_start=time.time(), box_s=300, lanes=["par"],
+                        reason="queue")
+    store.append_ledger("attempt_started", attempt_id="aid-pr-0001", challenge="pr", lane="par", agent="codex",
+                        instance_n=1, reason="queue", turn_n=0, deadline_at=time.time() + 300, parallel=True)
+    store.append_ledger("parallel_set", challenge="pr", mode="off")
+    decision = {"action": "next", "lane": "par", "attempt_reason": "parallel", "why": None,
+                "attempt_id": "aid-pr-0002"}
+    store.append_ledger("attempt_ended", attempt_id="aid-pr-0001", challenge="pr", lane="par", agent="codex",
+                        end_reason="finished", refused=None, stop="parallel", decision=decision)
+    c = env.controller(client=DisabledClient("none", "off"))
+    assert c.parallel_mode == {"pr": "off"}
+    c._recover()
+    assert c._resume.plan == ("par", "parallel", None, "aid-pr-0002")
+    assert not env.ledger("retry_used", "pr") and not env.ledger("continue_used", "pr")
+    assert c._parallel_for(c.store.challenge("pr"), "codex") is False
+    c.shutdown()
+    # a crash before the stopped attempt ended: it is resumed as an interrupted attempt, in the stored mode
+    store.add_challenge("ps", category="pwn")
+    store.append_ledger("turn_started", challenge="ps", turn_n=0, box_start=time.time(), box_s=300, lanes=["par"],
+                        reason="queue")
+    store.append_ledger("attempt_started", attempt_id="aid-ps-0001", challenge="ps", lane="par", agent="codex",
+                        instance_n=1, reason="queue", turn_n=0, deadline_at=time.time() + 300, parallel=False)
+    store.append_ledger("parallel_set", challenge="ps", mode="on")
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume.challenge == "ps" and c._resume.plan[:2] == ("par", "resume")
+    assert c.parallel_mode == {"pr": "off", "ps": "on"}
+    assert c._parallel_for(c.store.challenge("ps"), "codex") is True
+    c.shutdown()
 
 
 # ---------------------------------------------------------------- continue: a worker that ends early without a flag
@@ -1966,7 +2229,8 @@ def test_an_early_exit_gets_fresh_sessions_on_the_same_lane_then_the_next_lane(e
     assert used == [("finish-c", 0), ("finish-c", 0), ("finish", 0), ("finish", 0)]
     continues = [e for e in env.events("continue") if e["challenge"] == "ee1"][:4]
     assert [e["data"] for e in continues] == [
-        {"from_lane": lane, "to_lane": lane, "reason": "finished_unsolved", "continues": n}
+        {"from_lane": lane, "to_lane": lane, "from_display": lane, "to_display": lane, "reason": "finished_unsolved",
+         "continues": n}
         for lane, n in (("finish-c", 1), ("finish-c", 2), ("finish", 1), ("finish", 2))]
     assert all(e["text"] and "\n" not in e["text"] for e in continues)
     failover = [e for e in env.events("failover") if e["challenge"] == "ee1"][0]

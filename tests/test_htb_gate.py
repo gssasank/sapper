@@ -1143,9 +1143,9 @@ def test_read_model_contract_and_no_secrets(h):
     assert {"incorrect", "rejected", "correct", "duplicate"} <= statuses
     seqs = []
     for line in events(h):
-        assert set(line) == {"seq", "at", "type", "challenge", "attempt_id", "lane", "text", "data"}
+        assert set(line) == {"seq", "at", "type", "challenge", "attempt_id", "lane", "lane_display", "text", "data"}
         check_types(line, {"seq": int, "at": NUM, "type": str, "challenge": OPT_STR, "attempt_id": OPT_STR,
-                           "lane": OPT_STR, "text": str, "data": dict}, f"event {line['seq']}")
+                           "lane": OPT_STR, "lane_display": OPT_STR, "text": str, "data": dict}, f"event {line['seq']}")
         assert len(line["text"]) <= 300
         for value in line["data"].values():
             assert value is None or isinstance(value, (bool, int, float)) or (
