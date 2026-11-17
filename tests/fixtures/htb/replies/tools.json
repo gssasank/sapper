@@ -1,0 +1,253 @@
+[
+ {
+  "name": "list_ctf_events",
+  "description": "Retrieves all CTF events.\n\n:return: all CTF events or an error message.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "retrieve_ctf",
+  "description": "Retrieves all necessary details of the CTF event along with the user's participation details and the\nevent's challenges.\n\n:return: all CTF events or an error message.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "ctf_id": {
+     "description": "The ID of the CTF event",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "ctf_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "retrieve_ctf_scores",
+  "description": "Retrieves and compiles the scores and related information for teams participating in a specified CTF event.\n\n:return: Scores for teams participating in the event.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "ctf_id": {
+     "description": "The ID of the CTF event",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "ctf_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "retrieve_ctf_solves",
+  "description": "Fetches the solve occurrences associated with a given CTF event,and returns them as a collection of resources.\n\n:return: All solves for the CTF event.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "ctf_id": {
+     "description": "The ID of the CTF event",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "ctf_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "retrieve_ctf_solves_for_team",
+  "description": "Fetches and returns the solves made by a specific team in a given CTF event.\n\n:return: All solves by the provided team and for the CTF event.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "ctf_id": {
+     "description": "The ID of the CTF event",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "team_id": {
+     "description": "The ID of the team",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "ctf_id",
+    "team_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "retrieve_ctf_solves_for_challenge",
+  "description": "Retrieves the solves for the given challenge.\n\n:return: All solves for the given challenge.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "challenge_id": {
+     "description": "The ID of the challenge",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "challenge_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "retrieve_my_teams",
+  "description": "Retrieve the teams associated with the authenticated user.\n\n:return: all the teams the current authenticated user is associated with, including teams they own, teams they\n         are members of, and teams they have pending join requests for.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {},
+   "type": "object"
+  }
+ },
+ {
+  "name": "start_container",
+  "description": "Attempts to start the container for the given challenge.\n\n:return: The status of the request.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "challenge_id": {
+     "description": "The ID of the challenge",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "challenge_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "stop_container",
+  "description": "Attempts to stop the container for the given challenge.\n\n:return: The status of the request.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "challenge_id": {
+     "description": "The ID of the challenge",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "challenge_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "container_status",
+  "description": "Returns the status of the container\n\n:return: The status of the container.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "challenge_id": {
+     "description": "The ID of the challenge",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "challenge_id"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "submit_flag",
+  "description": "Processes the flag submission for a specific challenge within a CTF. It checks if the user is authorized to\nplay the CTF, validates the provided flag,and returns the result of the flag submission.\n\nThe flag is base64 encoded before being sent upstream.\n\n:return: The submission's result.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "challenge_id": {
+     "description": "The ID of the challenge",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "flag": {
+     "description": "The flag retrieved while solving the challenge",
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "challenge_id",
+    "flag"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "join_ctf_event",
+  "description": "Allows a team to register for and take part in a CTF event.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "ctf_id": {
+     "description": "The ID of the CTF event",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "team_id": {
+     "description": "The ID of team to take part in the event",
+     "minimum": 1,
+     "type": "integer"
+    },
+    "consent": {
+     "description": "Email communication consent. Need to accept in order to join.",
+     "type": "boolean"
+    },
+    "ctf_password": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "The CTF password required to join the event (if any)"
+    }
+   },
+   "required": [
+    "ctf_id",
+    "team_id",
+    "consent"
+   ],
+   "type": "object"
+  }
+ },
+ {
+  "name": "get_download_link",
+  "description": "Returns a temporary signed URL that allows downloading a challenge. The link is valid for 5 minutes and ensures\nsecure, time-limited access to the resource.\n\n:return: the download link.",
+  "input_schema": {
+   "additionalProperties": false,
+   "properties": {
+    "challenge_id": {
+     "description": "The ID of the challenge",
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "challenge_id"
+   ],
+   "type": "object"
+  }
+ }
+]

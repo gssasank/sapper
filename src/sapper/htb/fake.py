@@ -1,5 +1,12 @@
 """A fake HTB for tests and drills (never the default): the client interface over a JSON state file.
 
+It answers in HTB's real reply shapes (read from the live event, 2026-11-17) and turns them into results with the real
+client's own parsing (``client.Replies``), so the controller's tests exercise that parsing: details carry
+``challenge_category_id``, ``hasDocker``, ``filename``, ``solved`` and ``participating_team``; team solves nest
+``challenge_categories[].solved_challenges``; scores are an object with ``scores`` in rank order; all solves, my teams
+and challenge solves are bare lists; a container start says only ``{"message": "Container starting."}``, its status is
+``ready`` with ``hostname`` and ``ports`` once ready, and HTB's 404 error object when none runs.
+
 ``SAPPER_HTB_FAKE=<path>`` (or ``FakeClient(path)``) names the file; it is read and written under a lock on every call,
 so a controller and a test can share it. It holds::
 
@@ -10,7 +17,12 @@ so a controller and a test can share it. It holds::
                      "difficulty": "Easy"}],
      "solved": [], "all_solves": [], "containers": {}, "knobs": {}, "calls": []}
 
-A ``scores`` row may also have ``team_id``, ``solves`` and ``last_solve_at``. ``all_solves`` lists every team's solves
+A ``scores`` row may also have ``team_id`` and ``solves`` (``last_solve_at`` is not in HTB's reply, so it is dropped).
+A challenge's category id is its ``category_id``, else the id ``categories`` ({id: name}) gives its ``category``, else
+a made-up id (1000 + its first appearance); ``team_categories`` (``"all"``, the default, or ``"solved"``) says whether
+team solves list every category or only those with a solve. A challenge in ``solved`` is ``solved`` in the details. ``has_container: null`` sends ``hasDocker: null`` and a
+``filename`` key (null included) is sent as it is, for HTB's unknowns.
+The event may carry ``ai_usage_policy`` (default ``agentic_ai``), ``status``, ``starts_at`` and ``ends_at``. ``all_solves`` lists every team's solves
 (``team_id``, ``team_name``, ``challenge_id``, ``challenge_name``, ``at``);
 a correct submit adds our team's (the client's ``team_id``, else the first of ``teams``). ``files`` is a folder (relative to the state file) whose regular files a download copies. One container runs at a
 time. ``calls`` records every call HTB "received" (method, arguments; a flag only as its SHA-256). Every string a
@@ -22,7 +34,8 @@ options. ``down`` (every call fails; submit → not_sent), ``fail_before_send`` 
 → unknown unparsed_reply), ``reflect_secrets`` (the submit reply echoes the flag and the token; a ``scores``, ``all_solves`` or ``my_teams``
 reply echoes the token and every solved challenge's flag in its names), ``rate_limited``
 (``{"retry_after": s}``: submit → unknown no_reply with ``retry_after``, other calls raise), ``instance_dies`` (the
-running container is gone at the next status).
+running container is gone at the next status), ``ready_after`` (a number n, not counted down: a started container
+answers ``starting`` to its first n status calls, then ``ready``).
 """
 
 from __future__ import annotations
@@ -38,13 +51,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import mapping as mapping_mod
-from .client import (Challenge, ContainerStatus, Event, EventDetails, HTBError, ScoreRow,
-                     SubmitResult, Team, Unavailable, safe_name)
+from .client import (ContainerStatus, ErrorReply, Event, EventDetails, HTBError, Replies, Scores, SubmitResult, Team,
+                     TeamSolves, Unavailable, safe_name)
 from .redact import Redactor
 from .token import Secret
 
 KNOBS = ("down", "fail_before_send", "timeout_after_send", "unparsed_reply", "reflect_secrets", "rate_limited",
-         "instance_dies")
+         "instance_dies", "ready_after")
 
 
 @contextmanager
@@ -111,7 +124,25 @@ def _knob(state: dict, name: str):
     return {"on": True}
 
 
-class FakeClient:
+def _category_ids(state: dict) -> dict:
+    """category name -> id for the fake's challenges (``categories``, else 1000 + first appearance)."""
+    ids = {str(name): int(cid) for cid, name in (state.get("categories") or {}).items()}
+    for item in state.get("challenges", []):
+        name = str(item.get("category") or "misc")
+        if item.get("category_id") is not None:
+            ids.setdefault(name, int(item["category_id"]))
+        elif name not in ids:
+            ids[name] = 1000 + len(ids)
+    return ids
+
+
+def _category(state: dict, item: dict) -> tuple[int, str]:
+    name = str(item.get("category") or "misc")
+    cid = item.get("category_id")
+    return (int(cid) if cid is not None else _category_ids(state)[name]), name
+
+
+class FakeClient(Replies):
     kind = "fake"
 
     def __init__(self, path=None, *, token: Secret | None = None, redactor: Redactor | None = None,
@@ -128,6 +159,7 @@ class FakeClient:
             self.redactor.add(token.reveal())
         self.mapping = mapping or mapping_mod.load()
         self.event_id, self.team_id = event_id, team_id
+        self._event_team: dict = {}
         self.checks = dict(self.mapping.disabled)
         self.state, self.reason = "ok", None
 
@@ -175,30 +207,69 @@ class FakeClient:
         self.state, self.reason = ("mapping_mismatch", "; ".join(problems)) if problems else ("ok", None)
         return tools
 
+    def _team(self, state: dict) -> dict:
+        teams = state.get("teams") or [{}]
+        return next((t for t in teams if str(t.get("id")) == str(self.team_id)), teams[0])
+
     def events(self) -> list[Event]:
         with self._call("events") as state:
             event = state["event"]
-            keys = ("id", "name", "starts_at", "ends_at", "status", "mcp_access_mode", "has_joined")
-            return [Event(*(self._r(event.get(k)) for k in keys))]
+            payload = [{"id": event.get("id"), "name": event.get("name"), "starts_at": event.get("starts_at"),
+                        "ends_at": event.get("ends_at"), "status": event.get("status"),
+                        "mcp_access_mode": event.get("mcp_access_mode"), "hasJoined": event.get("has_joined")}]
+        return self._parse_events(payload)
 
     def details(self, event_id) -> EventDetails:
         with self._call("details", event_id=event_id) as state:
             event = state["event"]
             if str(event.get("id")) != str(event_id):
-                raise HTBError(f"no event {event_id} (fake)")
-            keys = ("htb_id", "name", "category", "description", "points", "solves", "has_container")
-            challenges = [Challenge(*(self._r(c.get(k)) for k in keys), bool(c.get("files")),
-                                    self._r(c.get("difficulty")))
-                          for c in state.get("challenges", [])]
-            return EventDetails(event_id, self._r(event.get("name")), self._r(event.get("flag_format")), challenges)
+                payload = {"error": "Request failed with status code 404 Not Found", "status_code": 404}
+            else:
+                team = self._team(state) if state.get("teams") else None
+                challenges = []
+                for c in state.get("challenges", []):
+                    category_id, _name = _category(state, c)
+                    challenges.append({
+                        "id": c.get("htb_id"), "name": c.get("name"), "creator": "fake",
+                        "description": c.get("description"), "challenge_category_id": category_id,
+                        "difficulty": c.get("difficulty"),
+                        "filename": (c["filename"] if "filename" in c else
+                                     os.path.basename(str(c.get("files"))) + ".zip" if c.get("files") else ""),
+                        "hasDocker": (None if c.get("has_container", False) is None else
+                                      1 if c.get("has_container") else 0),
+                        "docker_online": None, "docker_ports": None,
+                        "points": c.get("points"), "solves": c.get("solves"), "hostname": None,
+                        "solved": c.get("htb_id") in state["solved"], "flagsInfo": [], "team_solves": []})
+                payload = {"id": event.get("id"), "name": event.get("name"), "status": event.get("status", "Ongoing"),
+                           "starts_at": event.get("starts_at"), "ends_at": event.get("ends_at"),
+                           "ai_usage_policy": event.get("ai_usage_policy", "agentic_ai"), "mcp_access_mode": "both",
+                           "participating_team": ({"id": team.get("id"), "name": team.get("name"), "rank": 1}
+                                                  if team else None),
+                           "challenges": challenges}
+        return self._parse_details(event_id, self._checked("details", payload))
 
     def challenge_solves(self, htb_id) -> int | None:
         with self._call("challenge_solves", htb_id=htb_id) as state:
-            return self._r(self._challenge(state, htb_id).get("solves"))
+            payload = [{"team_id": 100 + i, "team_name": f"team {i}"}
+                       for i in range(int(self._challenge(state, htb_id).get("solves") or 0))]
+        return self._parse_challenge_solves(payload)
 
-    def team_solves(self, event_id) -> set:
+    def team_solves(self, event_id) -> TeamSolves:
         with self._call("team_solves", event_id=event_id) as state:
-            return {self._r(i) for i in state["solved"]}
+            ids = _category_ids(state)
+            groups: dict[int, dict] = {}
+            if state.get("team_categories", "all") == "all":
+                for name, cid in ids.items():
+                    groups.setdefault(cid, {"id": cid, "name": name, "solved_challenges": []})
+            for c in state.get("challenges", []):
+                if c.get("htb_id") not in state["solved"]:
+                    continue
+                cid, name = _category(state, c)
+                group = groups.setdefault(cid, {"id": cid, "name": name, "solved_challenges": []})
+                group["solved_challenges"].append({"id": c.get("htb_id"), "category_id": cid, "category": name,
+                                                   "isOwned": True, "name": c.get("name"), "flags_info": {}})
+            payload = {"team_name": self._team(state).get("name"), "challenge_categories": list(groups.values())}
+        return self._parse_team_solves(payload)
 
     def _echo(self, state: dict) -> str:
         """With ``reflect_secrets``, text that echoes the token and every solved challenge's flag (a read reply)."""
@@ -209,24 +280,40 @@ class FakeClient:
         return f" (token {token} flags {' '.join(flags)})"
 
     def all_solves(self, event_id) -> list[dict]:
+        """HTB names the challenge (and its category), not its id; with ``reflect_secrets`` the team name echoes."""
         with self._call("all_solves", event_id=event_id) as state:
             echo = self._echo(state)
-            keys = ("team_id", "team_name", "challenge_id", "challenge_name", "at")
-            return [{k: self._r(f"{s.get(k)}{echo}" if echo and k.endswith("name") else s.get(k)) for k in keys}
-                    for s in state["all_solves"]]
+            names = {str(c.get("htb_id")): c for c in state.get("challenges", [])}
+            payload = []
+            for s in state["all_solves"]:
+                ours = names.get(str(s.get("challenge_id")))
+                payload.append({"challenge_name": s.get("challenge_name"),
+                                "challenge_category": (ours or {}).get("category", s.get("challenge_category")),
+                                "identifier": "flag", "team_id": s.get("team_id"),
+                                "team_name": f"{s.get('team_name')}{echo}" if echo else s.get("team_name"),
+                                "team_deleted": False, "user_name": "player", "created_at": s.get("at")})
+        return self._parse_all_solves(payload)
 
-    def scores(self, event_id) -> list[ScoreRow]:
+    def scores(self, event_id) -> Scores:
         with self._call("scores", event_id=event_id) as state:
             echo = self._echo(state)
-            keys = ("points", "rank", "team_id", "solves", "last_solve_at")
-            return [ScoreRow(self._r(f"{r.get('team')}{echo}" if echo else r.get("team")), *(self._r(r.get(k)) for k in keys))
-                    for r in state.get("scores", [])]
+            rows = sorted(state.get("scores", []), key=lambda r: (r.get("rank") is None, r.get("rank") or 0))
+            team = self._team(state)
+            mine = next((i for i, r in enumerate(rows, 1) if r.get("team_id") is not None
+                         and str(r.get("team_id")) == str(team.get("id"))), None)
+            payload = {"ctf_id": event_id, "ctf_teams": len(rows),
+                       "participating_team": {"id": team.get("id"), "name": team.get("name"), "position": mine},
+                       "scores": [{"id": r.get("team_id"), "name": f"{r.get('team')}{echo}" if echo else r.get("team"),
+                                   "points": r.get("points"), "owned_flags": r.get("solves"), "latestOwn": 1}
+                                  for r in rows]}
+        return self._parse_scores(payload)
 
     def my_teams(self) -> list[Team]:
         with self._call("my_teams") as state:
             echo = self._echo(state)
-            return [Team(self._r(t.get("id")), self._r(f"{t.get('name')}{echo}" if echo else t.get("name")))
-                    for t in state.get("teams", [])]
+            payload = [{"id": t.get("id"), "name": f"{t.get('name')}{echo}" if echo else t.get("name"),
+                        "isCaptain": True} for t in state.get("teams", [])]
+        return self._parse_my_teams(payload)
 
     def download(self, htb_id, dest_dir) -> list[str]:
         with self._call("download", htb_id=htb_id) as state:
@@ -257,15 +344,21 @@ class FakeClient:
             if others:
                 raise HTBError(f"another container is running (challenge {others[0]}); stop it first (fake)")
             port = 30000 + len(state["calls"]) % 30000
-            box = {"state": "running", "target": f"{state.get('target_host', '127.0.0.1')}:{port}"}
-            state["containers"][str(htb_id)] = box
-            return ContainerStatus(self._r(box["state"]), self._r(box["target"]))
+            state["containers"][str(htb_id)] = {"state": "running", "polls": 0,
+                                                "target": f"{state.get('target_host', '127.0.0.1')}:{port}"}
+            payload = {"message": "Container starting."}
+        return self._parse_container("container_start", payload)
 
     def container_stop(self, htb_id) -> ContainerStatus:
         with self._call("container_stop", htb_id=htb_id) as state:
             self._challenge(state, htb_id)
-            state["containers"].pop(str(htb_id), None)
-            return ContainerStatus("stopped", None)
+            box = state["containers"].pop(str(htb_id), None)
+            payload = ({"message": "Container stopped."} if box is not None else
+                       {"error": "You haven't started this container yet.", "status_code": 403})
+        try:
+            return self._parse_container("container_stop", self._checked("container_stop", payload))
+        except ErrorReply as error:
+            return self._already_stopped(error)
 
     def container_status(self, htb_id) -> ContainerStatus:
         with self._call("container_status", htb_id=htb_id) as state:
@@ -274,7 +367,22 @@ class FakeClient:
             if box and _knob(state, "instance_dies"):
                 state["containers"].pop(str(htb_id))
                 box = None
-            return ContainerStatus(self._r(box["state"]), self._r(box["target"])) if box else ContainerStatus("stopped", None)
+            if box is None:
+                payload = {"error": "Request failed with status code 404 Not Found", "status_code": 404}
+            else:
+                ready_after = state["knobs"].get("ready_after") or 0
+                polls = int(box.get("polls") or 0)
+                box["polls"] = polls + 1
+                if polls < int(ready_after):
+                    payload = {"status": "starting"}
+                else:
+                    host, _, port = str(box.get("target")).rpartition(":")
+                    payload = {"status": "ready", "hostname": host or box.get("target"),
+                               "ports": [int(port)] if port.isdigit() else []}
+        try:
+            return self._parse_container("container_status", self._checked("container_status", payload))
+        except ErrorReply as error:
+            return self._stopped(error)
 
     def submit(self, htb_id, flag: str) -> SubmitResult:
         self.redactor.add(flag)

@@ -358,14 +358,16 @@ class Store:
 
     def update_challenge(self, challenge: str, **fields) -> dict:
         """Change metadata (e.g. solves, points after a refresh; ``htb_difficulty`` = HTB's own field, normalised;
-        ``difficulty`` and ``difficulty_source`` = the controller's resolution); ``files`` is re-listed from
-        ``files/``."""
+        ``difficulty`` and ``difficulty_source`` = the controller's resolution; ``category_id`` and ``htb_category`` =
+        HTB's category id and name, ``category_source`` = how the controller resolved ``category``; ``htb_unknown`` =
+        the details fields HTB left unknown); ``files`` is re-listed from ``files/``."""
         with self.lock:
             record = self.challenge(challenge)
             if record is None:
                 raise ValueError(f"no challenge {challenge}")
             bad = set(fields) - {"name", "category", "description", "htb_id", "has_container", "points", "solves",
-                                 "htb_difficulty", "difficulty", "difficulty_source"}
+                                 "htb_difficulty", "difficulty", "difficulty_source", "category_id", "htb_category",
+                                 "category_source", "htb_unknown"}
             if bad:
                 raise ValueError(f"cannot change {sorted(bad)}")
             record.update(fields)

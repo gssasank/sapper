@@ -599,7 +599,7 @@ def test_an_interrupted_container_command_is_checked_before_anything_else(env):
     c = env.controller()
     c._recover()
     observed = env.ledger("container_observed")
-    assert observed[0]["state"] == "running" and observed[0]["target"] == "127.0.0.1:31999"
+    assert observed[0]["state"] == "ready" and observed[0]["running"] and observed[0]["target"] == "127.0.0.1:31999"
     assert env.ledger("instance", "box")[0]["target"] == "127.0.0.1:31999"
     # the queue started it and no turn followed: recovery stops it, after the status check
     assert [x["method"] for x in fake.calls(env.fake_path)][-2:] == ["container_status", "container_stop"]
@@ -1071,10 +1071,11 @@ def test_a_clean_shutdown_stops_the_container_and_the_resume_starts_a_new_instan
 
 
 def test_a_container_started_without_a_target_is_stopped_again(env):  # S4
+    # HTB's start names no target; the status never says ready within container_ready_s: stopped again
+    env.write_settings(queue={"container_ready_s": 1, "container_poll_s": 0.05})
     env.add_htb(352, "Notgt", "web", container=True, files=False)
+    fake.set_knob(env.fake_path, "ready_after", 10 ** 6)
     client = FakeClient(env.fake_path, token=Secret(CANARY))
-    real = client.container_start
-    client.container_start = lambda htb_id: replace(real(htb_id), target=None)
     c = env.controller(client=client)
     c.store.add_challenge("notgt", category="web", htb_id=352, has_container=True, source="htb")
     assert c._prepare("notgt", c.store.challenge("notgt")) is False
@@ -1386,9 +1387,9 @@ def test_an_owner_start_undone_at_shutdown_whose_stop_fails_is_stopped_by_recove
 def test_a_failed_cleanup_stop_of_an_owner_container_is_retried_by_recovery(env, cleanup):  # S15 siblings
     env.add_htb(395, "Sib", "web", container=True, files=False)
     client = failing_stop(FakeClient(env.fake_path, token=Secret(CANARY)))
-    if cleanup == "no_target":
-        real = client.container_start
-        client.container_start = lambda htb_id: replace(real(htb_id), target=None)
+    if cleanup == "no_target":  # never ready: the start stops it again
+        env.write_settings(queue={"container_ready_s": 1, "container_poll_s": 0.05})
+        fake.set_knob(env.fake_path, "ready_after", 10 ** 6)
     c = env.controller(client=client)
     c.store.add_challenge("sib", category="web", htb_id=395, has_container=True, source="htb")
     turn = Turn("sib", 0, time.time(), 30, ["finish"])
@@ -2340,3 +2341,196 @@ def test_a_crash_mid_continue_resumes_on_the_same_lane_without_an_extra_continue
     assert c._resume.challenge == "cm2" and c._resume.plan[:2] == ("idle-b", "resume")  # idle-a has no run left
     assert len(env.ledger("continue_used", "cm2")) == 1
     c.shutdown()
+
+
+# ---------------------------------------------------------------- HTB's real reply shapes (PR K)
+
+
+def real_shape_fake(env, **extra):
+    """The fake in HTB's real shapes, the way the live event looked: category ids only (the fallback table decides
+    unless team solves name them), a web challenge (id 2) with a container and no file."""
+    data = json.loads(env.fake_path.read_text())
+    data.update({"team_categories": "solved", **extra})
+    env.fake_path.write_text(json.dumps(data))
+
+
+def add_real(env, htb_id, name, category_id, *, container=True, filename="", solves=3, points=825,
+             difficulty="easy", **more):
+    data = json.loads(env.fake_path.read_text())
+    data["challenges"].append({"htb_id": htb_id, "name": name, "category": f"cat{category_id}",
+                               "category_id": category_id, "description": f"{name} (drill)", "points": points,
+                               "solves": solves, "has_container": container, "filename": filename, "flag": FLAG,
+                               "difficulty": difficulty, **more})
+    env.fake_path.write_text(json.dumps(data))
+
+
+def test_import_in_the_real_shapes(env):
+    env.write_settings(queue={"enabled": False})
+    real_shape_fake(env, solved=[702])
+    add_real(env, 701, "example-value-1", 2)
+    add_real(env, 702, "Done Before", 4, container=False)
+    add_real(env, 703, "Odd One", 99)
+    c = env.controller()
+    c._import("all", download=False)
+    dns = c.store.challenge("sample-challenge")
+    assert (dns["category"], dns["category_source"], dns["category_id"]) == ("web", "fallback", 2)
+    assert dns["has_container"] is True and not c.imported["sample-challenge"]["has_files"]
+    assert dns["htb_difficulty"] == "easy" and not dns.get("htb_unknown")
+    # team solves named the solved one's category (it is not in the fallback table's verified ids, but HTB said)
+    done = c.store.challenge("done-before")
+    assert (done["category"], done["category_source"]) == ("cat4", "htb") and not done["has_container"]
+    odd = c.store.challenge("odd-one")
+    assert (odd["category"], odd["category_source"]) == ("misc", "unknown")
+    warned = env.events("category_unknown")
+    assert len(warned) == 1 and "99" in warned[0]["text"]
+    c._import("all", download=False)
+    assert len(env.events("category_unknown")) == 1  # once per id
+    assert json.loads((env.event_dir / ctl.CATEGORIES_FILE).read_text())["ids"] == {"4": "cat4"}
+
+
+def test_category_resolution_order_and_the_owner_op(env):
+    env.write_settings(queue={"enabled": False})
+    real_shape_fake(env)
+    add_real(env, 711, "Cat Web", 2)
+    c = env.serve()
+    c._import("all", download=False)
+    assert c.store.challenge("cat-web")["category"] == "web"
+    # a name HTB gives for the category id beats the fallback table (all solves, matched by the challenge's name)
+    c.learn_from_all_solves([{"challenge_name": "Cat Web", "challenge_category": "Cryptography"}])
+    assert (c.store.challenge("cat-web")["category"], c.store.challenge("cat-web")["category_source"]) == ("crypto", "htb")
+    assert env.events("category_changed")[-1]["text"] == "cat-web: category web → crypto (htb)"
+    c.learn_from_all_solves([{"challenge_name": "Nobody", "challenge_category": "Pwn"}])  # no match: nothing learned
+    assert c.store.challenge("cat-web")["category"] == "crypto"
+    # the owner's category comes first, survives a restart, and auto gives it back
+    reply = env.call("category", challenge="cat-web", category="idle")  # a chain name from the settings
+    assert reply["ok"] and "applies from its next turn" in reply["message"]
+    assert (c.store.challenge("cat-web")["category"], c.store.challenge("cat-web")["category_source"]) == ("idle", "owner")
+    assert not env.call("category", challenge="cat-web", category="nonsense")["ok"]
+    c.learn_from_all_solves([{"challenge_name": "Cat Web", "challenge_category": "Forensics"}])
+    assert c.store.challenge("cat-web")["category"] == "idle"
+    c.shutdown()
+    c = env.serve()
+    assert c.category_owner == {"cat-web": "idle"}
+    assert env.call("category", challenge="cat-web", category="auto")["ok"]
+    assert c.store.challenge("cat-web")["category"] == "forensics"
+    assert env.ledger("category_set")[-1]["category"] is None
+
+
+def test_a_turn_starts_the_container_and_waits_until_ready(env):
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 20})
+    real_shape_fake(env)
+    add_real(env, 721, "Ready Box", 2)
+    fake.set_knob(env.fake_path, "ready_after", 3)
+    c = env.serve()
+    wait_for(lambda: c.gate.is_solved("ready-box"), 60, "the solve")
+    calls = [x["method"] for x in fake.calls(env.fake_path) if x["method"].startswith("container")]
+    first = calls.index("container_start")
+    assert calls[first - 1] == "container_status"  # asked first: nothing to adopt
+    assert calls[first + 1:first + 5] == ["container_status"] * 4  # starting x3, then ready
+    instance = env.ledger("instance", "ready-box")[0]
+    assert ctl.host_port(instance["target"]) is not None and instance["target"].startswith("127.0.0.1:")
+    started = env.ledger("turn_started", "ready-box")[0]
+    assert instance["at"] <= started["at"] and started["category"] == "web"
+    assert env.ledger("container", "ready-box")[1]["adopted"] is False
+
+
+def test_a_running_container_is_adopted_not_started_again(env):
+    real_shape_fake(env)
+    add_real(env, 731, "Adopt", 2, files=None)
+    fake.write_state(env.fake_path, {**json.loads(env.fake_path.read_text()),
+                                     "containers": {"731": {"state": "running", "target": "10.0.0.7:31731"}}})
+    c = env.controller()
+    c.store.add_challenge("adopt", category="web", htb_id=731, has_container=True, source="htb")
+    assert c._start_container("adopt", "queue")
+    assert fake.calls(env.fake_path, "container_start") == []
+    assert c.targets["adopt"] == "10.0.0.7:31731" and env.ledger("container", "adopt")[-1]["adopted"]
+    assert env.events("container")[-1]["data"]["action"] == "adopted"
+
+
+def test_never_ready_is_stopped_and_retried_after_the_backoff(env):
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 1})
+    real_shape_fake(env)
+    add_real(env, 741, "Never", 2)
+    fake.set_knob(env.fake_path, "ready_after", 10 ** 6)
+    c = env.controller()
+    c._import("all", download=False)
+    item = c.store.challenge("never")
+    assert c._prepare("never", item) is False
+    assert len(fake.calls(env.fake_path, "container_stop")) == 1 and not c.container_running["never"]
+    assert "never became ready" in env.events("htb_error")[-1]["text"]
+    assert c._skip("never", item, time.time())[0] == "no_target"  # the preparation backoff: not a used turn
+    assert not env.ledger("turn_started")
+    c._backoff.clear()
+    fake.set_knob(env.fake_path, "ready_after", 0)
+    assert c._prepare("never", item) and c.targets["never"]
+
+
+def test_shutdown_and_an_owner_stop_end_the_wait_for_ready(env):
+    env.write_settings(queue={"auto_import": False, "container_poll_s": 0.05, "container_ready_s": 60})
+    real_shape_fake(env)
+    add_real(env, 751, "Waits", 2)
+    fake.set_knob(env.fake_path, "ready_after", 10 ** 6)
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    c.store.add_challenge("waits", category="web", htb_id=751, has_container=True, source="htb")
+    # an owner stop: the wait ends within a poll and the stop follows (one stop call)
+    assert env.call("container", challenge="waits", action="start", expect_instance=1)["ok"]
+    wait_for(lambda: "waits" in c._polling, 10, "the wait for ready")
+    target = env.call("target", challenge="waits", target="127.0.0.1:1", expect_instance=1)
+    assert not target["ok"] and "in flight" in target["message"]  # the wait holds the challenge's lock
+    assert env.call("container", challenge="waits", action="stop", expect_instance=1)["ok"]
+    wait_for(lambda: len(env.events("operation")) == 2, 10, "both operations")
+    texts = [e["text"] for e in env.events("operation")]
+    assert any("not started: the owner stopped it" in t for t in texts) and any(": stopped" in t for t in texts)
+    assert len(fake.calls(env.fake_path, "container_stop")) == 1 and not c.container_running["waits"]
+    # a shutdown: the wait ends within a poll and the started container is stopped again
+    assert env.call("container", challenge="waits", action="start", expect_instance=1)["ok"]
+    wait_for(lambda: "waits" in c._polling, 10, "the wait for ready")
+    began = time.monotonic()
+    c.shutdown()
+    assert time.monotonic() - began < 20
+    assert len(fake.calls(env.fake_path, "container_stop")) == 2 and not c.container_running["waits"]
+    assert "stopping" in env.events("operation")[-1]["text"]
+
+
+def test_an_unknown_container_or_files_flag_keeps_the_challenge_out(env):
+    env.write_settings(queue={"enabled": False})
+    real_shape_fake(env)
+    add_real(env, 761, "Unknown Box", 2, container=None)
+    add_real(env, 762, "Unknown Files", 2, filename=None, container=False)
+    c = env.controller()
+    c._import("all", download=False)
+    box, files = c.store.challenge("unknown-box"), c.store.challenge("unknown-files")
+    assert box["htb_unknown"] == ["has_container"] and files["htb_unknown"] == ["has_files"]
+    assert row(c, "unknown-box")["skip_reason"] == "no_target" and row(c, "unknown-files")["skip_reason"] == "no_files"
+    warned = {(e["challenge"], e["data"]["field"]) for e in env.events("htb_unknown")}
+    assert warned == {("unknown-box", "has_container"), ("unknown-files", "has_files")}
+    assert "hasDocker" in next(e["text"] for e in env.events("htb_unknown") if e["challenge"] == "unknown-box")
+    assert c._prepare("unknown-box", box) is False and not fake.calls(env.fake_path, "container_start")
+    # HTB says later: known again, eligible
+    data = json.loads(env.fake_path.read_text())
+    data["challenges"][0]["has_container"] = True
+    env.fake_path.write_text(json.dumps(data))
+    c._import("all", download=False)
+    assert not c.store.challenge("unknown-box")["htb_unknown"] and c.store.challenge("unknown-box")["has_container"]
+    assert row(c, "unknown-box")["skip_reason"] is None
+
+
+def test_a_challenge_imported_with_the_old_guessed_keys_corrects_itself(env):
+    """The live event's folder: imported as misc with no container (the old mapping read keys HTB does not send);
+    the next details refresh sets the container flag and the category from the real keys."""
+    env.write_settings(queue={"enabled": False})
+    real_shape_fake(env)
+    add_real(env, 980005, "example-value-1", 2)
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("sample-challenge", category="misc", name="example-value-1", htb_id=980005, source="htb",
+                        has_container=False, points=825, solves=3)
+    store.append_ledger("imported", challenge="sample-challenge", htb_id=980005, has_files=False)
+    c = env.controller()
+    assert row(c, "sample-challenge")["skip_reason"] is None  # wrongly eligible as a no-container challenge
+    c._refresh_from_htb(time.time())
+    item = c.store.challenge("sample-challenge")
+    assert (item["category"], item["has_container"], item["category_id"]) == ("web", True, 2)
+    assert env.events("category_changed")[-1]["text"] == "sample-challenge: category misc → web (fallback)"
+    assert "container yes" in env.events("challenge_updated")[-1]["text"]
+    assert c._chain(item) == CHAINS["web"]

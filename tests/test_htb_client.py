@@ -188,56 +188,56 @@ class Downloads:
         self.thread.join(timeout=5)
 
 
+REPLIES = Path(__file__).parent / "fixtures" / "htb" / "replies"
+
+
+def recorded(name):
+    """HTB's raw reply to one method, recorded read-only from the live event on 2026-11-17 (keys, nesting, value types
+    and nulls as HTB sent them; other teams' and users' names and avatar URLs replaced by placeholders)."""
+    return json.loads((REPLIES / f"{name}.json").read_text())
+
+
 def default_tools(dl_url="http://127.0.0.1:9", extra=None):
-    """Tools with HTB's real names and arguments (tools/list, 2026-11-15). A tool with no return annotation that
-    returns JSON text replies with that text and no structuredContent: list_ctf_events' real bare-list reply."""
+    """Tools with HTB's real names and arguments (tools/list) that answer with HTB's recorded replies as JSON text and
+    no structuredContent (a tool with no return annotation), as HTB's server does. A container start says only its
+    message, the status is ready (one port), a stop finds nothing running (HTB's 403 for that), a correct flag gets
+    the text "Correct flag!". get_download_link's reply is not seen yet: a guess."""
 
     def list_ctf_events():
-        return json.dumps([{"id": 1, "name": "Drill", "starts_at": "2026-11-20T10:00:00.000000Z",
-                            "ends_at": "2026-11-21T10:00:00.000000Z", "status": "Ongoing", "mcp_access_mode": "allowed",
-                            "team_mode": "team", "team_size": 4, "format": "jeopardy", "slug": "drill", "players": 12,
-                            "hasJoined": True, "joinedTeam": None, "canPlay": True, "canJoin": False, "isPaused": False,
-                            "hide_scoreboard": False}])
+        return json.dumps(recorded("events"))
 
-    def retrieve_ctf(ctf_id: int) -> dict:
-        return {"name": "Drill", "flag_format": "HTB{...}", "challenges": [
-            {"id": 101, "name": "Web 1", "category": {"name": "Web"}, "description": "find it", "points": "100",
-             "solves": 4, "has_docker": 1, "has_download": True, "difficulty": "Very Easy"},
-            {"id": 102, "name": "Crypto 1", "category": "Crypto", "description": "math", "points": None,
-             "solves": None, "has_docker": False, "has_download": "true"}]}
+    def retrieve_ctf(ctf_id: int):
+        return json.dumps(recorded("details"))
 
-    def retrieve_ctf_solves_for_challenge(challenge_id: int) -> dict:
-        return {"solves": [{"team": "a"}, {"team": "b"}]}
+    def retrieve_ctf_solves_for_challenge(challenge_id: int):
+        return json.dumps(recorded("challenge_solves"))
 
-    def retrieve_ctf_solves_for_team(ctf_id: int, team_id: int) -> dict:
-        return {"data": [{"challenge_id": 101}]}
+    def retrieve_ctf_solves_for_team(ctf_id: int, team_id: int):
+        return json.dumps(recorded("team_solves"))
 
     def retrieve_ctf_solves(ctf_id: int):
-        return json.dumps([{"team_id": 7, "team_name": "sapper", "challenge_id": 101, "challenge_name": "Web 1",
-                            "solved_at": "2026-11-20T10:05:00Z"},
-                           {"team_id": "9", "team_name": "rival", "challenge_id": 102, "challenge_name": "Crypto 1"}])
+        return json.dumps(recorded("all_solves"))
 
-    def retrieve_ctf_scores(ctf_id: int) -> dict:
-        return {"data": [{"name": "sapper", "points": 100, "position": 1}]}
+    def retrieve_ctf_scores(ctf_id: int):
+        return json.dumps(recorded("scores"))
 
-    def retrieve_my_teams() -> dict:
-        return {"data": [{"id": 7, "name": "sapper"}]}
+    def retrieve_my_teams():
+        return json.dumps(recorded("my_teams"))
 
     def get_download_link(challenge_id: int) -> dict:
         return {"url": f"{dl_url}/hop/2/web1.zip?sig={CANARY_SIG}", "filename": "../web 1.zip"}
 
-    def start_container(challenge_id: int) -> dict:
-        return {"status": "running", "ip": "10.10.0.5", "port": 31337}
+    def start_container(challenge_id: int):
+        return json.dumps(recorded("container_start"))
 
-    def stop_container(challenge_id: int) -> dict:
-        return {"status": "stopped"}
+    def stop_container(challenge_id: int):
+        return json.dumps(recorded("container_stop_not_started"))
 
-    def container_status(challenge_id: int) -> dict:
-        return {"status": "running", "target": "10.10.0.5:31337"}
+    def container_status(challenge_id: int):
+        return json.dumps(recorded("container_status_ready"))
 
-    def submit_flag(challenge_id: int, flag: str) -> Verdict:
-        good = flag == "HTB{right}"
-        return {"status": "correct" if good else "incorrect", "message": "Correct flag!" if good else "Incorrect flag"}
+    def submit_flag(challenge_id: int, flag: str):
+        return recorded("submit_correct") if flag == "HTB{right}" else "Incorrect flag"
 
     tools = {f.__name__: f for f in (list_ctf_events, retrieve_ctf, retrieve_ctf_solves_for_challenge,
                                      retrieve_ctf_solves_for_team, retrieve_ctf_solves, retrieve_ctf_scores,
@@ -296,7 +296,7 @@ def custom_mapping(tmp_path, **submit):
 
 def test_real_client_against_stub(stubs, downloads, tmp_path):
     stub = stubs(default_tools(downloads.url), descriptions={"submit_flag": f"Submit a flag (key {CANARY_TOKEN})"})
-    client = real(stub.url)
+    client = real(stub.url, event_id=980001)
     assert repr(client).count("<htb token>") == 1 and CANARY_TOKEN not in repr(client)
     tools = client.tools()
     assert {t["name"] for t in tools} >= {"submit_flag", "retrieve_ctf"}
@@ -306,35 +306,161 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     assert client.state == "ok" and all(v is None for v in client.checks.values())
     assert stub.auth and all(a == f"Bearer {CANARY_TOKEN}" for a in stub.auth)
 
-    assert client.events() == [hc.Event(1, "Drill", "2026-11-20T10:00:00.000000Z", "2026-11-21T10:00:00.000000Z",
-                                        "Ongoing", "allowed", True)]
-    details = client.details(1)
-    assert stub.called("retrieve_ctf")[-1]["arguments"] == {"ctf_id": 1}
-    assert details.flag_format == "HTB{...}" and details.name == "Drill"
-    assert details.challenges[0] == hc.Challenge(101, "Web 1", "Web", "find it", 100, 4, True, True, "Very Easy")
-    assert details.challenges[1] == hc.Challenge(102, "Crypto 1", "Crypto", "math", None, None, False, True)
-    assert client.challenge_solves(101) == 2
-    assert client.team_solves(1) == {101}
-    assert stub.called("retrieve_ctf_solves_for_team")[-1]["arguments"] == {"ctf_id": 1, "team_id": 7}  # team from Get My Teams
-    assert client.all_solves(1) == [
-        {"team_id": 7, "team_name": "sapper", "challenge_id": 101, "challenge_name": "Web 1", "at": "2026-11-20T10:05:00Z"},
-        {"team_id": 9, "team_name": "rival", "challenge_id": 102, "challenge_name": "Crypto 1", "at": None}]
-    assert stub.called("retrieve_ctf_solves")[-1]["arguments"] == {"ctf_id": 1}
-    assert client.scores(1) == [hc.ScoreRow("sapper", 100, 1)]
-    assert client.my_teams() == [hc.Team(7, "sapper")]
-    assert client.container_start(101) == hc.ContainerStatus("running", "10.10.0.5:31337")
-    assert client.container_status(101) == hc.ContainerStatus("running", "10.10.0.5:31337")
-    assert client.container_stop(101) == hc.ContainerStatus("stopped", None)
+    events = client.events()
+    assert [e.id for e in events] == [980007, 980009, 980001]
+    assert events[2] == hc.Event(980001, "example-value-8", "2026-03-02T12:00:00.000000Z", "2026-03-02T12:00:00.000000Z",
+                                 "Ongoing", "both", True)  # hasJoined is the int 1
+    # team solves before any details: the team is Get My Teams' only one (a bare list)
+    solved = client.team_solves(980001)
+    assert solved == {980005} and isinstance(solved, hc.TeamSolves)
+    assert solved.categories == {2: "Web"} and solved.named == {980005: (2, "Web")}
+    assert stub.called("retrieve_ctf_solves_for_team")[-1]["arguments"] == {"ctf_id": 980001, "team_id": 980002}
+    assert len(stub.called("retrieve_my_teams")) == 1
+    details = client.details(980001)
+    assert stub.called("retrieve_ctf")[-1]["arguments"] == {"ctf_id": 980001}
+    assert (details.name, details.flag_format, details.team_id, details.team_name, details.ai_usage_policy,
+            details.starts_at, details.ends_at, details.status) == (
+        "example-value-8", None, 980002, "[AI] ai-agent-of-sapper", "agentic_ai", "2026-03-02T12:00:00.000000Z",
+        "2026-03-02T12:00:00.000000Z", "Ongoing")
+    challenge = details.challenges[0]
+    assert challenge == hc.Challenge(980005, "example-value-1", None, challenge.description, 825, 3, True, False, "easy",
+                                     2, True)
+    assert challenge.description.startswith("Need a handy DNS lookup tool?")
+    client._my_team = None  # from now on the team id comes from the details' participating_team
+    client.team_solves(980001)
+    assert stub.called("retrieve_ctf_solves_for_team")[-1]["arguments"] == {"ctf_id": 980001, "team_id": 980002}
+    assert len(stub.called("retrieve_my_teams")) == 1
+    assert client.challenge_solves(980005) == 3
+    assert client.all_solves(980001) == [
+        {"team_id": 980002, "team_name": "[AI] ai-agent-of-sapper", "challenge_id": None, "challenge_name": "example-value-1",
+         "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"},
+        {"team_id": 980003, "team_name": "rival-b", "challenge_id": None, "challenge_name": "example-value-1",
+         "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"},
+        {"team_id": 980004, "team_name": "[AI] ai-agent-of-rival-a", "challenge_id": None,
+         "challenge_name": "example-value-1", "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"}]
+    scores = client.scores(980001)
+    assert isinstance(scores, hc.Scores) and len(scores) == 12 and [r.rank for r in scores] == list(range(1, 13))
+    assert scores[2] == hc.ScoreRow("[AI] ai-agent-of-sapper", 825, 3, 980002, 1, None)  # latestOwn is an id, not a time
+    assert (scores.team_count, scores.our_team, scores.our_position) == (12, hc.Team(980002, "[AI] ai-agent-of-sapper"), 3)
+    assert client.my_teams() == [hc.Team(980002, "[AI] ai-agent-of-sapper")]
+    assert client.container_start(980005) == hc.ContainerStatus(None, None)  # success: no key is read
+    assert client.container_status(980005) == hc.ContainerStatus("ready", "198.51.100.10:31540")
+    stopped = client.container_stop(980005)  # nothing ran: HTB's 403 "You haven't started this container yet."
+    assert stopped.state == "stopped" and stopped.target is None and "haven't started" in stopped.message
     assert client.download(101, tmp_path / "files") == ["web_1.zip"]
     assert (tmp_path / "files" / "web_1.zip").read_bytes().startswith(b"PK")
 
-    wrong = client.submit(101, "HTB{wrong}")
+    wrong = client.submit(980005, "HTB{wrong}")
     assert (wrong.outcome, wrong.kind, wrong.text) == ("incorrect", None, "Incorrect flag")
-    right = client.submit(101, "HTB{right}")
-    assert (right.outcome, right.kind) == ("correct", None)
-    assert stub.called("submit_flag")[-1]["arguments"] == {"challenge_id": 101, "flag": "HTB{right}"}
-    eventless = real(stub.url, event_id=None).submit(101, "HTB{right}")  # submit needs no event id
+    right = client.submit(980005, "HTB{right}")  # the live reply to a correct flag, seen 2026-11-17
+    assert (right.outcome, right.kind, right.text) == ("correct", None, "Correct flag!")
+    assert stub.called("submit_flag")[-1]["arguments"] == {"challenge_id": 980005, "flag": "HTB{right}"}
+    eventless = real(stub.url, event_id=None).submit(980005, "HTB{right}")  # submit needs no event id
     assert (eventless.outcome, eventless.kind) == ("correct", None)
+
+
+def test_mapping_fits_the_recorded_tool_list():
+    """mapping.toml against HTB's real tools/list (recorded 2026-11-17): every method fits; only download's reply is
+    still unseen; join_ctf_event is offered and never mapped."""
+    tools = recorded("tools")
+    rows = mapping.load()
+    assert "join_ctf_event" in {t["name"] for t in tools}
+    assert mapping.check(rows, tools) == {method: None for method in mapping.PARAMS}
+    assert [m for m, row in rows.rows.items() if not row["verified"]] == ["download"]
+    assert rows.categories[2] == "Web" and rows.verified_categories == {2}
+
+
+def test_yes_no_fields_are_strict(stubs):
+    """HTB's yes/no types differ between tools: only a bool or the ints 0/1 answer; null, a missing key, another
+    number or a string is unknown (None), never "no". filename: "" = no file, null or missing = unknown."""
+    assert [hc._yes_no(v) for v in (True, False, 1, 0)] == [True, False, True, False]
+    assert all(hc._yes_no(v) is None for v in (None, 2, -1, "1", "true", "yes", 1.0, [], {}))
+    assert [hc._nonempty(v) for v in ("", "app.zip", None, 0, [], ["a"])] == [False, True, None, None, None, None]
+    details = recorded("details")
+    base = details["challenges"][0]
+    variants = [dict(base, hasDocker=None, filename=None, solved=None),
+                {k: v for k, v in base.items() if k not in ("hasDocker", "filename", "solved")},
+                dict(base, hasDocker="1", filename=0, solved=1)]
+
+    def retrieve_ctf(ctf_id: int):
+        return json.dumps(dict(details, challenges=variants))
+
+    client = real(stubs(default_tools(extra={"retrieve_ctf": retrieve_ctf})).url)
+    got = [(c.has_container, c.has_files, c.solved) for c in client.details(1).challenges]
+    assert got == [(None, None, None), (None, None, None), (None, None, True)]
+
+
+def test_container_stop_already_stopped_only_for_that_refusal(stubs):
+    """A stop with nothing running answers HTB's 403 "You haven't started this container yet." (seen 2026-11-17):
+    that is success ("stopped"). Any other 403, or another code with that wording, is still an error."""
+    box = {"body": recorded("container_stop_not_started")}
+
+    def stop_container(challenge_id: int):
+        return json.dumps(box["body"])
+
+    client = real(stubs(default_tools(extra={"stop_container": stop_container})).url)
+    assert client.container_stop(980005).state == "stopped"
+    box["body"] = {"error": "You have not started this container yet", "status_code": 403}  # tolerant wording
+    assert client.container_stop(980005).state == "stopped"
+    for body in (HTB_403, {"error": "You haven't started this container yet.", "status_code": 404}):
+        box["body"] = body
+        with pytest.raises(hc.ErrorReply):
+            client.container_stop(980005)
+
+
+def test_container_status_404_means_not_running(stubs):
+    """No container runs for the challenge: HTB's 404 error object (seen 2026-11-17) is "stopped", not a failure;
+    a status other than ready has no target."""
+    box = {"body": recorded("container_status_404")}
+
+    def container_status(challenge_id: int):
+        return json.dumps(box["body"])
+
+    client = real(stubs(default_tools(extra={"container_status": container_status})).url)
+    status = client.container_status(980005)
+    assert (status.state, status.target, status.running) == ("stopped", None, False)
+    box["body"] = {"status": "starting", "hostname": "198.51.100.10", "ports": [31540]}
+    status = client.container_status(980005)
+    assert (status.state, status.target, status.running) == ("starting", None, True)
+    box["body"] = {"status": "ready", "hostname": "198.51.100.10", "ports": [31540, 31541]}
+    assert client.container_status(980005).target == "198.51.100.10:31540\n198.51.100.10:31541"
+    box["body"] = HTB_403
+    with pytest.raises(hc.ErrorReply):
+        client.container_status(980005)
+
+
+def test_scoreboard_from_the_recorded_replies(tmp_path, monkeypatch):
+    """scoreboard.json from HTB's recorded scores and all solves (it said "no list at 'data'" before the fix): ok,
+    our team by its id, ranks from the list order, team_count from ctf_teams, a solve mapped to our challenge by
+    name."""
+    from sapper.htb import scoreboard
+    from sapper.htb.state import Store
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    store = Store("sb", htb_event_id=980001)
+    store.add_challenge("sample-challenge", category="web", name="example-value-1", htb_id=980005, source="htb")
+
+    class Recorded(fake.FakeClient):
+        """The real parsing over the recorded replies; my_teams fails, so our team comes from the scores reply."""
+        def __init__(self):
+            self.mapping, self.redactor, self._event_team = mapping.load(), redact.Redactor(), {}
+            self.kind, self.state, self.reason = "fake", "ok", None
+
+        def scores(self, event_id):
+            return self._parse_scores(recorded("scores"))
+
+        def all_solves(self, event_id):
+            return self._parse_all_solves(recorded("all_solves"))
+
+        def my_teams(self):
+            raise hc.HTBError("not asked")
+
+    doc = scoreboard.build(store, Recorded(), None, 100.0, 180)
+    assert doc["ok"] and doc["error"] is None and doc["team_count"] == 12
+    assert doc["our_team"] == {"id": 980002, "name": "[AI] ai-agent-of-sapper"}
+    assert [t["rank"] for t in doc["teams"]] == list(range(1, 11))
+    assert doc["teams"][2]["id"] == 980002 and doc["teams"][2]["solves"] == 1
+    assert [s["challenge_id"] for s in doc["solves"]] == ["sample-challenge"] * 3
+    assert doc["solves"][0]["team_id"] == 980002  # newest first
 
 
 def test_outcome_phases(stubs, tmp_path):
@@ -405,8 +531,8 @@ def test_mapping_mismatch(stubs, tmp_path):
     assert result.text.startswith("mapping mismatch: submit → submit_flag: argument 'flag' is not in its input schema")
     assert not stub.called("submit_flag") and not stub.called("container_status")
     assert client.state == "mapping_mismatch" and "scores" in client.reason
-    assert client.events()[0].name == "Drill"  # the others still work
-    assert client.container_start(101).state == "running"
+    assert client.events()[2].name == "example-value-8"  # the others still work
+    assert client.container_start(101) == hc.ContainerStatus(None, None)
 
     # A bad verdict rule disables submit at load, before any call.
     for rules, why in ((dict(correct_when=r"correct"), "not anchored"),
@@ -523,7 +649,7 @@ def test_arguments_checked_against_input_schema(stubs):
     with pytest.raises(hc.MappingMismatch, match="^mapping mismatch: container_status → container_status: argument 'challenge_id'"):
         client.container_status(101)
     assert not stub.called("submit_flag") and not stub.called("container_status")
-    assert client.container_start(101).state == "running"  # a fitting schema still works
+    assert client.container_start(101) == hc.ContainerStatus(None, None)  # a fitting schema still works
 
 
 def test_input_schema_ref_never_fetched(stubs, monkeypatch):
@@ -569,39 +695,49 @@ def test_returned_fields_redacted(stubs):
 
     def list_ctf_events():
         return json.dumps([{"id": f"ev-{tok}", "name": f"Drill {flag}", "starts_at": f"t-{tok}", "ends_at": f"t-{flag}",
-                            "status": f"Ongoing {tok}", "mcp_access_mode": f"allowed {flag}", "hasJoined": True}])
+                            "status": f"Ongoing {tok}", "mcp_access_mode": f"allowed {flag}", "hasJoined": 1}])
 
-    def retrieve_ctf(ctf_id: int) -> dict:
-        return {"name": f"Drill {tok}", "flag_format": f"HTB{{{flag}}}", "challenges": [
-            {"id": f"ch-{flag}", "name": f"Web {tok}", "category": {"name": f"Web {flag}"}, "description": f"d {tok}",
-             "points": 1, "solves": 1, "has_docker": True, "has_download": True}]}
+    def retrieve_ctf(ctf_id: int):
+        details = recorded("details")
+        details.update(name=f"Drill {tok}", ai_usage_policy=f"agentic {flag}",
+                       participating_team=dict(details["participating_team"], name=f"sapper {tok}"))
+        details["challenges"][0].update(id=f"ch-{flag}", name=f"Web {tok}", description=f"d {tok}")
+        return json.dumps(details)
 
-    def retrieve_ctf_solves_for_team(ctf_id: int, team_id: int) -> dict:
-        return {"data": [{"challenge_id": f"ch-{tok}"}]}
+    def retrieve_ctf_solves_for_team(ctf_id: int, team_id: int):
+        solves = recorded("team_solves")
+        category = solves["challenge_categories"][0]
+        category.update(name=f"Web {flag}")
+        category["solved_challenges"][0].update(id=f"ch-{tok}", category=f"Web {tok}")
+        return json.dumps(solves)
 
     def retrieve_ctf_solves(ctf_id: int):
-        return json.dumps([{"team_id": f"team-{tok}", "team_name": f"rival {flag}", "challenge_id": f"ch-{flag}",
-                            "challenge_name": f"Web {tok}", "solved_at": f"2026-11-20T10:05:00Z {flag}"}])
+        return json.dumps([dict(s, team_id=f"team-{tok}", team_name=f"rival {flag}", challenge_name=f"Web {tok}",
+                                challenge_category=f"Web {flag}", created_at=f"2026-11-20T10:05:00Z {flag}")
+                           for s in recorded("all_solves")])
 
-    def retrieve_ctf_scores(ctf_id: int) -> dict:
-        return {"data": [{"name": f"rival {tok}", "points": 1, "position": 1}]}
+    def retrieve_ctf_scores(ctf_id: int):
+        scores = recorded("scores")
+        scores["scores"] = [dict(r, name=f"rival {tok}") for r in scores["scores"]]
+        return json.dumps(scores)
 
-    def retrieve_my_teams() -> dict:
-        return {"data": [{"id": f"team-{flag}", "name": f"sapper {tok}"}]}
+    def retrieve_my_teams():
+        return json.dumps([dict(t, id=f"team-{flag}", name=f"sapper {tok}") for t in recorded("my_teams")])
 
-    def container_status(challenge_id: int) -> dict:
-        return {"status": f"running {flag}", "target": f"10.10.0.5:{tok}"}
+    def container_status(challenge_id: int):
+        return json.dumps({"status": "ready", "hostname": f"10.10.0.5-{tok}", "ports": [31337]})
 
-    def submit_flag(challenge_id: int, flag: str) -> dict:
-        return {"status": "incorrect", "message": "Incorrect flag"}
+    def submit_flag(challenge_id: int, flag: str):
+        return "Incorrect flag"
 
     extra = {f.__name__: f for f in (list_ctf_events, retrieve_ctf, retrieve_ctf_solves_for_team, retrieve_ctf_solves,
                                      retrieve_ctf_scores, retrieve_my_teams, container_status, submit_flag)}
     client = real(stubs(default_tools(extra=extra)).url, team_id=7)
     assert client.submit(101, flag).outcome == "incorrect"  # the flag is now a registered secret
+    solved = client.team_solves(1)
     results = {"all_solves": client.all_solves(1), "events": client.events(), "details": client.details(1),
-               "team_solves": client.team_solves(1), "scores": client.scores(1), "my_teams": client.my_teams(),
-               "container_status": client.container_status(101)}
+               "team_solves": (set(solved), solved.categories, solved.named), "scores": client.scores(1),
+               "my_teams": client.my_teams(), "container_status": client.container_status(101)}
     for name, value in results.items():
         assert not _leaks(value) and "[redacted]" in repr(value), (name, value)
     assert results["all_solves"][0]["team_id"] == "team-[redacted]"
@@ -610,23 +746,26 @@ def test_returned_fields_redacted(stubs):
 def test_fake_returned_fields_redacted(tmp_path):
     tok, flag = CANARY_TOKEN, CANARY_FLAG
     path = fake.write_state(tmp_path / "htb-fake.json", {
-        "event": {"id": f"ev-{tok}", "name": f"Drill {flag}", "flag_format": f"HTB{{{flag}}}", "starts_at": f"t-{tok}",
-                  "ends_at": f"t-{flag}", "status": f"Ongoing {tok}", "mcp_access_mode": f"allowed {flag}"},
+        "event": {"id": f"ev-{tok}", "name": f"Drill {flag}", "starts_at": f"t-{tok}", "ends_at": f"t-{flag}",
+                  "status": f"Ongoing {tok}", "mcp_access_mode": f"allowed {flag}"},
         "teams": [{"id": f"team-{flag}", "name": f"sapper {tok}"}], "scores": [{"team": f"rival {tok}", "points": 1}],
         "challenges": [{"htb_id": 101, "name": f"Web {tok}", "category": f"web {flag}", "description": f"d {tok}",
-                        "solves": f"n-{flag}", "has_container": True, "flag": "HTB{web}"}],
-        "solved": [f"ch-{tok}"], "target_host": f"host-{flag}",
+                        "solves": 2, "has_container": True, "flag": "HTB{web}"}],
+        "solved": [101], "target_host": f"host-{flag}",
         "all_solves": [{"team_id": f"team-{tok}", "team_name": f"rival {flag}", "challenge_id": f"ch-{flag}",
                         "challenge_name": f"Web {tok}", "at": f"2026-11-20T10:05:00Z {flag}"}]})
     client = fake.FakeClient(path, token=Secret(tok))
     assert client.submit(101, flag).outcome == "incorrect"  # the flag is now a registered secret
+    client.container_start(101)
+    solved = client.team_solves(1)
     results = {"all_solves": client.all_solves(f"ev-{tok}"), "events": client.events(),
-               "details": client.details(f"ev-{tok}"), "challenge_solves": client.challenge_solves(101),
-               "team_solves": client.team_solves(1), "scores": client.scores(1), "my_teams": client.my_teams(),
-               "container_start": client.container_start(101), "container_status": client.container_status(101)}
+               "details": client.details(f"ev-{tok}"), "team_solves": (solved.categories, solved.named),
+               "scores": client.scores(1), "my_teams": client.my_teams(),
+               "container_status": client.container_status(101)}
     results["details"].event_id = None  # the caller's own argument, not HTB's text
     for name, value in results.items():
         assert not _leaks(value) and "[redacted]" in repr(value), (name, value)
+    assert client.challenge_solves(101) == 2 and not _leaks(client.container_start(101))
 
 
 def test_join_not_exposed(stubs, tmp_path):
@@ -830,28 +969,36 @@ def test_fake_client(fake_state, tmp_path, capsys):
     assert client.kind == "fake" and client.tools() and client.state == "ok"
     assert client.events()[0].name == "Drill"
     details = client.details(1)
-    assert details.flag_format == "HTB{...}" and [c.htb_id for c in details.challenges] == [101, 102]
+    assert details.flag_format is None and [c.htb_id for c in details.challenges] == [101, 102]
     assert details.challenges[0].has_files and not details.challenges[1].has_files
+    assert (details.team_id, details.team_name, details.ai_usage_policy) == (7, "sapper", "agentic_ai")
     assert client.my_teams()[0].id == 7 and client.scores(1)[0].team == "sapper"
     assert client.download(101, tmp_path / "dl") == ["app_source.py"]  # links are not copied
 
-    # One container at a time; an instance that dies.
-    assert client.container_start(101).state == "running"
+    # One container at a time; HTB's start names no target, the status does once ready; an instance that dies.
+    assert client.container_status(101).state == "stopped"  # HTB's 404: nothing runs
+    assert client.container_start(101) == hc.ContainerStatus(None, None)
     with pytest.raises(hc.HTBError, match="another container"):
         client.container_start(102)
-    client.container_stop(101)
-    target = client.container_start(102).target
-    assert client.container_status(102) == hc.ContainerStatus("running", target)
+    assert client.container_stop(101).state is None  # stopped
+    assert client.container_stop(101).state == "stopped"  # HTB's 403 "You haven't started this container yet."
+    fake.set_knob(fake_state, "ready_after", 2)
+    client.container_start(102)
+    assert [client.container_status(102).target for _ in range(2)] == [None, None]
+    status = client.container_status(102)
+    assert status.state == "ready" and status.target.startswith("127.0.0.1:")
+    fake.set_knob(fake_state, "ready_after", None)
     fake.set_knob(fake_state, "instance_dies", 1)
-    assert client.container_status(102) == hc.ContainerStatus("stopped", None)
+    assert client.container_status(102).state == "stopped"
 
     assert client.submit(101, "HTB{nope}").outcome == "incorrect"
     assert client.submit(101, "HTB{web}").outcome == "correct"
     assert client.team_solves(1) == {101} and client.challenge_solves(101) == 4
-    rival, ours = client.all_solves(1)
-    assert rival["team_name"] == "rival" and rival["challenge_id"] == 102
+    assert client.details(1).challenges[0].solved is True and client.details(1).challenges[1].solved is False
+    rival, ours = client.all_solves(1)  # HTB names the challenge and its category, not its id
+    assert rival["team_name"] == "rival" and rival["challenge_id"] is None and rival["challenge_category"] == "pwn"
     assert {k: ours[k] for k in ("team_id", "team_name", "challenge_id", "challenge_name")} == {
-        "team_id": 7, "team_name": "sapper", "challenge_id": 101, "challenge_name": "Web 1"} and ours["at"]
+        "team_id": 7, "team_name": "sapper", "challenge_id": None, "challenge_name": "Web 1"} and ours["at"]
     capsys.readouterr()
     assert cli.main(["htb", "info", "all_solves", "--id", "1"]) == 0
     assert json.loads(capsys.readouterr().out) == [rival, ours]  # plain dicts, not strings
@@ -1045,10 +1192,10 @@ def test_error_key_in_data_is_data(stubs):
             {"id": 101, "name": "Web 1", "category": "Web", "points": 100, "error": "x", "status_code": 500}]}
 
     def retrieve_ctf_scores(ctf_id: int) -> dict:
-        return {"data": [{"name": "sapper", "points": 100, "position": 1}], "error": "stale cache", "status_code": 429}
+        return {"scores": [{"id": 7, "name": "sapper", "points": 100}], "error": "stale cache", "status_code": 429}
 
-    def retrieve_my_teams() -> dict:
-        return {"data": [{"id": 7, "name": "sapper"}], "error": None, "status_code": 200}
+    def retrieve_my_teams():
+        return json.dumps([{"id": 7, "name": "sapper", "error": None, "status_code": 200}])
 
     def submit_flag(challenge_id: int, flag: str) -> dict:
         return {"status": "incorrect", "message": "Incorrect flag", "error": "wrong flag", "status_code": 400}
@@ -1056,7 +1203,7 @@ def test_error_key_in_data_is_data(stubs):
     client = real(stubs(default_tools(extra={f.__name__: f for f in (
         retrieve_ctf, retrieve_ctf_scores, retrieve_my_teams, submit_flag)})).url)
     assert client.details(1).challenges[0].name == "Web 1"
-    assert client.scores(1) == [hc.ScoreRow("sapper", 100, 1)]
+    assert client.scores(1) == [hc.ScoreRow("sapper", 100, 1, 7)]
     assert client.my_teams() == [hc.Team(7, "sapper")]
     result = client.submit(101, "HTB{x}")
     assert (result.outcome, result.kind) == ("incorrect", None)

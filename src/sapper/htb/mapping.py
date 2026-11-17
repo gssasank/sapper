@@ -5,6 +5,11 @@ wildcard, does not compile, misses its own examples, matches the other rule's or
 disables ``submit`` only. ``check(mapping, tools)``
 compares the rows with a ``tools/list`` result: a tool that is absent, or whose input schema lacks an argument we send
 or requires one we do not, disables that method with ``mapping mismatch: <method> → <tool>: <what>``. Nothing guesses.
+
+Beyond the method rows, ``[categories]`` is HTB's ``challenge_category_id`` → category name fallback table (``names``;
+``verified`` lists the ids seen on a live event), loaded as ``Mapping.categories`` and ``Mapping.verified_categories``.
+A row's ``convert`` table names how a field becomes a yes/no (``CONVERSIONS``); ``items`` reads a list path, where
+``a[].b`` flattens the lists ``b`` inside each item of the list ``a``.
 """
 
 from __future__ import annotations
@@ -23,6 +28,8 @@ PARAMS = {
     "container_stop": ("htb_id",), "container_status": ("htb_id",), "submit": ("htb_id", "flag"),
 }
 CONTEXT = ("event_id", "team_id")
+CONVERSIONS = ("truthy", "nonempty")
+SECTIONS = ("categories",)  # tables that are not methods
 _INLINE_FLAGS = re.compile(r"^\(\?[aiLmsux]+\)")
 
 
@@ -36,6 +43,8 @@ class Mapping:
     disabled: dict[str, str] = field(default_factory=dict)  # method -> reason, from loading
     correct_re: re.Pattern | None = None
     incorrect_re: re.Pattern | None = None
+    categories: dict[int, str] = field(default_factory=dict)  # challenge_category_id -> HTB's name (fallback)
+    verified_categories: frozenset = frozenset()               # the ids among them seen on a live event
 
     def sent_arguments(self, method: str) -> list[str]:
         row = self.rows[method]
@@ -111,9 +120,16 @@ def _verdict_rules(row: dict) -> tuple[re.Pattern | None, re.Pattern | None, str
 def load(path: Path | None = None) -> Mapping:
     path = Path(path) if path is not None else MAPPING_FILE
     data = tomllib.loads(path.read_text())
-    if unknown := sorted(set(data) - set(PARAMS)):
+    if unknown := sorted(set(data) - set(PARAMS) - set(SECTIONS)):
         raise ValueError(f"{path.name}: unknown method(s) {unknown}")
     mapping = Mapping(rows={})
+    table = data.get("categories") or {}
+    names, verified = table.get("names") or {}, table.get("verified") or []
+    if (not isinstance(names, dict) or not all(str(k).isdigit() and isinstance(v, str) and v for k, v in names.items())
+            or not isinstance(verified, list) or not all(isinstance(v, int) and str(v) in names for v in verified)):
+        raise ValueError(f"{path.name}: [categories] needs names = {{ <id> = \"<name>\" }} and verified = [<ids in names>]")
+    mapping.categories = {int(k): v for k, v in names.items()}
+    mapping.verified_categories = frozenset(verified)
     for method, params in PARAMS.items():
         row = data.get(method)
         if row is None:
@@ -134,6 +150,10 @@ def load(path: Path | None = None) -> Mapping:
         sent = [*args.values(), *context.values()]
         if len(set(sent)) != len(sent):
             raise ValueError(f"{path.name}: [{method}] sends one HTB argument twice")
+        convert = row.get("convert", {})
+        if not isinstance(convert, dict) or set(convert) - set(row.get("fields", {})) or not all(
+                v in CONVERSIONS for v in convert.values()):
+            raise ValueError(f"{path.name}: [{method}] convert maps mapped fields to one of {list(CONVERSIONS)}")
         mapping.rows[method] = row
     if "submit" in mapping.rows:
         good, bad, reason = _verdict_rules(mapping.rows["submit"])
@@ -182,4 +202,23 @@ def get(payload, path: str):
             value = value[int(part)]
         else:
             return None
+    return value
+
+
+def items(payload, path: str) -> list | None:
+    """The list at ``path`` ("" = the payload itself), with ``a[].b`` flattening the list ``b`` of every item of the
+    list ``a`` (an item without that list adds nothing); None when a list is not where the path says."""
+    parts = path.split("[].")
+    value = get(payload, parts[0])
+    if not isinstance(value, list):
+        return None
+    for part in parts[1:]:
+        flat = []
+        for item in value:
+            inner = get(item, part) if isinstance(item, dict) else None
+            if isinstance(inner, list):
+                flat.extend(inner)
+            elif inner is not None:
+                return None
+        value = flat
     return value

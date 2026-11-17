@@ -19,6 +19,14 @@ redactor on logging (``redact.install``), so SDK log records never carry the tok
 When HTB's upstream API refuses a request, HTB's MCP server answers with a successful tool result whose body is an
 error object (``{"error": "...", "status_code": 403}``, seen 2026-11-16; rule in ``error_object``). Every other method
 then raises ``ErrorReply`` (an ``HTBError`` with ``status_code``); ``submit`` returns ``unknown`` (see there).
+``container_status`` is the exception for a 404: HTB says so when no container runs for the challenge, and the client
+returns state ``stopped`` with no target.
+
+Replies become results in ``Replies`` (by the mapping), shared with the fake, which builds HTB's real reply shapes
+(seen 2026-11-17) so the controller's tests exercise this parsing. ``team_solves`` returns a ``TeamSolves`` (a set of
+our solved HTB challenge ids that also carries what the reply says about categories) and ``scores`` a ``Scores`` (a
+list of rows that also carries the team count and our team). The team id the team-solves call needs is the one the
+last ``details`` of the event named (``participating_team``), else Get My Teams' only team.
 """
 
 from __future__ import annotations
@@ -102,6 +110,8 @@ class Challenge:
     has_container: bool | None
     has_files: bool | None
     difficulty: str | None = None   # HTB's own wording ("Easy", "Hard", ...); the controller normalises it
+    category_id: int | None = None  # HTB's challenge_category_id (its name comes from elsewhere: see the controller)
+    solved: bool | None = None      # HTB says OUR team solved it
 
 
 @dataclass
@@ -110,6 +120,12 @@ class EventDetails:
     name: str | None
     flag_format: str | None
     challenges: list[Challenge] = field(default_factory=list)
+    team_id: int | str | None = None    # our participating team
+    team_name: str | None = None
+    ai_usage_policy: str | None = None  # e.g. "agentic_ai"
+    starts_at: str | None = None        # as HTB gives them (ISO 8601)
+    ends_at: str | None = None
+    status: str | None = None           # e.g. "Ongoing"
 
 
 @dataclass
@@ -131,7 +147,32 @@ class ScoreRow:
 @dataclass
 class ContainerStatus:
     state: str | None
-    target: str | None   # e.g. "IP:PORT"
+    target: str | None   # "IP:PORT", one line per port; only once the container is ready
+    message: str | None = None  # HTB's message (a start's reply is only this)
+
+    @property
+    def running(self) -> bool:
+        """A container exists for the challenge (ready or still starting)."""
+        return bool(self.target) or (self.state or "stopped").strip().lower() not in ("stopped", "")
+
+
+class TeamSolves(set):
+    """``team_solves``: our solved HTB challenge ids, plus ``categories`` {category id: name} and ``named`` {HTB
+    challenge id: (category id, category name)} from the same reply."""
+
+    def __init__(self, ids=(), categories: dict | None = None, named: dict | None = None):
+        super().__init__(ids)
+        self.categories = dict(categories or {})
+        self.named = dict(named or {})
+
+
+class Scores(list):
+    """``scores``: the rows, plus ``team_count`` (HTB's count of teams), ``our_team`` (a ``Team``) and
+    ``our_position`` when the reply names them."""
+
+    def __init__(self, rows=(), team_count: int | None = None, our_team=None, our_position: int | None = None):
+        super().__init__(rows)
+        self.team_count, self.our_team, self.our_position = team_count, our_team, our_position
 
 
 @dataclass
@@ -152,9 +193,9 @@ class Client(Protocol):
     def events(self) -> list[Event]: ...
     def details(self, event_id) -> EventDetails: ...
     def challenge_solves(self, htb_id) -> int | None: ...
-    def team_solves(self, event_id) -> set: ...
+    def team_solves(self, event_id) -> TeamSolves: ...
     def all_solves(self, event_id) -> list[dict]: ...
-    def scores(self, event_id) -> list[ScoreRow]: ...
+    def scores(self, event_id) -> Scores: ...
     def my_teams(self) -> list[Team]: ...
     def download(self, htb_id, dest_dir) -> list[str]: ...
     def container_start(self, htb_id) -> ContainerStatus: ...
@@ -163,7 +204,7 @@ class Client(Protocol):
     def submit(self, htb_id, flag: str) -> SubmitResult: ...
 
 
-# --- shared parsing (real adapter; the fake builds the same dataclasses) ---
+# --- shared parsing helpers ---
 
 def _int(value) -> int | None:
     if isinstance(value, bool):
@@ -188,6 +229,23 @@ def _bool(value) -> bool | None:
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "yes", "y")
     return bool(value)
+
+
+def _yes_no(value) -> bool | None:
+    """A ``truthy`` field, strictly: a bool, or the int 0 or 1; anything else (null, a missing key, another number, a
+    string) is unknown (None), never "no". HTB's types differ between its tools (``hasDocker`` 1, ``isCaptain`` true
+    in one reply and 1 in another)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    return None
+
+
+def _nonempty(value) -> bool | None:
+    """A ``nonempty`` field, strictly: a string ("" = no, e.g. no file name; any other = yes); anything else (null, a
+    missing key) is unknown (None)."""
+    return bool(value.strip()) if isinstance(value, str) else None
 
 
 def _str(value) -> str | None:
@@ -314,6 +372,189 @@ def verdict(rows: mapping_mod.Mapping, payload, text: str, flag: str | None = No
     return "correct" if good and not bad else "incorrect" if bad and not good else None
 
 
+class Replies:
+    """HTB's replies → the client's results, by the mapping; shared by ``RealClient`` and the fake. Needs
+    ``mapping``, ``redactor`` and ``_event_team`` (event id → our team id from the last details). Every returned
+    string passes through the redactor."""
+
+    def _error_reply(self, method: str, payload: dict) -> ErrorReply:
+        """A clear, redacted, capped, URL-free ``ErrorReply`` naming the method and HTB's upstream status."""
+        code = payload["status_code"]
+        try:
+            phrase = f"{code} {http.HTTPStatus(code).phrase}"
+        except ValueError:
+            phrase = str(code)
+        retry = _error_retry(payload) if code == 429 else None
+        if code in (401, 403):
+            what = f"HTB refused ({phrase}): not joined, not started, or not allowed"
+        elif code == 429:
+            what = f"HTB rate limited ({phrase})" + (f", retry after {retry:g} s" if retry is not None else "")
+        elif code == 404:
+            what = f"HTB says not found ({phrase})"
+        else:
+            what = f"HTB upstream error {code}"
+        said = _error_said(payload)
+        text = f"{method}: {what}" + (f"; HTB said: {said}" if said else "")
+        return ErrorReply(self.redactor.capped(text), retry, code)
+
+    def _checked(self, method: str, payload):
+        """``payload``, or ``ErrorReply`` if it is HTB's error object."""
+        found = error_object(payload)
+        if found is not None:
+            raise self._error_reply(method, found)
+        return payload
+
+    def _list(self, method: str, payload) -> list[dict]:
+        row = self.mapping.rows[method]
+        items = mapping_mod.items(payload, row.get("list", ""))
+        if not isinstance(items, list):
+            raise HTBError(self.redactor.capped(f"{method}: unexpected reply (no list at {row.get('list', '')!r})"))
+        return [item for item in items if isinstance(item, dict)]
+
+    def _fields(self, method: str, item: dict) -> dict:
+        row = self.mapping.rows[method]
+        convert = row.get("convert", {})
+        out = {}
+        for ours, theirs in row["fields"].items():
+            value = mapping_mod.get(item, theirs)
+            how = convert.get(ours)
+            out[ours] = _yes_no(value) if how == "truthy" else _nonempty(value) if how == "nonempty" else value
+        return out
+
+    def _text(self, value) -> str | None:
+        return None if value is None else self.redactor.redact(_str(value))
+
+    def _ident(self, value):
+        """``_id``, with a non-numeric (string) id redacted like any other text."""
+        value = _id(value)
+        return self.redactor.redact(value) if isinstance(value, str) else value
+
+    def _parse_events(self, payload) -> list[Event]:
+        out = []
+        for item in self._list("events", payload):
+            f = self._fields("events", item)
+            out.append(Event(self._ident(f.get("id")), self._text(f.get("name")), self._text(f.get("starts_at")),
+                             self._text(f.get("ends_at")), self._text(f.get("status")),
+                             self._text(f.get("mcp_access_mode")), _yes_no(f.get("has_joined"))))
+        return out
+
+    def _parse_details(self, event_id, payload) -> EventDetails:
+        row = self.mapping.rows["details"]
+        challenges = mapping_mod.get(payload, row["challenges"])
+        if not isinstance(challenges, list):
+            raise HTBError(self.redactor.capped(f"details: unexpected reply (no list at {row['challenges']!r})"))
+        out = []
+        for item in (c for c in challenges if isinstance(c, dict)):
+            f = self._fields("details", item)
+            out.append(Challenge(self._ident(f.get("htb_id")), self._text(f.get("name")), self._text(f.get("category")),
+                                 self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
+                                 _yes_no(f.get("has_container")), _yes_no(f.get("has_files")),
+                                 self._text(f.get("difficulty")) if f.get("difficulty") is not None else None,
+                                 _int(f.get("category_id")), _yes_no(f.get("solved"))))
+        facts = {key: mapping_mod.get(payload, path) for key, path in row.get("event", {}).items()}
+        team_id = self._ident(facts.get("team_id"))
+        if team_id is not None:
+            self._event_team[str(event_id)] = team_id
+        flag_format = mapping_mod.get(payload, row["flag_format"]) if row.get("flag_format") else None
+        return EventDetails(event_id, self._text(mapping_mod.get(payload, row["name"])) if row.get("name") else None,
+                            self._text(flag_format) if flag_format else None, out, team_id,
+                            *(self._text(facts.get(k)) for k in ("team_name", "ai_usage_policy", "starts_at",
+                                                                 "ends_at", "status")))
+
+    def _parse_challenge_solves(self, payload) -> int | None:
+        value = mapping_mod.get(payload, self.mapping.rows["challenge_solves"]["count"])
+        return len(value) if isinstance(value, list) else _int(value)
+
+    def _parse_team_solves(self, payload) -> TeamSolves:
+        row = self.mapping.rows["team_solves"]
+        ids, named = set(), {}
+        for item in self._list("team_solves", payload):
+            f = self._fields("team_solves", item)
+            htb_id = self._ident(f.get("htb_id"))
+            if htb_id is None:
+                continue
+            category_id, category = _int(f.get("category_id")), self._text(f.get("category"))
+            if category_id is not None or category:
+                named[htb_id] = (category_id, category)
+            if "owned" not in row["fields"] or f.get("owned"):
+                ids.add(htb_id)
+        categories = {}
+        spec = row.get("categories") or {}
+        if spec.get("id") and spec.get("name"):
+            for item in mapping_mod.items(payload, spec.get("list", "")) or []:
+                if isinstance(item, dict):
+                    category_id, name = _int(mapping_mod.get(item, spec["id"])), self._text(mapping_mod.get(item, spec["name"]))
+                    if category_id is not None and name:
+                        categories[category_id] = name
+        return TeamSolves(ids, categories, named)
+
+    def _parse_all_solves(self, payload) -> list[dict]:
+        out = []
+        for item in self._list("all_solves", payload):
+            f = self._fields("all_solves", item)
+            out.append({"team_id": self._ident(f.get("team_id")), "team_name": self._text(f.get("team_name")),
+                        "challenge_id": self._ident(f.get("challenge_id")),
+                        "challenge_name": self._text(f.get("challenge_name")),
+                        "challenge_category": self._text(f.get("challenge_category")), "at": self._text(f.get("at"))})
+        return out
+
+    def _parse_scores(self, payload) -> Scores:
+        row = self.mapping.rows["scores"]
+        out = []
+        for position, item in enumerate(self._list("scores", payload), 1):
+            f = self._fields("scores", item)
+            when = f.get("last_solve_at")
+            when = when if isinstance(when, (int, float)) and not isinstance(when, bool) else self._text(when)
+            rank = position if row.get("rank_from_order") else _int(f.get("rank"))
+            out.append(ScoreRow(self._text(f.get("team")), _int(f.get("points")), rank,
+                                self._ident(f.get("team_id")), _int(f.get("solves")), when))
+        count = _int(mapping_mod.get(payload, row["team_count"])) if row.get("team_count") else None
+        ours, position = None, None
+        spec = row.get("our_team") or {}
+        if spec.get("id"):
+            our_id = self._ident(mapping_mod.get(payload, spec["id"]))
+            if our_id is not None:
+                ours = Team(our_id, self._text(mapping_mod.get(payload, spec["name"])) if spec.get("name") else None)
+            position = _int(mapping_mod.get(payload, spec["position"])) if spec.get("position") else None
+        return Scores(out, count, ours, position)
+
+    def _parse_my_teams(self, payload) -> list[Team]:
+        return [Team(self._ident(f.get("id")), self._text(f.get("name")))
+                for f in (self._fields("my_teams", item) for item in self._list("my_teams", payload))]
+
+    def _parse_container(self, method: str, payload) -> ContainerStatus:
+        row = self.mapping.rows[method]
+        value = lambda key: mapping_mod.get(payload, row[key]) if row.get(key) and isinstance(payload, dict) else None
+        state, target = value("state"), value("target")
+        ready = row.get("ready")
+        if target is None and row.get("host") and (ready is None or str(state or "").strip().lower() == str(ready).lower()):
+            host, ports = value("host"), value("port")
+            ports = ports if isinstance(ports, list) else [ports] if ports is not None else []
+            ports = [p for p in (_int(p) for p in ports) if p is not None and 0 < p < 65536]
+            if isinstance(host, str) and host.strip() and ports:
+                target = "\n".join(f"{host.strip()}:{port}" for port in ports)
+            elif host and ready is None:
+                target = host
+        message = value("message")
+        return ContainerStatus(self._text(state), self._text(target) if target else None, self._text(message))
+
+    def _stopped(self, error: ErrorReply) -> ContainerStatus:
+        """``container_status``'s 404: no container runs for the challenge (seen 2026-11-17)."""
+        if error.status_code != 404:
+            raise error
+        return ContainerStatus("stopped", None, str(error))
+
+    def _already_stopped(self, error: ErrorReply) -> ContainerStatus:
+        """``container_stop``'s error object for "nothing runs" (the row's ``already_stopped``: its status code and a
+        phrase of HTB's text, seen 2026-11-17 as 403 "You haven't started this container yet.") is success: state
+        ``stopped``. Any other error is raised."""
+        rule = self.mapping.rows["container_stop"].get("already_stopped") or {}
+        fold = lambda text: " ".join(str(text).lower().replace("\u2019", "'").replace("have not", "haven't").split())
+        if rule.get("says") and error.status_code == rule.get("status_code") and fold(rule["says"]) in fold(error):
+            return ContainerStatus("stopped", None, str(error))
+        raise error
+
+
 # --- downloads ---
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -427,7 +668,7 @@ class DisabledClient:
     download = container_start = container_stop = container_status = submit = _unavailable
 
 
-class RealClient:
+class RealClient(Replies):
     kind = "real"
 
     def __init__(self, token: Secret, *, url: str | None = None, mapping: mapping_mod.Mapping | None = None,
@@ -437,6 +678,8 @@ class RealClient:
         self.url = url or os.environ.get("SAPPER_HTB_MCP_URL") or HTB_MCP_URL
         self.mapping = mapping or mapping_mod.load()
         self.event_id, self.team_id = event_id, team_id
+        self._event_team: dict[str, object] = {}   # event id -> our team id, from the last details
+        self._my_team = None                       # Get My Teams' only team, once known
         self.redactor = redactor or Redactor()
         self.redactor.add(token.reveal())
         install_redaction(self.redactor)  # before any transport activity: SDK log records carry tokens and flags
@@ -591,12 +834,19 @@ class RealClient:
         return arguments
 
     def _team_id(self):
-        if self.team_id is None:
+        """The team the controller named, else the one the event's last details named (``participating_team``),
+        else Get My Teams' only team."""
+        if self.team_id is not None:
+            return self.team_id
+        known = self._event_team.get(str(self.event_id))
+        if known is not None:
+            return known
+        if self._my_team is None:
             teams = self.my_teams()
             if len(teams) != 1:
                 raise HTBError(self.redactor.capped(f"cannot tell the team: Get My Teams lists {len(teams)} team(s)"))
-            self.team_id = teams[0].id
-        return self.team_id
+            self._my_team = teams[0].id
+        return self._my_team
 
     @staticmethod
     def _payload(result) -> tuple[object, str]:
@@ -624,26 +874,6 @@ class RealClient:
                 pass
         return found
 
-    def _error_reply(self, method: str, payload: dict) -> ErrorReply:
-        """A clear, redacted, capped, URL-free ``ErrorReply`` naming the method and HTB's upstream status."""
-        code = payload["status_code"]
-        try:
-            phrase = f"{code} {http.HTTPStatus(code).phrase}"
-        except ValueError:
-            phrase = str(code)
-        retry = _error_retry(payload) if code == 429 else None
-        if code in (401, 403):
-            what = f"HTB refused ({phrase}): not joined, not started, or not allowed"
-        elif code == 429:
-            what = f"HTB rate limited ({phrase})" + (f", retry after {retry:g} s" if retry is not None else "")
-        elif code == 404:
-            what = f"HTB says not found ({phrase})"
-        else:
-            what = f"HTB upstream error {code}"
-        said = _error_said(payload)
-        text = f"{method}: {what}" + (f"; HTB said: {said}" if said else "")
-        return ErrorReply(self.redactor.capped(text), retry, code)
-
     def _call(self, method: str, **values):
         """Call the method's mapped tool; the parsed reply (structuredContent, else JSON text, else text). An error
         object from HTB raises ``ErrorReply``."""
@@ -666,83 +896,30 @@ class RealClient:
             raise HTBError(self.redactor.capped(f"{method}: HTB answered with an error or an unexpected result"))
         return self._payload(result)[0]
 
-    def _list(self, method: str, payload) -> list[dict]:
-        row = self.mapping.rows[method]
-        items = mapping_mod.get(payload, row.get("list", ""))
-        if not isinstance(items, list):
-            raise HTBError(self.redactor.capped(f"{method}: unexpected reply (no list at {row.get('list', '')!r})"))
-        return [item for item in items if isinstance(item, dict)]
-
-    def _fields(self, method: str, item: dict) -> dict:
-        return {ours: mapping_mod.get(item, theirs) for ours, theirs in self.mapping.rows[method]["fields"].items()}
-
-    def _text(self, value) -> str | None:
-        return None if value is None else self.redactor.redact(_str(value))
-
-    def _ident(self, value):
-        """``_id``, with a non-numeric (string) id redacted like any other text."""
-        value = _id(value)
-        return self.redactor.redact(value) if isinstance(value, str) else value
-
     # -- the interface --
 
     def events(self) -> list[Event]:
-        out = []
-        for item in self._list("events", self._call("events")):
-            f = self._fields("events", item)
-            out.append(Event(self._ident(f.get("id")), self._text(f.get("name")), self._text(f.get("starts_at")),
-                             self._text(f.get("ends_at")), self._text(f.get("status")),
-                             self._text(f.get("mcp_access_mode")), _bool(f.get("has_joined"))))
-        return out
+        return self._parse_events(self._call("events"))
 
     def details(self, event_id) -> EventDetails:
-        payload = self._call("details", event_id=event_id)
-        row = self.mapping.rows["details"]
-        challenges = mapping_mod.get(payload, row["challenges"])
-        if not isinstance(challenges, list):
-            raise HTBError(self.redactor.capped(f"details: unexpected reply (no list at {row['challenges']!r})"))
-        out = []
-        for item in (c for c in challenges if isinstance(c, dict)):
-            f = self._fields("details", item)
-            out.append(Challenge(self._ident(f.get("htb_id")), self._text(f.get("name")), self._text(f.get("category")),
-                                 self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
-                                 _bool(f.get("has_container")), _bool(f.get("has_files")),
-                                 self._text(f.get("difficulty")) if f.get("difficulty") is not None else None))
-        flag_format = mapping_mod.get(payload, row.get("flag_format", "")) if row.get("flag_format") else None
-        return EventDetails(event_id, self._text(mapping_mod.get(payload, row.get("name", ""))) if row.get("name") else None,
-                            self._text(flag_format) if flag_format else None, out)
+        return self._parse_details(event_id, self._call("details", event_id=event_id))
 
     def challenge_solves(self, htb_id) -> int | None:
-        value = mapping_mod.get(self._call("challenge_solves", htb_id=htb_id), self.mapping.rows["challenge_solves"]["count"])
-        return len(value) if isinstance(value, list) else _int(value)
+        return self._parse_challenge_solves(self._call("challenge_solves", htb_id=htb_id))
 
-    def team_solves(self, event_id) -> set:
-        items = self._list("team_solves", self._call("team_solves", event_id=event_id))
-        return {i for i in (self._ident(self._fields("team_solves", item).get("htb_id")) for item in items) if i is not None}
+    def team_solves(self, event_id) -> TeamSolves:
+        return self._parse_team_solves(self._call("team_solves", event_id=event_id))
 
     def all_solves(self, event_id) -> list[dict]:
-        """Every team's solves in the event: ``{team_id, team_name, challenge_id, challenge_name, at}`` each."""
-        out = []
-        for item in self._list("all_solves", self._call("all_solves", event_id=event_id)):
-            f = self._fields("all_solves", item)
-            out.append({"team_id": self._ident(f.get("team_id")), "team_name": self._text(f.get("team_name")),
-                        "challenge_id": self._ident(f.get("challenge_id")), "challenge_name": self._text(f.get("challenge_name")),
-                        "at": self._text(f.get("at"))})
-        return out
+        """Every team's solves in the event: ``{team_id, team_name, challenge_id, challenge_name, challenge_category,
+        at}`` each (HTB names the challenge, not its id: ``challenge_id`` is null)."""
+        return self._parse_all_solves(self._call("all_solves", event_id=event_id))
 
-    def scores(self, event_id) -> list[ScoreRow]:
-        out = []
-        for item in self._list("scores", self._call("scores", event_id=event_id)):
-            f = self._fields("scores", item)
-            when = f.get("last_solve_at")
-            when = when if isinstance(when, (int, float)) and not isinstance(when, bool) else self._text(when)
-            out.append(ScoreRow(self._text(f.get("team")), _int(f.get("points")), _int(f.get("rank")),
-                                self._ident(f.get("team_id")), _int(f.get("solves")), when))
-        return out
+    def scores(self, event_id) -> Scores:
+        return self._parse_scores(self._call("scores", event_id=event_id))
 
     def my_teams(self) -> list[Team]:
-        return [Team(self._ident(f.get("id")), self._text(f.get("name")))
-                for f in (self._fields("my_teams", item) for item in self._list("my_teams", self._call("my_teams")))]
+        return self._parse_my_teams(self._call("my_teams"))
 
     def download(self, htb_id, dest_dir) -> list[str]:
         payload = self._call("download", htb_id=htb_id)
@@ -755,25 +932,20 @@ class RealClient:
         return [fetch(url, dest_dir, name if isinstance(name, str) else None, self.redactor,
                       fallback=safe_name(f"htb-{htb_id}", "download"), cap_bytes=self.download_cap)]
 
-    def _container(self, method: str, htb_id) -> ContainerStatus:
-        payload = self._call(method, htb_id=htb_id)
-        row = self.mapping.rows[method]
-        state = mapping_mod.get(payload, row["state"]) if row.get("state") else None
-        target = mapping_mod.get(payload, row["target"]) if row.get("target") else None
-        if target is None and row.get("host"):
-            host = mapping_mod.get(payload, row["host"])
-            port = mapping_mod.get(payload, row["port"]) if row.get("port") else None
-            target = f"{host}:{port}" if host and port else host
-        return ContainerStatus(self._text(state), self._text(target) if target else None)
-
     def container_start(self, htb_id) -> ContainerStatus:
-        return self._container("container_start", htb_id)
+        return self._parse_container("container_start", self._call("container_start", htb_id=htb_id))
 
     def container_stop(self, htb_id) -> ContainerStatus:
-        return self._container("container_stop", htb_id)
+        try:
+            return self._parse_container("container_stop", self._call("container_stop", htb_id=htb_id))
+        except ErrorReply as error:
+            return self._already_stopped(error)
 
     def container_status(self, htb_id) -> ContainerStatus:
-        return self._container("container_status", htb_id)
+        try:
+            return self._parse_container("container_status", self._call("container_status", htb_id=htb_id))
+        except ErrorReply as error:
+            return self._stopped(error)
 
     def submit(self, htb_id, flag: str) -> SubmitResult:
         from mcp import types
