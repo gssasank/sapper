@@ -827,8 +827,6 @@ def build_sample(root: Path, monkeypatch) -> tuple[str, str]:
         c.store.update_challenge("rev-1", htb_id=101, solves=40, points=100)
         c.store.update_challenge("pwn-1", htb_id=102, solves=12, points=300)
         c.store.update_challenge("misc-1", solves=60, points=50)
-        command("difficulty", challenge="pwn-1", difficulty="insane")
-        command("parallel", challenge="misc-1", mode="on")
 
         def attempt(cid, aid, lane):
             run = c.root / "attempts" / aid
@@ -877,6 +875,9 @@ def build_sample(root: Path, monkeypatch) -> tuple[str, str]:
         c._event("box_extended", challenge="web-1", attempt_id=web.attempt_id,
                  text="web-1: progress in the last 900s; time box extended by 1800s (extension 1 of 2)",
                  by="progress", added_s=1800, extensions=1, deadline_at=turn.deadline)
+        # Later additions go last: tests/test_htb_page.py reads the earlier events at fixed times.
+        command("difficulty", challenge="pwn-1", difficulty="insane")
+        command("parallel", challenge="misc-1", mode="on")
         c.current, c.busy, c.active = turn, "web-1", web
         c.turns["web-1"], c.attempts_n["web-1"] = 1, 2
         c.live["web-1"] = {"lane": "sol-cyber-high-fast", "attempt_id": web.attempt_id,
