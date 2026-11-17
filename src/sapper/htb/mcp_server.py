@@ -276,7 +276,9 @@ def build(event: str | None = None) -> MCPServer:
         "Show the settings (no changes), or change them. changes maps a flat setting name to a JSON value; null "
         "removes an override. Names: submit_mode (auto|manual), auto_failover, auto_resume, flag_regex, spacing_s, "
         "wait_s, wrong_cap, candidates_per_attempt, starts_at, ends_at (Unix times), queue.enabled, "
-        "queue.time_box_s, queue.max_turns_per_challenge, queue.solves_refresh_s, queue.auto_import, "
+        "queue.time_box_s, queue.max_turns_per_challenge, queue.solves_refresh_s, queue.auto_import, queue.box_s "
+        "(difficulty -> seconds), queue.extend_s, queue.progress_window_s, queue.max_extensions, "
+        "queue.default_difficulty, queue.difficulty_points, queue.difficulty_solves, queue.parallel_pwn, "
         "chain.<category> (a list of lane names), htb_event_id (fixed once a challenge exists). Showing is always "
         "fine; for a change: " + OWNER_ONLY))
     async def settings(changes: Annotated[dict[str, Any] | None, Field(
@@ -289,6 +291,28 @@ def build(event: str | None = None) -> MCPServer:
     async def queue(action: Literal["pause", "resume", "pin", "unpin"],
               challenge: Annotated[str | None, Field(description="the challenge to pin (pin only)")] = None) -> str:
         return await call("queue", action=action, challenge=challenge)
+
+    @tool(annotations=ACTION, description=(
+        "Set a challenge's difficulty (easy, medium, hard, insane), or auto to go back to HTB's field, points, "
+        "solves or the default. It sets the base time box of the challenge's next turn; a running turn's box becomes "
+        "its start + the new base + the extensions already granted (never earlier than now). " + OWNER_ONLY))
+    async def difficulty(challenge: Challenge, difficulty: Literal["easy", "medium", "hard", "insane", "auto"]) -> str:
+        return await call("difficulty", challenge=challenge, difficulty=difficulty)
+
+    @tool(annotations=ACTION, description=(
+        "Add minutes (1-240) to the running turn's time box now (never past the event's end; not counted against the "
+        "automatic extensions). Refused when the challenge is not running. " + ATTEMPT_ID + " " + OWNER_ONLY))
+    async def extend(challenge: Challenge,
+                     minutes: Annotated[int, Field(ge=1, le=240, description="minutes to add, 1-240")],
+                     attempt_id: Annotated[str, Field(description="the running attempt's id")]) -> str:
+        return await call("extend", challenge=challenge, minutes=minutes, attempt_id=attempt_id)
+
+    @tool(annotations=ACTION, description=(
+        "Parallel mode for a challenge (Codex lanes only: the worker may start subagents): on, off, or auto (the "
+        "rule: pwn + insane from the first attempt, pwn + hard from the second). Applies from its next attempt. "
+        + OWNER_ONLY))
+    async def parallel(challenge: Challenge, mode: Literal["on", "off", "auto"]) -> str:
+        return await call("parallel", challenge=challenge, mode=mode)
 
     @tool(annotations=ACTION, description=(
         "Record the owner's own verdict on a held, unknown or rejected flag (ok solves the challenge, bad counts it "

@@ -65,6 +65,7 @@ class HtbAttempt:
     context: str | None = None  # the prompt's context statement; None = prompt.HTB_CONTEXT for event_name
     wait_s: float = 25          # how long sapper-submit waits for a verdict
     submissions: Path           # a controller-only path the Watcher reads; nobody writes it
+    parallel: str | None = None  # the parallel-mode paragraph (prompt.PARALLEL[agent]) placed before the rules, or None
 
 
 def read_target(workdir: Path) -> str | None:
@@ -270,7 +271,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     flag gate decides). The Watcher reads ``htb.submissions``, a controller-only file, so nothing the
     worker writes can stop the attempt. ``sapper-submit`` gets the HTB config (``sapper.submit``):
     candidates and verdicts in ``<run dir>/htb/``, waiting up to ``htb.wait_s`` for a verdict. The
-    prompt is ``prompt.build_htb`` (with the kit's card, if any); ``prompt_note`` still applies;
+    prompt is ``prompt.build_htb`` (with the kit's card and ``htb.parallel``, if any); ``prompt_note`` still applies;
     ``prompt_variant`` and ``followup_prompt`` are refused. Kits and ``stop_when`` work as on the
     study sets, except that ``kits.STUDY_ENV`` is not applied and the egress check allows the host
     in ``./TARGET`` and is informational (``record["egress"]["informational"]``).
@@ -344,7 +345,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     if kit:
         kit_spec, kit_bin = kits.prepare(kit_def, card_only, attempt_id, kit_dir, attempt_id, **(kit_options or {}))
 
-    stop, interrupted = threading.Event(), threading.Event()
+    stop, interrupted, poll_done = threading.Event(), threading.Event(), threading.Event()
+    poller = None
     record: dict = {"attempt_id": attempt_id, "set": set_name, "challenge": challenge, "agent": agent,
                     "model": model, "effort": effort, "time_limit_s": time_limit_s,
                     "prompt_variant": "htb" if htb else ("study" if kit else prompt_variant) or "baseline",
@@ -371,7 +373,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         card = (kits.card_for(kit_def, card_only) if card_override is None else card_override) if kit else None
         if htb:
             text = prompt.build_htb(meta, files, htb.event_name, card, htb.context,
-                                    target=bool((target_text or "").strip()))
+                                    target=bool((target_text or "").strip()), parallel=htb.parallel)
         elif kit:
             text = prompt.build_study(meta, files, server, card)
         elif prompt_variant in prompt.PARAGRAPHS:
@@ -400,7 +402,9 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         start_mono = time.monotonic()
         record["deadline_at"] = time.time() + time_limit_s  # a correct flag checked after this does not count
         if stop_when is not None:
-            threading.Thread(target=_poll_stop_when, args=(stop_when, run_dir, stop, record), daemon=True).start()
+            poller = threading.Thread(target=_poll_stop_when, args=(stop_when, run_dir, stop, record),
+                                      kwargs={"done": poll_done}, daemon=True)
+            poller.start()
         result = _run_adapter(adapter, spec, stop, interrupted)
         end_mono = time.monotonic()
         record["agent_start_mono"], record["agent_end_mono"] = start_mono, end_mono
@@ -409,6 +413,9 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     except Exception as error:
         record["runner_error"] = f"{type(error).__name__}: {error}"
     finally:
+        poll_done.set()  # the stop_when poller never outlives the adapter (a late call could act on a finished attempt)
+        if poller is not None:
+            poller.join(timeout=STOP_GRACE_S)
         record["memory"] = sampler.finish()
         if net_watch is not None:
             net_watch.finish()
@@ -440,9 +447,14 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                    runs_root, allowed_mcp, allowed_hosts if htb else None)
 
 
-def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5) -> None:
-    """``run_attempt``'s ``stop_when``: poll until the attempt stops; a reason stops it and is recorded."""
-    while not stop.wait(every_s):
+def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5,
+                    done: threading.Event | None = None) -> None:
+    """``run_attempt``'s ``stop_when``: poll until the attempt stops (``stop``) or its adapter has returned (``done``);
+    a reason stops it and is recorded."""
+    done = done or threading.Event()
+    while not done.wait(every_s):
+        if stop.is_set():
+            return
         try:
             reason = stop_when(run_dir)
         except Exception as error:  # a broken condition must not end the attempt

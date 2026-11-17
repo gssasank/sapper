@@ -1,9 +1,9 @@
 {
  "schema": 1,
- "written_at": 1800000020.25,
+ "written_at": 1800000022.5,
  "generation": "g-5a5a5a5a",
- "last_seq": 31,
- "log_bytes": 9815,
+ "last_seq": 34,
+ "log_bytes": 10816,
  "event": {
   "slug": "ev",
   "name": "Drill",
@@ -19,7 +19,7 @@
  "controller": {
   "pid": 4242,
   "started_at": 1800000000.0,
-  "heartbeat_at": 1800000020.0,
+  "heartbeat_at": 1800000022.25,
   "version": "fixture",
   "htb_client": "fake",
   "htb_client_state": "ok",
@@ -50,7 +50,7 @@
   "state": "running",
   "pinned": null,
   "current": "web-1",
-  "box_deadline_at": 1800002718.25,
+  "box_deadline_at": 1800004518.25,
   "next": [
    "misc-1"
   ]
@@ -84,6 +84,10 @@
    "skip_reason": null,
    "target_ok": null,
    "target_checked_at": null,
+   "difficulty": "medium",
+   "difficulty_source": "default",
+   "box_extensions": 0,
+   "parallel": true,
    "last_note": null,
    "last_end": null
   },
@@ -115,6 +119,10 @@
    "skip_reason": "on_hold",
    "target_ok": null,
    "target_checked_at": null,
+   "difficulty": "insane",
+   "difficulty_source": "owner",
+   "box_extensions": 0,
+   "parallel": false,
    "last_note": null,
    "last_end": "on_hold"
   },
@@ -146,6 +154,10 @@
    "skip_reason": "solved",
    "target_ok": null,
    "target_checked_at": null,
+   "difficulty": "medium",
+   "difficulty_source": "default",
+   "box_extensions": 0,
+   "parallel": false,
    "last_note": null,
    "last_end": "solved"
   },
@@ -162,8 +174,8 @@
    "held_flags": 0,
    "resumes": 0,
    "time_limit_s": 2700,
-   "attempt_started_at": 1800000019.75,
-   "attempt_deadline_at": 1800002669.75,
+   "attempt_started_at": 1800000022.0,
+   "attempt_deadline_at": 1800004518.25,
    "last_activity_at": null,
    "solved_at": null,
    "retry_after": null,
@@ -176,7 +188,11 @@
    "eligible": true,
    "skip_reason": null,
    "target_ok": true,
-   "target_checked_at": 1800000019.75,
+   "target_checked_at": 1800000022.0,
+   "difficulty": "medium",
+   "difficulty_source": "default",
+   "box_extensions": 1,
+   "parallel": false,
    "last_note": "mythos-medium hit its vendor's usage limit",
    "last_end": null
   }

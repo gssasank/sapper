@@ -21,10 +21,22 @@ environment."""
 
 [queue]
 enabled = true
-time_box_s = 2700             # one turn of a challenge, every attempt of the turn included (45 min)
-max_turns_per_challenge = 6   # 0 = no limit
+time_box_s = 2700             # a turn's box when its difficulty has no entry in box_s (45 min)
+max_turns_per_challenge = 6   # 0 = no limit; when every remaining challenge is over it, it only orders the queue
 solves_refresh_s = 600
 auto_import = true
+# The base box of one turn (every attempt of the turn included) by the challenge's difficulty, in seconds.
+box_s = { easy = 2700, medium = 5400, hard = 7200, insane = 10800 }
+extend_s = 1800               # when the box runs out and the attempt showed progress, it gets this much more ...
+progress_window_s = 900       # ... if NOTES.md changed or a new command ran in this last stretch of the box
+max_extensions = 2            # per turn; the owner's `extend` does not count
+# Difficulty when HTB's event details do not give one: the first whose points upper bound holds, else the first whose
+# solves lower bound holds, else default_difficulty. Points above every bound or 0 solves (the event's start) say
+# nothing. Guesses: check them against the event's real points before it starts.
+default_difficulty = "medium"
+difficulty_points = { easy = 300, medium = 600, hard = 900 }
+difficulty_solves = { easy = 50, medium = 15, hard = 1 }
+parallel_pwn = true           # pwn + insane (first attempt) or + hard (second attempt on) on Codex runs with subagents
 
 [[lane]]
 name = "mythos-medium"

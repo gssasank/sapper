@@ -27,7 +27,8 @@ args = { event_id = "ctf_id" }
 name = "name"
 flag_format = "flag_format"
 challenges = "challenges"
-fields = { htb_id = "id", name = "name", category = "category", description = "description", points = "points", solves = "solves", has_container = "has_docker", has_files = "has_download" }
+# difficulty is a guess too (optional: a reply without it leaves the difficulty to points, solves or the default)
+fields = { htb_id = "id", name = "name", category = "category", description = "description", points = "points", solves = "solves", has_container = "has_docker", has_files = "has_download", difficulty = "difficulty" }
 
 [challenge_solves]
 # tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses

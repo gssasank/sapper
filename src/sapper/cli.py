@@ -312,8 +312,9 @@ def _htb_print(op: str, data: dict) -> None:
               f" box ends {when(queue.get('box_deadline_at'))}; next {', '.join(queue.get('next') or []) or '-'}")
         for row in data.get("challenges") or []:
             skip = row.get("skip_reason") or ("eligible" if row.get("eligible") else "")
-            print(f"  {row['id']:24} {row['category']:9} {row['state']:11} turns {row.get('turns', 0)} "
-                  f"wrong {row['wrong_flags']} held {row['held_flags']}  {row.get('lane') or '-':22} {skip}")
+            print(f"  {row['id']:24} {row['category']:9} {row.get('difficulty') or '-':7} {row['state']:11} "
+                  f"turns {row.get('turns', 0)} wrong {row['wrong_flags']} held {row['held_flags']}  "
+                  f"{row.get('lane') or '-':22} {skip}" + ("  parallel" if row.get("parallel") else ""))
         for agent, vendor in (data.get("vendors") or {}).items():
             if vendor.get("health") != "ok":
                 print(f"  vendor {agent}: {vendor['health']} until {when(vendor.get('limited_until'))}")
@@ -635,6 +636,21 @@ def main(argv: list[str] | None = None) -> int:
     p = control_parser("settings", "show settings, or change them: KEY=VALUE ... (JSON values; null removes)")
     p.add_argument("changes", nargs="*")
     p.set_defaults(func=lambda a: _htb_request(a, "settings", {"changes": _settings_changes(a.changes)}))
+    p = control_parser("difficulty", "set a challenge's difficulty (its base time box), or auto")
+    p.add_argument("challenge")
+    p.add_argument("difficulty", choices=["easy", "medium", "hard", "insane", "auto"])
+    p.set_defaults(func=lambda a: _htb_request(a, "difficulty", {"challenge": a.challenge,
+                                                                 "difficulty": a.difficulty}))
+    p = control_parser("extend", "add minutes (1-240) to the running turn's time box")
+    p.add_argument("challenge")
+    p.add_argument("minutes", type=int)
+    p.add_argument("attempt_id")
+    p.set_defaults(func=lambda a: _htb_request(a, "extend", {"challenge": a.challenge, "minutes": a.minutes,
+                                                             "attempt_id": a.attempt_id}))
+    p = control_parser("parallel", "parallel mode for a challenge (Codex subagents): on, off or auto")
+    p.add_argument("challenge")
+    p.add_argument("mode", choices=["on", "off", "auto"])
+    p.set_defaults(func=lambda a: _htb_request(a, "parallel", {"challenge": a.challenge, "mode": a.mode}))
     p = control_parser("queue", "pause, resume, pin <challenge> or unpin the automatic queue")
     p.add_argument("action", choices=["pause", "resume", "pin", "unpin"])
     p.add_argument("challenge", nargs="?", default=None)

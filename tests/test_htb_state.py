@@ -209,7 +209,12 @@ def test_htb_toml_defaults_lanes_and_kits():
     assert (settings.spacing_s, settings.wait_s, settings.wrong_cap, settings.wrong_ceiling,
             settings.candidates_per_attempt) == (10, 25, 3, 5, 10)
     assert vars(settings.queue) == {"enabled": True, "time_box_s": 2700, "max_turns_per_challenge": 6,
-                                    "solves_refresh_s": 600, "auto_import": True}
+                                    "solves_refresh_s": 600, "auto_import": True,
+                                    "box_s": {"easy": 2700, "medium": 5400, "hard": 7200, "insane": 10800},
+                                    "extend_s": 1800, "progress_window_s": 900, "max_extensions": 2,
+                                    "default_difficulty": "medium",
+                                    "difficulty_points": {"easy": 300, "medium": 600, "hard": 900},
+                                    "difficulty_solves": {"easy": 50, "medium": 15, "hard": 1}, "parallel_pwn": True}
     assert settings.context_for("Drill") == prompt.htb_context("Drill")
     lanes = evaluate.load_lanes(config.HTB_FILE)
     assert list(lanes) == ["mythos-medium", "mythos-low", "sol-cyber-high-fast", "flash-max"]
@@ -249,10 +254,55 @@ def test_htb_toml_defaults_lanes_and_kits():
     ({"wrong_ceiling": 2}, "wrong_ceiling"),
     ({"queue.time_box_s": 0}, "positive"),
     ({"queue.nope": 1}, "cannot be changed"),
+    ({"queue.box_s": {"hard": float("nan")}}, "expected int"),
+    ({"queue.box_s": {"hard": float("inf")}}, "expected int"),
+    ({"queue.box_s": {"hard": 0}}, "at least 1 second"),
+    ({"queue.box_s": {"expert": 600}}, "unknown difficulties"),
+    ({"queue.box_s": [600]}, "table of difficulty"),
+    ({"queue.difficulty_points": {"easy": -1}}, "negative"),
+    ({"queue.difficulty_points": {"easy": 500, "medium": 100}}, "must rise"),
+    ({"queue.difficulty_solves": {"easy": 1, "hard": 50}}, "fall"),
+    ({"queue.difficulty_solves": {"very easy": 1}}, "unknown difficulties"),
+    ({"queue.extend_s": 0}, "positive"),
+    ({"queue.extend_s": 1.5}, "expected int"),
+    ({"queue.progress_window_s": -5}, "positive"),
+    ({"queue.max_extensions": -1}, "max_extensions"),
+    ({"queue.default_difficulty": "expert"}, "default_difficulty"),
+    ({"queue.parallel_pwn": "yes"}, "expected bool"),
 ])
 def test_bad_overrides_are_refused(overrides, problem):
     with pytest.raises(config.ConfigError, match=problem):
         config.load(overrides=overrides)
+
+
+def test_difficulty_resolution_and_box_per_difficulty():
+    queue = config.load().queue
+    resolve = config.resolve_difficulty
+    for word, value in (("Very Easy", "easy"), ("easy", "easy"), ("MEDIUM", "medium"), ("Hard", "hard"),
+                        (" Insane ", "insane"), ("very_easy", "easy")):
+        assert config.normalise_difficulty(word) == value
+    assert config.normalise_difficulty("Expert") is None and config.normalise_difficulty(None) is None
+    assert resolve(queue, "Hard", 100, 99) == ("hard", "htb")              # HTB's field first
+    assert resolve(queue, "Expert", 100, 99) == ("easy", "points")         # an unknown word: points decide
+    assert resolve(queue, None, 650, 99) == ("hard", "points")
+    assert resolve(queue, None, 1000, 99) == ("easy", "solves")            # above every points bound: solves
+    assert resolve(queue, None, None, 20) == ("medium", "solves")
+    assert resolve(queue, None, None, 3) == ("hard", "solves")
+    assert resolve(queue, None, None, 0) == ("medium", "default")          # no solves yet says nothing
+    assert resolve(queue, None, True, None) == ("medium", "default")       # not a number
+    assert [queue.box_for(d) for d in config.DIFFICULTIES] == [2700, 5400, 7200, 10800]
+    fallback = config.load(overrides={"queue.box_s": {"insane": 9000}, "queue.time_box_s": 1234}).queue
+    assert (fallback.box_for("insane"), fallback.box_for("easy"), fallback.box_for(None)) == (9000, 1234, 1234)
+
+
+def test_queue_keys_may_be_left_out_for_the_old_fixed_box(tmp_path):
+    text = config.HTB_FILE.read_text()
+    start, end = text.index("# The base box of one turn"), text.index("parallel_pwn = true")
+    path = tmp_path / "htb.toml"
+    path.write_text(text[:start] + text[text.index("\n", end) + 1:])
+    queue = config.load(path).queue
+    assert (queue.box_s, queue.max_extensions, queue.parallel_pwn, queue.default_difficulty) == ({}, 0, False, "medium")
+    assert queue.box_for("insane") == queue.time_box_s == 2700
 
 
 def test_bad_files_are_refused(tmp_path):

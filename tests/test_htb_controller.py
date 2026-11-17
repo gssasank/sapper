@@ -20,8 +20,9 @@ from pathlib import Path
 import pytest
 
 from sapper import cli, paths, procs, sandbox
+from sapper import prompt as prompts
 from sapper.agents.fake import FakeAdapter
-from sapper.htb import control, controller as ctl, fake, state
+from sapper.htb import checks, config, control, controller as ctl, fake, state
 from sapper.htb.client import DisabledClient, HTBError
 from sapper.htb.controller import Controller, ControllerError, Turn, host_port
 from sapper.htb.fake import FakeClient
@@ -52,6 +53,8 @@ QUEUE = {"enabled": True, "time_box_s": 30, "max_turns_per_challenge": 1, "solve
 
 
 def toml(value) -> str:
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{k} = {toml(v)}" for k, v in value.items()) + " }"
     return ("true" if value else "false") if isinstance(value, bool) else json.dumps(value)
 
 
@@ -100,10 +103,12 @@ class Env:
         lines += ["[chain]"] + [f"{k} = {json.dumps(v)}" for k, v in (chains or CHAINS).items()]
         self.settings.write_text("\n".join(lines) + "\n" + kits + "\n")
 
-    def add_htb(self, htb_id, name, category, *, solves=None, points=None, container=False, files=True):
+    def add_htb(self, htb_id, name, category, *, solves=None, points=None, container=False, files=True,
+                difficulty=None):
         data = json.loads(self.fake_path.read_text())
         entry = {"htb_id": htb_id, "name": name, "category": category, "description": f"{name} (drill)",
-                 "points": points, "solves": solves, "has_container": container, "flag": FLAG}
+                 "points": points, "solves": solves, "has_container": container, "flag": FLAG,
+                 "difficulty": difficulty}
         if files:
             folder = self.root / "files" / str(htb_id)
             folder.mkdir(parents=True)
@@ -119,6 +124,7 @@ class Env:
         options.setdefault("poll_s", 0.05)
         options.setdefault("heartbeat_s", 0.5)
         options.setdefault("gate_options", {"provenance_wait_s": 1.0})
+        options.setdefault("progress_s", 0.1)
         c = Controller(EVENT, **options)
         self.controllers.append(c)
         return c
@@ -250,20 +256,26 @@ def test_time_box_ends_the_turn_and_the_next_turn_uses_the_next_lane(env):
     wait_for(lambda: len(env.ended("slow")) == 2 and len(env.ledger("turn_ended", "slow")) == 2, 40,
              "two turns of the slow challenge")
     turns = env.ledger("turn_started")
-    assert [t["challenge"] for t in turns] == ["slow", "quick", "slow"]
-    assert [t["reason"] for t in env.ledger("turn_ended", "slow")] == ["timeout", "timeout"]
-    first, second = env.ledger("attempt_started", "slow")
+    assert [t["challenge"] for t in turns][:3] == ["slow", "quick", "slow"]  # then slow alone goes on (last standing)
+    assert [t["reason"] for t in env.ledger("turn_ended", "slow")][:2] == ["timeout", "timeout"]
+    first, second = env.ledger("attempt_started", "slow")[:2]
     assert (first["lane"], second["lane"]) == ("idle-a", "idle-b")
-    assert env.record(first["attempt_id"])["result"]["end_reason"] == "timeout"
+    # the controller's stop callback ends the worker at the box (the adapter's own timer is only a backstop)
+    assert env.record(first["attempt_id"])["stop_when"]["reason"] == "time_box"
+    assert env.ended("slow")[0]["stop"] == "time_box" and row(c, "slow")["last_end"] == "timeout"
     prompt = env.record(second["attempt_id"])["prompt"]
     assert "This is attempt 2 on this challenge; read NOTES.md first." in prompt
     assert "the previous turn on this challenge ended (timeout)" in prompt
-    stops = wait_for(lambda: [x for x in fake.calls(env.fake_path) if x["method"] == "container_stop"][1:] and
-                     [x for x in fake.calls(env.fake_path) if x["method"] == "container_stop"], 10, "the second stop")
-    assert len(stops) == 2 and stops[0]["at"] <= turns[1]["at"]
     work = paths.htb_work_dir(EVENT, "slow")
     assert (work / "NOTES.md").read_text().count("fake agent") == 0 and (work / "readme.txt").is_file()
-    wait_for(lambda: row(c, "slow")["skip_reason"] == "max_turns", 5, "max_turns")
+    # over max_turns with nothing else left, slow goes on at once on the next lane (wrapping), same container
+    third = wait_for(lambda: env.ledger("turn_started", "slow")[2:], 10, "the third turn")[0]
+    assert third["container_reused"] and env.ledger("turn_ended", "slow")[1]["container_kept"]
+    wait_for(lambda: len(env.ledger("attempt_started", "slow")) == 3, 10, "its attempt")
+    assert env.ledger("attempt_started", "slow")[2]["lane"] == "idle-a"
+    stops = fake.calls(env.fake_path, "container_stop")
+    assert len(stops) == 1 and stops[0]["at"] <= turns[1]["at"]  # stopped only when quick was waiting
+    assert len(fake.calls(env.fake_path, "container_start")) == 2
 
 
 # ---------------------------------------------------------------- failover inside a turn
@@ -273,7 +285,7 @@ def test_a_block_gets_one_fresh_session_then_the_next_lane(env):
     c = env.serve()
     assert env.call("challenge_add", id="blk", category="block")["ok"]
     wait_for(lambda: env.ledger("turn_ended", "blk"), 30, "the turn to end")
-    started = env.ledger("attempt_started", "blk")
+    started = [a for a in env.ledger("attempt_started", "blk") if a["turn_n"] == 0]  # later turns follow (alone)
     assert [(a["lane"], a["reason"]) for a in started] == [("block", "queue"), ("block", "retry"),
                                                            ("finish", "failover")]
     assert env.ledger("retry_used", "blk")[0]["lane"] == "block"
@@ -286,7 +298,7 @@ def test_two_blocking_lanes_run_at_most_twice_each(env):
     env.serve()
     assert env.call("challenge_add", id="blk2", category="blocks")["ok"]
     wait_for(lambda: env.ledger("turn_ended", "blk2"), 30, "the turn to end")
-    lanes = [a["lane"] for a in env.ledger("attempt_started", "blk2")]
+    lanes = [a["lane"] for a in env.ledger("attempt_started", "blk2") if a["turn_n"] == 0]
     assert lanes == ["block", "block", "block-b", "block-b"]
     assert env.ledger("turn_ended", "blk2")[0]["reason"] == "chain_exhausted"
 
@@ -299,13 +311,14 @@ def test_a_usage_limit_fails_over_at_once_and_the_agent_is_skipped_until_it_rese
     assert env.call("challenge_add", id="b-next", category="next")["ok"]
     assert env.call("queue", action="resume")["ok"]
     wait_for(lambda: env.ledger("turn_ended", "b-next"), 30, "both turns")
-    assert [(a["lane"], a["reason"]) for a in env.ledger("attempt_started", "a-limit")] == [
+    assert [(a["lane"], a["reason"]) for a in env.ledger("attempt_started", "a-limit") if a["turn_n"] == 0] == [
         ("limit", "queue"), ("finish", "failover")]
     cooldown = env.ledger("cooldown")[0]
     assert cooldown["agent"] == "claude"
-    assert [a["lane"] for a in env.ledger("attempt_started", "b-next")] == ["finish"]  # claude's lane skipped
+    assert [a["lane"] for a in env.ledger("attempt_started", "b-next") if a["turn_n"] == 0] == ["finish"]
     vendors = snapshot(c)["vendors"]
     assert vendors["claude"]["health"] == "limited" and vendors["claude"]["limited_until"] == cooldown["until"]
+    assert env.call("queue", action="pause")["ok"]  # both stay candidates past max_turns: stop the queue here
     wait_for(lambda: snapshot(c)["vendors"]["claude"]["health"] == "ok", 10, "the cooldown to end")
 
 
@@ -396,22 +409,34 @@ def test_pause_pin_resume_manual_start_refused_and_owner_stop(env):
     assert env.call("stop", challenge="q3", attempt_id=c.active.attempt_id)["ok"]
     wait_for(lambda: all(env.ledger("turn_ended", x) for x in ("q1", "q2", "q3")), 30, "all three turns")
     assert env.ledger("turn_ended", "q3")[0]["reason"] == "owner_stopped"
-    assert [t["challenge"] for t in env.ledger("turn_started")] == ["q3", "q1", "q2"]
+    assert [t["challenge"] for t in env.ledger("turn_started")][:3] == ["q3", "q1", "q2"]
     r = row(c, "q3")
     assert r["skip_reason"] == "owner_stopped" and r["attempt_id"] == env.ledger("attempt_started", "q3")[0][
         "attempt_id"] and r["lane"] == "idle-a"
-    assert row(c, "q1")["skip_reason"] == "max_turns"
-    wait_for(lambda: snapshot(c)["queue"]["state"] == "idle", 5, "idle")
-    # a manual start is allowed when nothing runs, even past max_turns
+    # q1 and q2 are both past max_turns (1) and nothing else can run: the limit only orders, the queue goes on
+    wait_for(lambda: len(env.ledger("turn_started", "q1")) >= 2, 15, "q1's second turn")
+    assert row(c, "q1")["skip_reason"] != "max_turns" and row(c, "q3")["skip_reason"] == "owner_stopped"
+    assert env.call("queue", action="pause")["ok"]
+
+    def settled():  # the running turn may idle until its box: stop it
+        active = c.active
+        if active is not None:
+            env.call("stop", challenge=active.challenge, attempt_id=active.attempt_id)
+        return c.busy is None and snapshot(c)["queue"]["state"] == "paused"
+
+    wait_for(settled, 20, "the queue to stop")
+    # a manual start is allowed when nothing runs, even past max_turns and paused
+    ended = len(env.ledger("turn_ended", "q1"))
     reply = env.call("start", challenge="q1", lane="finish-c")
     assert reply["ok"] and reply["data"]["lane"] == "finish-c"
-    wait_for(lambda: len(env.ledger("turn_ended", "q1")) == 2, 20, "the manual turn of q1")
+    wait_for(lambda: len(env.ledger("turn_ended", "q1")) == ended + 1, 20, "the manual turn of q1")
     last = env.ledger("attempt_started", "q1")[-1]
     assert last["attempt_id"] == reply["data"]["attempt_id"] and last["lane"] == "finish-c"
     assert last["reason"] == "start"
     # ends_at: nothing more starts
     assert env.call("settings", changes={"ends_at": time.time() - 1})["ok"]
     assert env.call("queue", action="pin", challenge="q3")["ok"]  # clears owner_stopped
+    assert env.call("queue", action="resume")["ok"]
     time.sleep(0.5)
     assert len(env.ledger("turn_started", "q3")) == 1
     assert any("ends_at" in e["text"] for e in env.events("queue_idle"))
@@ -771,8 +796,9 @@ class FixedSecrets:
 
 
 def build_sample(root: Path, monkeypatch) -> tuple[str, str]:
-    """state.json and events.jsonl of a sample event: web-1 running (claude limited, failover to codex), rev-1 solved,
-    pwn-1 on hold with a held flag, misc-1 next in the queue."""
+    """state.json and events.jsonl of a sample event: web-1 running (claude limited, failover to codex; its box extended
+    once for progress), rev-1 solved, pwn-1 on hold with a held flag (the owner set it insane), misc-1 next in the queue
+    (the owner turned parallel mode on: its next lane is Codex, so its row says parallel)."""
     monkeypatch.setattr(state, "secrets", FixedSecrets)
     clock = FixedClock()
     t0 = clock.t
@@ -825,15 +851,16 @@ def build_sample(root: Path, monkeypatch) -> tuple[str, str]:
                            "attempt_deadline_at": t0 + 2700, "last_note": None}
         web = attempt("web-1", "20271115T090000Z-web-1-codex-0003", "sol-cyber-high-fast")
         turn = Turn("web-1", 0, clock.t, 2700, ["mythos-medium", "sol-cyber-high-fast", "flash-max"],
-                    tried={"mythos-medium": 1, "sol-cyber-high-fast": 1}, last_lane="sol-cyber-high-fast")
-        c._event("turn_started", challenge="web-1", text="turn 1 of web-1 (queue); time box 2700s",
-                 turn_n=0, box_s=2700)
+                    tried={"mythos-medium": 1, "sol-cyber-high-fast": 1}, last_lane="sol-cyber-high-fast",
+                    difficulty="medium")
+        c._event("turn_started", challenge="web-1", text="turn 1 of web-1 (queue); time box 2700s (medium)",
+                 turn_n=0, box_s=2700, difficulty="medium")
         c._event("attempt_started", challenge="web-1", attempt_id="20271115T085500Z-web-1-claude-0004",
                  lane="mythos-medium", text="attempt 1 on web-1: mythos-medium (queue), 2699s", attempt_n=1,
-                 instance_n=1, reason="queue", turn_n=0)
+                 instance_n=1, reason="queue", turn_n=0, parallel=False)
         c._event("attempt_ended", challenge="web-1", attempt_id="20271115T085500Z-web-1-claude-0004",
                  lane="mythos-medium", text="attempt on web-1 (mythos-medium) ended: rate_limited",
-                 end_reason="rate_limited", refused=None, duration_s=40.5, stop=None)
+                 end_reason="rate_limited", refused=None, duration_s=40.5, stop=None, parallel=False)
         until = clock.t + 3600
         c.cooldowns["claude"] = {"until": until, "since": clock.t, "challenge": "web-1"}
         c._event("rate_limited", challenge="web-1", lane="mythos-medium",
@@ -843,16 +870,24 @@ def build_sample(root: Path, monkeypatch) -> tuple[str, str]:
                  from_lane="mythos-medium", to_lane="sol-cyber-high-fast", reason="rate_limited")
         c._event("attempt_started", challenge="web-1", attempt_id=web.attempt_id, lane="sol-cyber-high-fast",
                  text="attempt 2 on web-1: sol-cyber-high-fast (failover), 2650s", attempt_n=2, instance_n=1,
-                 reason="failover", turn_n=0)
+                 reason="failover", turn_n=0, parallel=False)
+        turn.granted_s, turn.extensions, turn.last_attempt = 1800, 1, web.attempt_id
+        c._event("box_extended", challenge="web-1", attempt_id=web.attempt_id,
+                 text="web-1: progress in the last 900s; time box extended by 1800s (extension 1 of 2)",
+                 by="progress", added_s=1800, extensions=1, deadline_at=turn.deadline)
+        # Later additions go last: tests/test_htb_page.py reads the earlier events at fixed times.
+        command("difficulty", challenge="pwn-1", difficulty="insane")
+        command("parallel", challenge="misc-1", mode="on")
         c.current, c.busy, c.active = turn, "web-1", web
         c.turns["web-1"], c.attempts_n["web-1"] = 1, 2
         c.live["web-1"] = {"lane": "sol-cyber-high-fast", "attempt_id": web.attempt_id,
-                           "attempt_started_at": clock.t, "attempt_deadline_at": clock.t + 2650,
-                           "last_note": "mythos-medium hit its vendor's usage limit"}
+                           "attempt_started_at": clock.t, "attempt_deadline_at": turn.deadline,
+                           "last_note": "mythos-medium hit its vendor's usage limit", "parallel": False}
         c.probe["web-1"] = {"ok": True, "checked_at": clock.t, "fails": 0}
         c._queue_mode("running")
         written = c._write_state()
         assert written["queue"]["next"] == ["misc-1"]
+        assert written["queue"]["box_deadline_at"] == turn.deadline
         return (c.root / "state.json").read_text(), (c.root / "events.jsonl").read_text()
     finally:
         c.shutdown()
@@ -906,9 +941,17 @@ def test_read_model_fixture_contract(env, monkeypatch):
         assert f["status"] in FLAG_STATUSES and f["held_reason"] in (*HELD_REASONS, None)
         assert f["reject_reason"] in (*REJECT_REASONS, None) and f["unknown_kind"] in (*UNKNOWN_KINDS, None)
     assert s["vendors"]["claude"]["health"] == "limited" and s["vendors"]["codex"]["health"] == "ok"
+    rows = {r["id"]: r for r in s["challenges"]}
+    for r in rows.values():
+        assert r["difficulty"] in config.DIFFICULTIES and r["difficulty_source"] in state.DIFFICULTY_SOURCES
+        assert isinstance(r["box_extensions"], int) and isinstance(r["parallel"], bool)
+    assert (rows["pwn-1"]["difficulty"], rows["pwn-1"]["difficulty_source"]) == ("insane", "owner")
+    assert rows["web-1"]["box_extensions"] == 1 and rows["misc-1"]["parallel"] and not rows["web-1"]["parallel"]
+    assert s["queue"]["box_deadline_at"] == rows["web-1"]["attempt_deadline_at"]
     assert [e["seq"] for e in fixture_events] == list(range(1, len(fixture_events) + 1))
     assert all(e["text"] is not None and len(e["text"]) <= 300 for e in fixture_events)
-    assert {"flag_correct", "on_hold", "flag_held", "failover", "command"} <= {e["type"] for e in fixture_events}
+    assert {"flag_correct", "on_hold", "flag_held", "failover", "command", "box_extended"} <= {
+        e["type"] for e in fixture_events}
     assert fixture_events[0]["data"]["generation"] == s["generation"]
 
 
@@ -1382,3 +1425,503 @@ def test_an_owner_stop_between_attempts_and_an_overtaken_hint_end_with_the_turn(
     c._end_turn(Turn("ex1", 0, time.time(), 30, ["finish"]), "solved")
     assert c._next is None  # not carried into the challenge's next turn
     c.shutdown()
+
+
+# ---------------------------------------------------------------- Plan 008 PR F: the dynamic time box, parallel pwn
+
+
+def fake_run(seen):
+    """A ``run_attempt`` stand-in that records its arguments and finishes at once."""
+    def run(**kwargs):
+        seen.append(kwargs)
+        return {"attempt_id": kwargs["attempt_id"], "result": {"end_reason": "finished"}}
+    return run
+
+
+def test_difficulty_from_htb_points_solves_owner_and_a_refresh_keeps_the_owner(env):
+    env.write_settings(queue={"difficulty_points": {"easy": 100, "medium": 300},
+                              "difficulty_solves": {"easy": 50, "hard": 1}})
+    env.add_htb(501, "Named", "web", difficulty="Insane", points=50)
+    env.add_htb(502, "Cheap", "web", points=80)
+    env.add_htb(503, "Popular", "web", points=999, solves=70)
+    env.add_htb(504, "Unknown", "web")
+    c = env.controller()
+    c._import("all", download=False)
+    found = {x["id"]: (x["difficulty"], x["difficulty_source"], x.get("htb_difficulty")) for x in c.store.challenges()}
+    assert found == {"named": ("insane", "htb", "insane"), "cheap": ("easy", "points", None),
+                     "popular": ("easy", "solves", None), "unknown": ("medium", "default", None)}
+    assert c._op_difficulty({"challenge": "named", "difficulty": "easy"}, "cli")[0]
+    data = json.loads(env.fake_path.read_text())
+    data["challenges"][0]["difficulty"] = "Hard"  # HTB changes its field; the refresh keeps the owner's choice
+    env.fake_path.write_text(json.dumps(data))
+    c._import("all", download=False, add=False, refresh=True)
+    named = c.store.challenge("named")
+    assert (named["difficulty"], named["difficulty_source"], named["htb_difficulty"]) == ("easy", "owner", "hard")
+    assert (row(c, "named")["difficulty"], row(c, "named")["difficulty_source"]) == ("easy", "owner")
+    assert c._op_difficulty({"challenge": "named", "difficulty": "auto"}, "cli")[2]["difficulty_source"] == "htb"
+    assert c.store.challenge("named")["difficulty"] == "hard"
+    for bad in ("expert", None, 3):
+        with pytest.raises(ctl.Refused, match="difficulty must be"):
+            c._op_difficulty({"challenge": "named", "difficulty": bad}, "cli")
+    c._op_difficulty({"challenge": "cheap", "difficulty": "insane"}, "cli")
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))  # the override comes back from the ledger
+    assert c._difficulty(c.store.challenge("cheap")) == ("insane", "owner")
+    assert c._difficulty(c.store.challenge("named")) == ("hard", "htb")
+    c.shutdown()
+
+
+def test_the_base_box_follows_the_difficulty_and_the_worker_gets_all_the_time_the_turn_could_reach(env,
+                                                                                                    monkeypatch):
+    env.write_settings(queue={"time_box_s": 33, "box_s": {"hard": 77}, "max_extensions": 2, "extend_s": 10})
+    seen = []
+    monkeypatch.setattr(ctl, "run_attempt", fake_run(seen))
+    c = env.controller(client=DisabledClient("none", "off"))
+    for cid in ("bx-hard", "bx-mid", "bx-end"):
+        c.store.add_challenge(cid, category="fin")
+    c._op_difficulty({"challenge": "bx-hard", "difficulty": "hard"}, "cli")
+    c._run_turn(challenge="bx-hard", reason="queue")
+    c._run_turn(challenge="bx-mid", reason="queue")
+    started = {t["challenge"]: t for t in env.ledger("turn_started")}
+    hard, mid = started["bx-hard"], started["bx-mid"]
+    assert (hard["box_s"], hard["difficulty"], hard["difficulty_source"]) == (77, "hard", "owner")
+    assert hard["deadline_at"] == hard["box_start"] + 77 and not hard["container_reused"]
+    assert (mid["box_s"], mid["difficulty"], mid["difficulty_source"]) == (33, "medium", "default")  # time_box_s
+    assert seen[0]["time_limit_s"] >= 77 - 1 + 2 * 10 + ctl.OWNER_HEADROOM_S  # the stop callback ends it at the box
+    config.update_overrides(c.store, {"ends_at": time.time() + 50})
+    c._run_turn(challenge="bx-end", reason="queue")
+    assert 40 <= seen[-1]["time_limit_s"] <= 50  # never past the event's end
+    c.shutdown()
+
+
+@pytest.mark.parametrize("signal, extensions", [("notes", 2), ("commands", 2), ("repeats", 0), ("none", 0)])
+def test_the_box_is_extended_only_while_the_attempt_shows_progress(env, signal, extensions):
+    env.write_settings(queue={"time_box_s": 2, "extend_s": 1, "progress_window_s": 1, "max_extensions": 2})
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="px", category="idlef")["ok"]
+    done = threading.Event()
+
+    def worker():  # what a worker that makes (or does not make) progress leaves behind
+        n = 0
+        while not done.is_set():
+            active = c.active
+            if active is not None and (active.run_dir / "agent").is_dir():
+                n += 1
+                if signal == "notes":
+                    with open(paths.htb_work_dir(EVENT, "px") / "NOTES.md", "a") as handle:
+                        handle.write(f"- finding {n}\n")
+                elif signal in ("commands", "repeats"):
+                    command = f"python3 try_{n}.py" if signal == "commands" else "ls -la"
+                    with open(active.run_dir / "agent" / "transcript.jsonl", "a") as handle:
+                        handle.write(json.dumps({"time": time.time(), "type": "command", "command": command}) + "\n")
+            time.sleep(0.2)
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    try:
+        assert env.call("start", challenge="px")["ok"]
+        wait_for(lambda: env.ledger("turn_ended", "px"), 20, "the turn to end")
+    finally:
+        done.set()
+        thread.join(5)
+    turn = env.ledger("turn_started", "px")[0]
+    grown = env.ledger("box_extended", "px")
+    assert [x["by"] for x in grown] == ["progress"] * extensions
+    assert [x["extensions"] for x in grown] == list(range(1, extensions + 1))
+    assert len(env.events("box_extended")) == extensions
+    deadline = turn["box_start"] + 2 + extensions
+    assert not grown or grown[-1]["deadline_at"] == deadline
+    (ended,) = env.ended("px")
+    assert ended["stop"] == "time_box" and env.ledger("turn_ended", "px")[0]["reason"] == "timeout"
+    record = env.record(ended["attempt_id"])
+    assert record["stop_when"]["reason"] == "time_box" and record["stop_when"]["at"] >= deadline
+    assert record["stop_when"]["at"] < deadline + 1.5
+    assert row(c, "px")["last_end"] == "timeout" and row(c, "px")["box_extensions"] == 0  # the turn is over
+
+
+def test_hostile_notes_and_transcripts_neither_block_nor_count_as_progress(env, tmp_path, monkeypatch):
+    folder = tmp_path / "agent"
+    folder.mkdir()
+    os.mkfifo(folder / "claude.jsonl")
+    (tmp_path / "real.jsonl").write_text(json.dumps({"type": "command", "command": "x"}) + "\n")
+    os.symlink(tmp_path / "real.jsonl", folder / "codex.jsonl")
+    big = json.dumps({"type": "command", "command": "y" * (checks.COMMAND_LINE_CAP + 10)}) + "\n"
+    (folder / "transcript.jsonl").write_text(big)
+    for name in ("claude.jsonl", "codex.jsonl"):
+        assert checks.new_commands(folder / name, 0) == ([], 0)
+    assert checks.new_commands(folder / "transcript.jsonl", 0) == ([], len(big))  # skipped, never parsed
+    lines = [{"type": "command", "command": "z"},  # the fake agent, Claude, Codex (started + completed), DeepSeek
+             {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                                                            "input": {"command": "id"}}]}},
+             {"type": "item.started", "item": {"id": "i1", "type": "command_execution", "command": "uname -a"}},
+             {"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": "uname -a",
+                                                 "aggregated_output": "Linux"}},
+             {"method": "session.event", "payload": {"event": {"type": "tool/call", "data": {
+                 "callId": "c1", "name": "shell", "arguments": json.dumps({"cmd": "ls"})}}}},
+             {"type": "output", "text": "not a command"}]
+    with open(folder / "transcript.jsonl", "a") as handle:
+        handle.write("".join(json.dumps(x) + "\n" for x in lines) + '{"type": "command", "command": "half')
+    digests, offset = checks.new_commands(folder / "transcript.jsonl", len(big))
+    assert len(digests) == 5 and len(set(digests)) == 4 and offset < (folder / "transcript.jsonl").stat().st_size
+    monkeypatch.setattr(checks, "COMMAND_SCAN_CAP", 4096)  # a file far ahead is skipped to its last bytes
+    (folder / "transcript.jsonl").write_text("".join(json.dumps({"type": "command", "command": f"c{i}"}) + "\n"
+                                                     for i in range(2000)))
+    digests, offset = checks.new_commands(folder / "transcript.jsonl", 0)
+    assert 0 < len(digests) < 200 and offset == (folder / "transcript.jsonl").stat().st_size
+    # the controller's sampler on a FIFO, a link and a huge NOTES.md, with a FIFO transcript beside the real one
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("hx", category="idle")
+    work = paths.htb_work_dir(EVENT, "hx")
+    work.mkdir(parents=True)
+    run_dir = env.event_dir / "attempts" / "aid-hx-0001"
+    (run_dir / "agent").mkdir(parents=True)
+    os.mkfifo(run_dir / "agent" / "claude.jsonl")
+    turn = Turn("hx", 0, time.time() - 10, 5, ["idle-a"])
+    c.current, c.active = turn, Attempt("hx", "aid-hx-0001", run_dir)
+    config.update_overrides(c.store, {"queue.max_extensions": 2, "queue.progress_window_s": 60})
+
+    def sample():
+        thread = threading.Thread(target=c._sample_progress, daemon=True)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive(), "the sampler blocked"
+
+    outside = tmp_path / "outside-notes.md"
+    outside.write_text("x\n")
+    for kind in ("fifo", "symlink", "huge"):
+        (work / "NOTES.md").unlink(missing_ok=True)
+        if kind == "fifo":
+            os.mkfifo(work / "NOTES.md")
+        elif kind == "symlink":
+            os.symlink(outside, work / "NOTES.md")
+        else:
+            (work / "NOTES.md").write_bytes(b"n" * (ctl.NOTES_CAP + 1))
+        c._progress = None
+        sample()
+        with open(outside if kind == "symlink" else work / "NOTES.md" if kind == "huge" else os.devnull, "a") as f:
+            f.write("more\n")
+        time.sleep(0.02)
+        sample()
+        assert c._progress["last_at"] is None, kind
+        assert c._box_over(turn, "aid-hx-0001") is True and not env.ledger("box_extended")
+    (work / "NOTES.md").unlink()
+    (work / "NOTES.md").write_text("# Notes\n")
+    c._progress = None
+    sample()
+    (work / "NOTES.md").write_text("# Notes\n- a finding\n")  # the control: a plain change counts
+    sample()
+    assert c._progress["last_at"] is not None and c._box_over(turn, "aid-hx-0001") is False
+    assert env.ledger("box_extended")[0]["deadline_at"] == turn.box_start + 5 + c.settings.queue.extend_s
+    c.current = c.active = None
+    c.shutdown()
+
+
+def test_a_resume_after_a_crash_continues_to_the_extended_deadline(env, monkeypatch):
+    now = [time.time()]
+    start = now[0] - 10
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("rx", category="idle")
+    store.append_ledger("turn_started", challenge="rx", turn_n=0, box_start=start, box_s=5, lanes=["idle-a", "idle-b"],
+                        reason="queue", deadline_at=start + 5)
+    store.append_ledger("attempt_started", attempt_id="aid-rx-0001", challenge="rx", lane="idle-a", agent="claude",
+                        instance_n=1, reason="queue", turn_n=0, deadline_at=start + 5)
+    store.append_ledger("box_extended", challenge="rx", turn_n=0, by="progress", added_s=30, extensions=1,
+                        deadline_at=start + 35, attempt_id="aid-rx-0001")
+    store.append_ledger("box_extended", challenge="rx", turn_n=0, by="owner", added_s=60, extensions=1,
+                        deadline_at=start + 95, attempt_id="aid-rx-0001")
+    store.append_ledger("box_changed", challenge="rx", turn_n=0, box_s=7, deadline_at=start + 97, difficulty="hard")
+    seen = []
+    monkeypatch.setattr(ctl, "run_attempt", fake_run(seen))
+    c = env.controller(client=DisabledClient("none", "off"), clock=lambda: now[0])
+    c._recover()
+    turn = c._resume
+    assert (turn.box_s, turn.granted_s, turn.extensions, turn.owner_s) == (7, 30, 1, 60)
+    assert turn.deadline == start + 97 and "with 87s left" in env.events("recovered")[-1]["text"]
+    c._run_turn(challenge="rx", reason="resume", resume=turn)
+    resumed = env.ledger("attempt_started", "rx")[-1]
+    assert resumed["reason"] == "resume" and resumed["deadline_at"] == start + 97
+    stop_when = seen[0]["stop_when"]
+    assert stop_when(None) is None
+    now[0] = start + 97
+    assert stop_when(None) == "time_box"  # this turn's extension budget (max_extensions 0 here) is spent
+    c.shutdown()
+
+
+def test_a_late_stop_callback_of_a_finished_attempt_never_extends_the_box(env, monkeypatch):
+    env.write_settings(queue={"time_box_s": 30, "max_extensions": 2, "extend_s": 10, "progress_window_s": 600})
+    seen = []
+    monkeypatch.setattr(ctl, "run_attempt", fake_run(seen))
+    now = [time.time()]
+    c = env.controller(client=DisabledClient("none", "off"), clock=lambda: now[0])
+    c.store.add_challenge("late", category="fin")
+    c._run_turn(challenge="late", reason="queue")
+    assert env.ledger("turn_ended", "late")[0]["reason"] == "finished"
+    c._progress = {"key": ("late", 0), "last_at": now[0]}  # the turn showed progress just now
+    now[0] += 31  # past the box: a callback still polling after the attempt ended
+    assert seen[0]["stop_when"](None) == "time_box"
+    assert not env.ledger("box_extended") and not env.events("box_extended")
+    c.shutdown()
+
+
+def test_a_failing_stop_callback_stops_the_attempt_and_ends_the_turn_as_an_error(env, monkeypatch):
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("cb", category="idle")  # the idle worker runs until something stops it
+
+    def boom(_turn, _attempt_id):
+        raise RuntimeError("box check broke")
+
+    monkeypatch.setattr(c, "_box_over", boom)
+    thread = threading.Thread(target=c._run_turn, kwargs={"challenge": "cb", "reason": "start"}, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive(), "the worker was not stopped"
+    (ended,) = env.ended("cb")
+    assert ended["stop"] == "callback_error" and ended["decision"] == {"action": "end", "reason": "error",
+                                                                       "needs_owner": True}
+    assert env.ledger("turn_ended", "cb")[0]["reason"] == "error" and env.events("needs_owner")
+    assert env.record(ended["attempt_id"])["stop_when"]["reason"] == "callback_error"
+    (error,) = [e for e in env.events("controller_error") if e.get("attempt_id") == ended["attempt_id"]]
+    assert error["data"]["error_type"] == "RuntimeError"
+    c.shutdown()
+
+
+def test_neither_extend_nor_progress_extends_an_attempt_that_is_stopping(env):
+    env.write_settings(queue={"time_box_s": 5, "max_extensions": 2, "extend_s": 10, "progress_window_s": 600})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("sx", category="idle")
+    for aid, how in (("aid-sx-0001", "time_box"), ("aid-sx-0002", "owner_stopped")):
+        turn = Turn("sx", 0, time.time() - 10, 5, ["idle-a"])
+        c.current, c.active, c._progress = turn, Attempt("sx", aid, env.event_dir / "attempts" / aid), None
+        if how == "time_box":
+            assert c._deadline_stop(aid, "sx", turn) == "time_box"  # no progress: the box is over
+        else:
+            assert c._op_stop({"challenge": "sx", "attempt_id": aid}, "cli")[0]
+        c._progress = {"key": ("sx", 0), "last_at": time.time()}  # progress now no longer earns an extension
+        with pytest.raises(ctl.Refused, match=f"already stopping \\({how}\\)"):
+            c._op_extend({"challenge": "sx", "attempt_id": aid, "minutes": 5}, "cli")
+        assert c._box_over(turn, aid) is True
+    assert not env.ledger("box_extended") and turn.deadline == turn.box_start + 5
+    c.current = c.active = None
+    c.shutdown()
+
+
+def test_turns_that_launch_no_worker_make_the_queue_back_off(env):
+    env.write_settings(queue={"time_box_s": 1})  # under a second is left once the turn exists: nothing launches
+    c = env.serve(client=DisabledClient("none", "off"))
+    assert env.call("challenge_add", id="tiny", category="idle")["ok"]
+    time.sleep(1.5)
+    turns = env.ledger("turn_started", "tiny")
+    assert 2 <= len(turns) <= 8, len(turns)  # poll_s (0.05 s) doubling, not a spin
+    assert all(t["reason"] == "timeout" for t in env.ledger("turn_ended", "tiny"))
+    assert not env.ledger("attempt_started") and not c._worker_until
+
+
+def test_failed_preparations_do_not_make_the_queue_back_off(env):  # Sol r2 S5
+    for n in range(1, 9):  # eight containers that fail to start: each waits PREP_BACKOFF_S, the queue goes on at once
+        env.add_htb(700 + n, f"Bad{n}", "web", solves=90, container=True, files=False)
+    env.add_htb(709, "Healthy", "web", solves=5)
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+
+    def failing_start(htb_id):
+        raise HTBError("container start failed (test)")
+
+    client.container_start = failing_start
+    began = time.monotonic()
+    c = env.serve(client=client)
+    wait_for(lambda: env.ledger("attempt_started", "healthy"), 30, "the healthy challenge's attempt")
+    elapsed = time.monotonic() - began
+    assert sum(1 for e in env.events("htb_error") if "container start failed" in e["text"]) == 8
+    assert not env.ledger("turn_started", "bad1")
+    assert elapsed < 6, elapsed  # a backoff after each failure would wait 0.05 s doubling: 12.75 s in all
+    wait_for(lambda: c.gate.is_solved("healthy"), 30, "the solve")
+
+
+def test_an_owner_request_ends_the_no_launch_backoff_at_once(env):  # Sol r2 S5
+    env.write_settings(queue={"time_box_s": 1})  # no turn launches a worker: each makes the queue back off
+    c = env.serve(client=DisabledClient("none", "off"), poll_s=5.0)  # the backoff: 5 s, then 10 s
+    assert env.call("challenge_add", id="tiny", category="idle")["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "tiny"), 10, "tiny's first turn")
+    time.sleep(0.3)  # the driver now waits out its backoff
+    added = time.monotonic()
+    assert env.call("challenge_add", id="go", category="idle")["ok"]  # a state change: acted on at once
+    wait_for(lambda: env.ledger("turn_ended", "go"), 10, "go's turn")
+    assert time.monotonic() - added < 2.5
+    time.sleep(0.3)  # the second backoff (10 s) has begun
+    started = time.monotonic()
+    assert env.call("start", challenge="tiny")["ok"]  # an owner start: acted on at once
+    wait_for(lambda: len(env.ledger("turn_started", "tiny")) == 2, 10, "tiny's started turn")
+    assert time.monotonic() - started < 2.5
+    assert env.ledger("turn_started", "tiny")[1]["reason"] == "start" and not c._worker_until
+
+
+@pytest.mark.parametrize("ending", ["ends_at", "solve", "hold"])
+def test_the_last_challenge_standing_keeps_its_container_and_goes_on_until_it_ends(env, ending):
+    chain = {"ends_at": ["idle-a", "idle-b"], "solve": ["idle-a", "solve"], "hold": ["idle-a", "wrong3"]}[ending]
+    env.write_settings(chains={**CHAINS, "lone": chain}, queue={"time_box_s": 2},
+                       **({"ends_at": time.time() + 8} if ending == "ends_at" else {}))
+    env.add_htb(601, "Lone", "lone", container=True, files=False)
+    c = env.serve()
+    reason = {"ends_at": "event_ended", "solve": "solved", "hold": "on_hold"}[ending]
+    wait_for(lambda: any(t["reason"] == reason for t in env.ledger("turn_ended", "lone")), 30, f"the {reason}")
+    wait_for(lambda: fake.calls(env.fake_path, "container_stop"), 10, "the container stop at the end")
+    turns, ends = env.ledger("turn_started", "lone"), env.ledger("turn_ended", "lone")
+    assert len(turns) >= 2 and not turns[0]["container_reused"] and all(t["container_reused"] for t in turns[1:])
+    assert [e["reason"] for e in ends] == ["timeout"] * (len(turns) - 1) + [reason]
+    assert all(e.get("container_kept") for e in ends[:-1]) and not ends[-1].get("container_kept")
+    assert len(fake.calls(env.fake_path, "container_start")) == 1  # one container for every turn
+    assert len(fake.calls(env.fake_path, "container_stop")) == 1
+    lanes = [a["lane"] for a in env.ledger("attempt_started", "lone")]
+    assert lanes[:2] == chain and all(t["box_s"] == 2 for t in turns)
+    if ending == "ends_at":
+        assert len(turns) >= 3 and lanes[2] == chain[0]  # the chain wraps around
+    time.sleep(0.4)
+    assert len(env.ledger("turn_started", "lone")) == len(turns)  # nothing after the end
+    assert not c.container_running.get("lone")
+
+
+def test_a_kept_container_is_stopped_when_the_queue_then_picks_something_else(env):
+    env.write_settings(queue={"time_box_s": 1, "auto_import": False})
+    env.add_htb(611, "First", "idle", container=True, files=False)
+    c = env.controller()
+    c.store.add_challenge("first", category="idle", htb_id=611, has_container=True, source="htb")
+    assert c._prepare("first", c.store.challenge("first"))
+    turn = Turn("first", 0, time.time(), 1, ["idle-a"])
+    c.turns["first"] = 1
+    c._end_turn(turn, "timeout", may_keep=True)
+    assert c._kept == "first" and c.container_running["first"]
+    c.store.add_challenge("second", category="fin")  # a new challenge with no turn yet comes first
+    c._settle_kept(c._next_job())
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [611]
+    assert c._kept is None and c._reuse is None and not c.container_running["first"]
+    c.shutdown()
+
+
+def test_owner_difficulty_and_extend_move_the_running_box(env):
+    env.write_settings(queue={"time_box_s": 30, "box_s": {"hard": 600}})
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="ob", category="idle")["ok"]
+    assert env.call("challenge_add", id="other", category="idle")["ok"]
+    aid = env.call("start", challenge="ob")["data"]["attempt_id"]
+    wait_for(lambda: c.active is not None and c.active.attempt_id == aid, 15, "the attempt")
+    start = env.ledger("turn_started", "ob")[0]["box_start"]
+    assert snapshot(c)["queue"]["box_deadline_at"] == start + 30
+    reply = env.call("difficulty", challenge="ob", difficulty="hard")
+    assert reply["ok"] and reply["data"]["box_deadline_at"] == start + 600
+    assert env.ledger("box_changed", "ob")[0]["box_s"] == 600
+    assert snapshot(c)["queue"]["box_deadline_at"] == start + 600 == row(c, "ob")["attempt_deadline_at"]
+    assert row(c, "ob")["time_limit_s"] == 600 and row(c, "ob")["difficulty_source"] == "owner"
+    for bad in ({"minutes": 0}, {"minutes": 241}, {"minutes": "5"}, {"minutes": True}):
+        assert not env.call("extend", challenge="ob", attempt_id=aid, **bad)["ok"], bad
+    stale = env.call("extend", challenge="ob", minutes=5, attempt_id="20260101T000000Z-ob-claude-0000")
+    assert not stale["ok"] and aid in stale["message"]
+    idle = env.call("extend", challenge="other", minutes=5, attempt_id=aid)
+    assert not idle["ok"] and "nothing runs on other" in idle["message"]
+    rid = str(uuid.uuid4())
+    first = env.call("extend", request_id=rid, by="mcp", challenge="ob", minutes=5, attempt_id=aid)
+    again = env.call("extend", request_id=rid, by="mcp", challenge="ob", minutes=5, attempt_id=aid)
+    assert first["ok"] and first == again and first["data"]["box_deadline_at"] == start + 900
+    assert [(x["by"], x["added_s"]) for x in env.ledger("box_extended", "ob")] == [("owner", 300)]
+    assert row(c, "ob")["box_extensions"] == 0  # owner minutes are not progress extensions
+    assert env.call("settings", changes={"ends_at": start + 1000})["ok"]
+    capped = env.call("extend", challenge="ob", minutes=240, attempt_id=aid)
+    assert capped["ok"] and capped["data"]["added_s"] == 100 and capped["data"]["box_deadline_at"] == start + 1000
+    refused = env.call("extend", challenge="ob", minutes=1, attempt_id=aid)
+    assert not refused["ok"] and "ends_at" in refused["message"]
+    assert snapshot(c)["queue"]["box_deadline_at"] == start + 1000
+    assert env.call("stop", challenge="ob", attempt_id=aid)["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "ob"), 15, "the stop")
+    assert not env.call("extend", challenge="ob", minutes=5, attempt_id=aid)["ok"]  # nothing runs now
+    assert not env.call("difficulty", challenge="nope", difficulty="hard")["ok"]
+
+
+def test_a_lower_difficulty_never_moves_the_running_deadline_into_the_past(env):
+    env.write_settings(queue={"time_box_s": 300, "box_s": {"easy": 5}})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("lo", category="idle")
+    turn = Turn("lo", 0, time.time() - 100, 300, ["idle-a"])
+    c.current = turn
+    ok, _, data = c._op_difficulty({"challenge": "lo", "difficulty": "easy"}, "cli")
+    assert ok and time.time() <= turn.deadline <= time.time() + 2 and data["box_deadline_at"] == turn.deadline
+    assert c._box_over(turn, "a") is False  # not yet; then it is over and no progress extends it
+    time.sleep(max(0.0, turn.deadline - time.time()) + 0.05)
+    assert c._box_over(turn, "a") is True
+    c.current = None
+    c.shutdown()
+
+
+def test_parallel_mode_rule_and_owner_override(env):
+    env.write_settings(queue={"parallel_pwn": True})
+    c = env.controller(client=DisabledClient("none", "off"))
+    for cid, category, difficulty in (("p-ins", "pwn", "insane"), ("p-hard", "pwn", "hard"),
+                                      ("p-mid", "pwn", "medium"), ("w-ins", "web", "insane")):
+        c.store.add_challenge(cid, category=category)
+        c._op_difficulty({"challenge": cid, "difficulty": difficulty}, "cli")
+
+    def par(cid, agent="codex", n=1):
+        return c._parallel_for(c.store.challenge(cid), agent, n)
+
+    assert par("p-ins") and not par("p-hard") and par("p-hard", n=2) and not par("p-mid", n=5)
+    assert not par("w-ins", n=3) and not par("p-ins", "claude") and not par("p-ins", "deepseek")
+    assert c._op_parallel({"challenge": "w-ins", "mode": "on"}, "cli")[0]
+    assert par("w-ins") and not par("w-ins", "claude")  # Codex lanes only, whatever the owner says
+    c._op_parallel({"challenge": "p-ins", "mode": "off"}, "cli")
+    assert not par("p-ins")
+    c._op_parallel({"challenge": "p-ins", "mode": "auto"}, "cli")
+    assert par("p-ins")
+    with pytest.raises(ctl.Refused, match="mode must be"):
+        c._op_parallel({"challenge": "p-ins", "mode": "maybe"}, "cli")
+    config.update_overrides(c.store, {"queue.parallel_pwn": False})
+    assert not par("p-ins") and par("w-ins")  # the switch turns the rule off; an owner `on` still applies
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))  # modes come back from the ledger
+    assert c.parallel_mode == {"w-ins": "on"}
+    c.shutdown()
+
+
+def test_a_parallel_attempt_gets_subagents_and_the_paragraph_only_for_itself(env, monkeypatch):
+    monkeypatch.delenv("SAPPER_SUBAGENTS", raising=False)
+    env.write_settings(lanes={**LANES, "par": ("codex", "idle")}, chains={**CHAINS, "pwn": ["par"], "web": ["par"]},
+                       queue={"parallel_pwn": True})
+    seen = []
+
+    class Recording(FakeAdapter):
+        def run(self, spec, stop):
+            seen[-1].update(run=os.environ.get("SAPPER_SUBAGENTS"), spec=spec.env.get("SAPPER_SUBAGENTS"),
+                            prompt=spec.prompt)
+            return super().run(spec, stop)
+
+    def load(agent):
+        seen.append({"agent": agent, "load": os.environ.get("SAPPER_SUBAGENTS")})
+        return Recording()
+
+    c = env.serve(load_adapter=load)
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="pz", category="pwn")["ok"]
+    assert env.call("challenge_add", id="wz", category="web")["ok"]
+    assert env.call("difficulty", challenge="pz", difficulty="insane")["ok"]
+    assert row(c, "pz")["parallel"] and not row(c, "wz")["parallel"]  # what the next attempt would be
+    for cid in ("pz", "wz"):
+        aid = env.call("start", challenge=cid)["data"]["attempt_id"]
+        wait_for(lambda: c.active is not None and c.active.attempt_id == aid and "prompt" in seen[-1], 15, cid)
+        written = json.loads((env.event_dir / "state.json").read_text()) if cid == "pz" else None
+        assert row(c, cid)["parallel"] is (cid == "pz")
+        assert env.call("stop", challenge=cid, attempt_id=aid)["ok"]
+        wait_for(lambda: env.ledger("turn_ended", cid), 15, f"{cid} to stop")
+        if written is not None:
+            wait_for(lambda: next(r for r in json.loads((env.event_dir / "state.json").read_text())["challenges"]
+                                  if r["id"] == "pz")["parallel"], 5, "parallel in state.json")
+    pwn, web = seen
+    assert pwn["agent"] == web["agent"] == "codex"
+    assert (pwn["load"], pwn["spec"], pwn["run"]) == ("on", "on", None)  # nothing process-wide stays set
+    assert (web["load"], web["spec"], web["run"]) == (None, None, None)
+    assert os.environ.get("SAPPER_SUBAGENTS") is None
+    paragraph = prompts.PARALLEL["codex"]
+    text = pwn["prompt"]
+    assert text.index("Work autonomously") < text.index(paragraph) < text.index(prompts.HTB_RULES.splitlines()[0])
+    assert paragraph not in web["prompt"]
+    assert [a["parallel"] for a in env.ledger("attempt_started")] == [True, False]
+    assert [e["data"]["parallel"] for e in env.events("attempt_started")] == [True, False]
+    assert [e["data"]["parallel"] for e in env.events("attempt_ended")] == [True, False]
+    assert c.settings.lanes["par"]["env"] == {}  # the lane itself is unchanged
