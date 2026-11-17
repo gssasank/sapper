@@ -146,17 +146,21 @@ ALARM_SKIPS = {"max_turns": "turn limit reached", "no_files": "no files: the dow
 HELD_WORDS = {"manual_mode": "manual mode: held for you to send", "wrong_cap": "3 wrong flags reached",
               "unknown": "HTB gave no clear answer", "client_unavailable": "HTB client unavailable",
               "candidate_cap": "too many flag candidates", "stale_instance": "found on an older instance"}
-REJECT_WORDS = {"sanity": "failed the sanity check", "decoy": "looks like a decoy",
-                "no_provenance": "not seen in a tool output"}
+REJECT_WORDS = {"sanity": "not a real flag", "decoy": "found in the challenge files",
+                "no_provenance": "not seen in any command output"}
 LAST_END_WORDS = {"solved": "solved", "on_hold": "on hold", "owner_stopped": "stopped by you",
                   "timeout": "time box over", "finished": "finished unsolved", "error": "ended in an error",
                   "chain_exhausted": "every lane tried this turn", "rate_limited": "usage limit",
                   "event_ended": "the event ended", "controller_restart": "closed at a controller restart"}
 UNKNOWN_WORDS = {"no_reply": "HTB did not reply", "unparsed_reply": "HTB reply not understood"}
-FLAG_WORDS = {"queued": ("QUEUED", "pending"), "sending": ("SENDING", "pending"), "correct": ("CORRECT", "ok"),
-              "incorrect": ("INCORRECT", "bad"), "unknown": ("UNKNOWN", "warn"), "not_sent": ("NOT SENT", "pending"),
-              "held": ("HELD", "warn"), "rejected": ("REJECTED", "muted"), "duplicate": ("DUPLICATE", "muted"),
-              "superseded": ("SUPERSEDED", "muted"), "owner_ok": ("OWNER OK", "ok"), "owner_bad": ("OWNER BAD", "bad")}
+# A flag's current status in words; only ``incorrect`` (HTB said wrong) is red. A rejected flag was never sent.
+FLAG_WORDS = {"queued": ("Sending to HTB…", "pending"), "sending": ("Sending to HTB…", "pending"),
+              "unknown": ("Sent, waiting for HTB", "warn"), "correct": ("Correct (HTB)", "ok"),
+              "incorrect": ("Wrong (HTB said incorrect)", "bad"), "held": ("Held for you, not sent", "warn"),
+              "rejected": ("Blocked by Sapper, never sent", "muted"), "duplicate": ("Not sent (duplicate)", "muted"),
+              "superseded": ("Not sent (already solved)", "muted"), "not_sent": ("Not sent yet", "pending"),
+              "owner_ok": ("Correct (marked by you)", "ok"), "owner_bad": ("Wrong (marked by you)", "warn")}
+GATE_REJECT_RE = re.compile(r"^(F[1-9][0-9]{0,8}) rejected \(([^)]*)\)")
 PENDING, OK, WRONG = ("queued", "sending", "not_sent", "unknown"), ("correct", "owner_ok"), ("incorrect", "owner_bad")
 LIVE_KEYS = ("running", "quiet", "blocked", "limit", "flag_submitted", "flag_queued", "target_down")
 # event type -> feed kind; the browser colours by kind. Unknown types are "plain".
@@ -325,11 +329,9 @@ def flag_row(flag: dict, now: float) -> dict | None:
     status = _str(flag.get("status")) or "unknown"
     next_try = _num(flag.get("next_try_at"))
     reconciling = status == "unknown" and next_try is not None
-    word, tone = FLAG_WORDS.get(status, (status.upper().replace("_", " "), "muted"))
-    if reconciling:
-        word = "RECONCILING"
-    if status == "rejected" and _str(flag.get("reject_reason")):
-        word = f"REJECTED ({words(REJECT_WORDS, flag['reject_reason'])})"
+    word, tone = FLAG_WORDS.get(status, (status, "muted"))
+    if status == "held" and flag.get("held_reason") == "unknown":
+        word = "Held for you"  # already sent; HTB gave no clear answer
     return {"id": fid, "challenge": _id(flag.get("challenge")), "attempt_id": _str(flag.get("attempt_id")),
             "status": status, "word": word, "tone": tone, "held_reason": _str(flag.get("held_reason")),
             "reject_reason": _str(flag.get("reject_reason")), "unknown_kind": _str(flag.get("unknown_kind")),
@@ -638,8 +640,8 @@ def _note_tiles(ctx: _Ctx, rows, unsolved_ids, over, all_solved, queue_state) ->
     if rejected:
         n = len(rejected)
         names = {r["id"]: r["name"] for r in rows}
-        tiles.append(_tile("flags_rejected", "note", f"{n} FLAG{'S' if n > 1 else ''} REJECTED",
-                           ", ".join(sorted({f"{words(REJECT_WORDS, f['reject_reason']) or 'rejected'} "
+        tiles.append(_tile("flags_rejected", "note", f"{n} FLAG{'S' if n > 1 else ''} BLOCKED, NOT SENT",
+                           ", ".join(sorted({f"{words(REJECT_WORDS, f['reject_reason']) or 'blocked'} "
                                              f"({names.get(f['challenge'], f['challenge'])})" for f in rejected})),
                            now=now))
     if ctx.alive and queue_state == "paused" and not over and not all_solved:
@@ -792,6 +794,18 @@ def _timeline(ctx: _Ctx, rows: list[dict]) -> dict:
             "solves": solves}
 
 
+def event_text(event: dict) -> str:
+    """The event's text; the gate's "F3 rejected (<reason>)" reads as blocked by Sapper, never sent (a known reason
+    in words, any other verbatim, so masking still sees it)."""
+    text = event.get("text")
+    if not isinstance(text, str):
+        return ""
+    if event.get("type") != "flag_rejected":
+        return text
+    return GATE_REJECT_RE.sub(lambda g: f"{g[1]} blocked by Sapper, never sent ({REJECT_WORDS.get(g[2], g[2])})",
+                              text, count=1)
+
+
 def _feed(m: Model) -> list[dict]:
     out = []
     for event in reversed(m.events):
@@ -800,7 +814,7 @@ def _feed(m: Model) -> list[dict]:
             continue
         out.append({"seq": event.get("seq"), "at": _past(event.get("at"), m.now), "type": kind,
                     "kind": FEED_KINDS.get(kind, "plain"), "challenge": event.get("challenge"),
-                    "lane": event.get("lane"), "text": event.get("text") or ""})
+                    "lane": event.get("lane"), "text": event_text(event)})
         if len(out) >= FEED_N:
             break
     return out
@@ -881,7 +895,7 @@ def build_detail(m: Model, cid: str) -> dict | None:
     for event in reversed(m.events):
         if event.get("challenge") == cid and event.get("type") in ALERT_TYPES:
             alerts.append({"seq": event.get("seq"), "at": _past(event.get("at"), m.now), "type": event.get("type"),
-                           "kind": FEED_KINDS.get(event.get("type"), "plain"), "text": event.get("text") or ""})
+                           "kind": FEED_KINDS.get(event.get("type"), "plain"), "text": event_text(event)})
             if len(alerts) >= ALERTS_N:
                 break
     return {"schema": VIEW_SCHEMA, "server_now": m.now, "stale": False, "id": cid, "row": row, "attempt_id": aid,
