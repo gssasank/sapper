@@ -41,6 +41,7 @@ from pathlib import Path
 
 from .. import evaluate, kits
 from . import control
+from .redact import cap
 
 HTB_FILE = Path(__file__).resolve().parents[3] / "htb.toml"
 OVERRIDES_FILE = "settings.json"
@@ -250,11 +251,19 @@ class Settings:
                 names.setdefault(model, model_family(model))
         return names
 
-    def public_text(self, text, keep=()) -> str:
+    def public_text(self, text, keep=(), redactor=None, limit: int | None = None) -> str:
         """Controller- or adapter-written text as a person may read it (before it is persisted to ``events.jsonl`` or
-        ``state.json``): every lane id and vendor model id of ``public_names`` in it replaced as a whole token, except
-        inside a string of ``keep`` quoted in it (the challenge's id, name and target: ``control.replace_tokens``)."""
-        return control.replace_tokens(text, self.public_names(), keep)
+        ``state.json``), in this order, the one rule wherever names and secrets meet: (1) ``redactor`` masks every
+        registered secret in the ORIGINAL text (a name replacement inside a flag would otherwise hide it from the
+        redactor); (2) every lane id and vendor model id of ``public_names`` replaced as a whole token, except inside
+        a string of ``keep`` quoted in it (the challenge's id, name and target: ``control.replace_tokens``); (3)
+        redacted once more (a replacement cannot complete a secret either); (4) capped at ``limit`` characters."""
+        if redactor is not None:
+            text = redactor.redact(text)
+        text = control.replace_tokens(text, self.public_names(), keep)
+        if redactor is not None:
+            text = redactor.redact(text)
+        return cap(text, limit) if limit is not None else text
 
     def kit_for(self, category: str, agent: str) -> dict:
         """``run_attempt``'s ``kit``, ``card_only``, ``card_override`` and ``kit_options`` for a category on an agent

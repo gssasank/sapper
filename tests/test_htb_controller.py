@@ -2253,6 +2253,60 @@ def test_adapter_and_runner_errors_reach_events_and_state_without_internal_names
     assert "sol-cyber-high-fast" not in blob.replace('"lane": "sol-cyber-high-fast"', "")
 
 
+def test_a_registered_secret_is_masked_before_any_name_in_it_is_replaced(env):  # S5
+    """A flag whose text holds a model id is masked whole: in a runner error stored in an event, in a note in
+    state.json and in a reply; replacing the model id first would leave the flag unmasked."""
+    secret = "HTB{private-example/gpt-6-sol/end}"
+    env.write_settings(lanes={**LANES, "sol-cyber-high-fast": ("codex", "gpt-6-sol", "sol-high-fast")},
+                       chains={**CHAINS, "misc": ["sol-cyber-high-fast"]})
+
+    def broken(_agent):
+        raise RuntimeError(f"gpt-6-sol printed {secret} on sol-cyber-high-fast")
+
+    c = env.serve(load_adapter=broken)
+    c.redactor.add(secret)
+    c._event("controller_error", text=f"queue: RuntimeError: gpt-6-sol printed {secret}")  # raw text, unredacted
+    assert env.events("controller_error")[-1]["text"] == "queue: RuntimeError: sol printed [redacted]"
+    assert env.call("challenge_add", id="leak", category="misc")["ok"]
+    wait_for(lambda: env.ended("leak"), 30, "the attempt to end")
+    ended = [e for e in env.events("attempt_ended") if e["challenge"] == "leak"][0]
+    assert ended["text"].endswith("RuntimeError: sol printed [redacted] on sol-high-fast")
+    assert env.call("queue", action="pause")["ok"]  # no retry overwrites the note below
+    wait_for(lambda: c.busy is None, 15, "the controller to settle")
+    c.live["leak"]["last_note"] = f"gpt-6-sol saw {secret}"
+    assert row(c, "leak")["last_note"] == "sol saw [redacted]"
+    status = env.call("status", by="mcp")
+    assert [r["last_note"] for r in status["data"]["challenges"] if r["id"] == "leak"] == ["sol saw [redacted]"]
+    refused = env.call("start", by="mcp", challenge="leak", lane=secret)
+    assert not refused["ok"] and "[redacted]" in refused["message"] and "private-example" not in refused["message"]
+    for name in ("events.jsonl", "state.json", "commands.jsonl"):
+        assert "private-example" not in (env.event_dir / name).read_text(), name
+
+
+def test_events_of_no_challenge_keep_challenge_strings_and_arguments_byte_identical(env):  # S6
+    """A command or operation event has no challenge field, yet its text quotes challenges: their ids, names and
+    targets and the command's argument strings are never rewritten; a real lane id in the same text still is."""
+    env.write_settings(lanes={**LANES, "mythos-medium": ("claude", "idle", "cc1-medium"),
+                              "sol-cyber-high-fast": ("codex", "gpt-6-sol", "sol-high-fast"),
+                              "sol-cyber-xhigh-fast": ("codex", "gpt-6-sol", "sol-xhigh-fast")},
+                       queue={"auto_import": False})
+    env.add_htb(601, "sol-cyber-high-fast", "web", files=False)
+    env.add_htb(602, "gpt-6-sol", "web", files=False)
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    added = env.call("challenge_add", id="mythos-medium", category="misc", name="trainer for gpt-6-sol")
+    assert added["ok"] and added["message"].startswith("added mythos-medium (")
+    command = [e for e in env.events("command") if e["data"].get("op") == "challenge_add"][0]
+    assert "ok: added mythos-medium (misc" in command["text"]
+    assert env.call("challenge_import", download=False)["ok"]
+    operation = wait_for(lambda: env.events("operation"), 30, "the import's operation event")[0]
+    assert operation["text"].endswith("ok: 2 imported (sol-cyber-high-fast, gpt-6-sol), 0 refreshed, 0 downloaded")
+    c._event("operation", text="mythos-medium (trainer for gpt-6-sol) and sol-cyber-high-fast ran on "
+                               "sol-cyber-xhigh-fast")
+    assert env.events("operation")[-1]["text"] == ("mythos-medium (trainer for gpt-6-sol) and sol-cyber-high-fast "
+                                                   "ran on sol-xhigh-fast")
+
+
 # ---------------------------------------------------------------- continue: a worker that ends early without a flag
 
 CONT_LANES = {**LANES, "w1f": ("codex", "wrong-1-finish"), "w3f": ("codex", "wrong-3-finish")}

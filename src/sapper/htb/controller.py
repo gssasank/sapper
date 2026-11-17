@@ -108,8 +108,10 @@ owner ``parallel`` that changes what the running Codex attempt would get restart
 (``config.Settings.display``): event text and data strings (``from_lane``/``to_lane`` stay ids, with
 ``from_display``/``to_display`` beside them), ``why`` notes (``last_note``), reply messages. Text persisted for a
 person (event text, adapter and runner errors in it, ``last_note``/``last_end`` in ``state.json``) passes through
-``Settings.public_text`` first (``Store.log_event``, ``_public_text``): lane ids and vendor model ids as whole tokens
-become display names / short tags, but never inside the challenge's id, name or target quoted in it. A reply to
+``Settings.public_text`` first (``Store.log_event``, ``_public_text``): registered secrets are masked in the original
+text, then lane ids and vendor model ids as whole tokens become display names / short tags, but never inside an opaque
+string quoted in it (the challenge's id, name or target; for an event of no challenge every challenge's, and a
+command's argument strings), then it is capped. A reply's message is redacted before it is translated. A reply to
 ``by: mcp`` is passed through ``control.public`` with ``Settings.public_names()``, which translates by field (its
 docstring has the table): lane-id fields become display names, controller text loses internal names, and opaque data
 (flag values, ids, names, targets, HTB's data, keys) is never changed. Lane arguments (``start``,
@@ -538,11 +540,12 @@ class Controller:
             return False
         return not (getattr(client, "checks", None) or {}).get(method)
 
-    def _event(self, type: str, *, challenge=None, attempt_id=None, lane=None, text="", **data) -> None:
-        """One event; its text loses internal lane and model ids (``Store.log_event``), never the challenge's id,
-        name or target quoted in it."""
+    def _event(self, type: str, *, challenge=None, attempt_id=None, lane=None, text="", keep=(), **data) -> None:
+        """One event; its text loses internal lane and model ids (``Store.log_event``), never an opaque string quoted
+        in it: the challenge's id, name and target, or, for an event of no challenge (a command, an import summary),
+        every challenge's; and ``keep`` (a command's argument strings)."""
         self.store.log_event(type, challenge=challenge, attempt_id=attempt_id, lane=lane, text=text, data=data,
-                             keep=lambda: self._quoted(challenge))
+                             keep=lambda: (*(self._quoted(challenge) if challenge else self._all_quoted()), *keep))
         self._dirty.set()
 
     def _quoted(self, cid: str | None) -> tuple:
@@ -552,17 +555,25 @@ class Controller:
         item = self.store.challenge(cid) or {}
         return (cid, item.get("name"), self.targets.get(cid))
 
-    def _public_keep(self, request) -> list:
-        """The opaque strings a reply's text may quote: the request's argument strings and every challenge's id,
-        name and target (``control.public`` never rewrites them)."""
-        args = request.get("args") if isinstance(request.get("args"), dict) else {}
-        keep = [v for v in args.values() if isinstance(v, str)]
+    def _all_quoted(self) -> list:
+        """Every challenge's id, name and target (opaque strings a text of no one challenge may quote)."""
+        keep = []
         try:
             for item in self.store.challenges():
                 keep += [item.get("id"), item.get("name")]
         except OSError:
             pass
         return keep + [t for t in self.targets.values() if isinstance(t, str)]
+
+    @staticmethod
+    def _arg_strings(request) -> list:
+        args = request.get("args") if isinstance(request, dict) and isinstance(request.get("args"), dict) else {}
+        return [v for v in args.values() if isinstance(v, str)]
+
+    def _public_keep(self, request) -> list:
+        """The opaque strings a reply's text may quote: the request's argument strings and every challenge's id,
+        name and target (``control.public`` never rewrites them)."""
+        return self._arg_strings(request) + self._all_quoted()
 
     def _ledger(self, type: str, **fields) -> dict:
         return self.store.append_ledger(type, **fields)
@@ -572,8 +583,10 @@ class Controller:
         self._wake.set()
 
     def _public_text(self, text, cid: str | None):
-        """``text`` (None stays None) as ``state.json`` may hold it: ``Settings.public_text``."""
-        return self.settings.public_text(text, lambda: self._quoted(cid)) if isinstance(text, str) else text
+        """``text`` (None stays None) as ``state.json`` may hold it: ``Settings.public_text`` (redacted first, then
+        names replaced; ``Store.snapshot`` caps it)."""
+        return (self.settings.public_text(text, lambda: self._quoted(cid), redactor=self.redactor)
+                if isinstance(text, str) else text)
 
     def _show(self, lane: str | None) -> str | None:
         """The lane's display name (what a person reads)."""
@@ -2372,7 +2385,7 @@ class Controller:
             self._acks[rid] = (sha, ack)
             self._log_command({"id": rid, "args_sha256": sha, "ack": ack, "done_at": self.clock(), "store": True})
         self._event("command", text=f"{op} by {by}: {'ok' if ok else 'refused'}: {ack['message']}", command_id=rid,
-                    op=op, ok=ok, side_effect=op in SIDE_EFFECT_OPS)
+                    op=op, ok=ok, side_effect=op in SIDE_EFFECT_OPS, keep=self._arg_strings(request))
         self._wake.set()
         return ack
 
