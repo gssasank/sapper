@@ -288,7 +288,7 @@ def build(event: str | None = None) -> MCPServer:
         "(difficulty -> seconds), queue.extend_s, queue.progress_window_s, queue.max_extensions, "
         "queue.default_difficulty, queue.difficulty_points, queue.difficulty_solves, queue.helpers (every sol session "
         "may start helpers), queue.helpers_off (categories where it does not), "
-        "queue.max_continues, queue.continue_min_left_s, "
+        "queue.max_continues, queue.continue_min_left_s, queue.container_poll_s, queue.container_ready_s, "
         "chain.<category> (a list of lane names as `settings` shows them), htb_event_id (fixed once a challenge "
         "exists). Showing is always "
         "fine; for a change: " + OWNER_ONLY))
@@ -309,6 +309,14 @@ def build(event: str | None = None) -> MCPServer:
         "its start + the new base + the extensions already granted (never earlier than now). " + OWNER_ONLY))
     async def difficulty(challenge: Challenge, difficulty: Literal["easy", "medium", "hard", "insane", "auto"]) -> str:
         return await call("difficulty", challenge=challenge, difficulty=difficulty)
+
+    @tool(annotations=ACTION, description=(
+        "Set a challenge's category (one of the category chains in the settings, e.g. pwn, rev, crypto, web, "
+        "forensics, misc), or auto to go back to what HTB says. Its lane chain, kit and helpers follow it from its "
+        "next turn. " + OWNER_ONLY))
+    async def category(challenge: Challenge,
+                       category: Annotated[str, Field(description="a category chain name from the settings, or auto")]) -> str:
+        return await call("category", challenge=challenge, category=category)
 
     @tool(annotations=ACTION, description=(
         "Add minutes (1-240) to the running turn's time box now (never past the event's end; not counted against the "

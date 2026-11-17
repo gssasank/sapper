@@ -196,9 +196,7 @@ def test_flags_view_words_counts_rejected_and_reconciling():
     flags.append(flag("F99", "unknown", challenge="c1", attempt_id="x", next_try_at=NOW + 30))
     rows = [view.flag_row(f, NOW) for f in flags]
     words = {r["status"] + ("+" if r["reconciling"] else ""): r["word"] for r in rows}
-    assert all(word and word.split(" (")[0] == word.split(" (")[0].upper() for word in words.values())
-    assert words["rejected"] == "REJECTED (looks like a decoy)" and words["unknown+"] == "RECONCILING"
-    assert words["not_sent"] == "NOT SENT" and words["owner_ok"] == "OWNER OK"
+    assert words["rejected"] == "Blocked by Sapper, never sent" and words["unknown+"] == "Sent, waiting for HTB"
     counts = view.flag_counts(rows)
     assert counts == {"pending": 5, "ok": 2, "wrong": 2, "held": 2, "rejected": 1, "reconciling": 1, "total": 13}
     v = build(state([row("c1", "idle")], flags))
@@ -207,6 +205,34 @@ def test_flags_view_words_counts_rejected_and_reconciling():
     assert held["title"] == "2 FLAGS HELD" and held["kind"] == "alarm"  # held, and unknown with no next try
     assert all("value" not in r for r in rows) and all(r["masked"] == view.MASKED_VALUE for r in rows)
     assert view.flag_row({"id": "../x", "status": "held"}, NOW) is None
+
+
+def test_flag_words_follow_the_current_status():
+    table = {"queued": ("Sending to HTB…", "pending"), "sending": ("Sending to HTB…", "pending"),
+             "unknown": ("Sent, waiting for HTB", "warn"), "correct": ("Correct (HTB)", "ok"),
+             "incorrect": ("Wrong (HTB said incorrect)", "bad"), "held": ("Held for you, not sent", "warn"),
+             "rejected": ("Blocked by Sapper, never sent", "muted"), "duplicate": ("Not sent (duplicate)", "muted"),
+             "superseded": ("Not sent (already solved)", "muted"), "not_sent": ("Not sent yet", "pending"),
+             "owner_ok": ("Correct (marked by you)", "ok"), "owner_bad": ("Wrong (marked by you)", "warn")}
+    for status, expected in table.items():
+        r = view.flag_row(flag("F1", status, reject_reason="decoy", next_try_at=NOW + 30), NOW)
+        assert (r["word"], r["tone"]) == expected
+    assert view.flag_row(flag("F1", "held", held_reason="unknown"), NOW)["word"] == "Held for you"  # already sent
+    assert view.flag_row(flag("F1", "brand_new"), NOW)["word"] == "brand_new"
+    assert [s for s, (_, tone) in view.FLAG_WORDS.items() if tone == "bad"] == ["incorrect"]
+
+
+def test_gate_rejection_events_read_blocked_never_sent():
+    known = ev("flag_rejected", "web-1", text="F3 rejected (no_provenance); rejected: print it")
+    odd = ev("flag_rejected", "web-1", text="F4 rejected (brand_new_reason)", seq=2)
+    leak = ev("flag_rejected", "web-1", text=f"F5 rejected ({PLAIN})", seq=3)
+    feed = view.finish(build(state([running()]), [known, odd, leak]), view.Masker([PLAIN]))["feed"]
+    texts = [e["text"] for e in reversed(feed)]
+    assert texts[0] == "F3 blocked by Sapper, never sent (not seen in any command output); rejected: print it"
+    assert texts[1] == "F4 blocked by Sapper, never sent (brand_new_reason)"
+    assert texts[2] == "F5 blocked by Sapper, never sent (HTB{••••})"
+    assert view.event_text({"type": "flag_rejected", "text": 5}) == ""
+    assert view.event_text({"type": "flag_held", "text": "F1 rejected (decoy)"}) == "F1 rejected (decoy)"
 
 
 # ---------------------------------------------------------------- clock
@@ -260,8 +286,8 @@ def test_system_tiles_and_their_kinds():
                            [flag("F1", "rejected", "a", "x", reject_reason="sanity"),
                             flag("F2", "rejected", "b", "y", reject_reason="decoy")]))
     tile = next(t for t in rejected["strip"] if t["key"] == "flags_rejected")
-    assert tile["kind"] == "note" and tile["title"] == "1 FLAG REJECTED"
-    assert tile["reason"] == "failed the sanity check (A)"
+    assert tile["kind"] == "note" and tile["title"] == "1 FLAG BLOCKED, NOT SENT"
+    assert tile["reason"] == "not a real flag (A)"
     other = build(state([running()]), current_event="other-ev")
     assert tiles(other)["other_event"] == "note" and other["event"]["other_event"] == "other-ev"
     over = build(state([row("a", "idle")], queue={"state": "idle"}, ends_at=NOW - 1))
@@ -288,7 +314,7 @@ def test_owner_text_uses_words_not_enum_values():  # H1
                      flag("F3", "rejected", "c1", "y", reject_reason="no_provenance")]))
     reasons = {t["key"]: t["reason"] for t in v["strip"]}
     assert reasons["flags_held"] == "3 wrong flags reached (Heapster), HTB did not reply (Heapster)"
-    assert reasons["flags_rejected"] == "not seen in a tool output (LCG Lottery)"
+    assert reasons["flags_rejected"] == "not seen in any command output (LCG Lottery)"
     rows = {r["id"]: r["reason"] for r in v["board"]["rows"]}
     assert rows["e1"] == "last attempt: every lane tried this turn"
     assert rows["o1"].startswith("held: HTB client unavailable")

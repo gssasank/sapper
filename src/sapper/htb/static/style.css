@@ -244,7 +244,7 @@ canvas.d.bloom{filter:blur(6px) brightness(1.5) saturate(1.5);mix-blend-mode:plu
 #w-notes.none{color:var(--dim)}
 #w-flags{flex:1.1;padding:.3rem 0;border-bottom:1px solid var(--line)} #w-events{flex:1;padding:.3rem 0}
 .flag{display:grid;grid-template-columns:2.8rem 3.6rem minmax(0,1fr) auto;gap:.2rem .7rem;align-items:center;padding:.45rem 1.1rem;font-size:.98rem;border-bottom:1px solid var(--line2)}
-.flag time{color:var(--dim)} .flag .verdict{grid-column:3/5;font-weight:700;letter-spacing:.06em;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flag time{color:var(--dim)} .flag .verdict{grid-column:3/5;font-weight:700;letter-spacing:.06em;text-align:right;overflow-wrap:anywhere}
 .flag .fm{grid-column:1/3;letter-spacing:.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mute);font-size:.9rem}
 .flag .fm.shown{grid-column:1/-1;color:var(--fg);user-select:all;white-space:pre-wrap;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;word-break:break-all}
 .flag .fb{grid-column:3/5;justify-self:end;display:flex;gap:.4rem;align-items:center}

@@ -642,6 +642,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("difficulty", choices=["easy", "medium", "hard", "insane", "auto"])
     p.set_defaults(func=lambda a: _htb_request(a, "difficulty", {"challenge": a.challenge,
                                                                  "difficulty": a.difficulty}))
+    p = control_parser("category", "set a challenge's category (a chain name from the settings), or auto")
+    p.add_argument("challenge")
+    p.add_argument("category")
+    p.set_defaults(func=lambda a: _htb_request(a, "category", {"challenge": a.challenge, "category": a.category}))
     p = control_parser("extend", "add minutes (1-240) to the running turn's time box")
     p.add_argument("challenge")
     p.add_argument("minutes", type=int)

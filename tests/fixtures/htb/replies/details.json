@@ -1,0 +1,75 @@
+{
+ "id": 9999,
+ "name": "Example CTF",
+ "org_name": "Example Org",
+ "workshop": false,
+ "team_size": 3,
+ "starts_at": "2026-03-02T09:00:00.000000Z",
+ "ends_at": "2026-03-04T09:00:00.000000Z",
+ "status": "Ongoing",
+ "logo": "https://s3.eu-central-1.amazonaws.com/htb-ctf-prod-public-storage/organizations/logos/default-org.png",
+ "hide_scoreboard": 0,
+ "participating_team": {
+  "id": 100001,
+  "name": "[AI] ai-agent-of-our-team",
+  "participating_members": 1,
+  "country_code": "WO",
+  "motto": "AI team for agent ai-agent-of-our-team",
+  "avatar": "https://example.invalid/avatars/1.png",
+  "points": 500,
+  "solved_challenges": 1,
+  "total_challenges": 1,
+  "owned_flags": 1,
+  "total_flags": 1,
+  "rank": 2,
+  "vpn_server": null,
+  "isCaptain": true,
+  "is_host": false
+ },
+ "hasVPN": null,
+ "hasPwnbox": false,
+ "hasWindowsPwnbox": false,
+ "light_mode": false,
+ "mcp_access_mode": "both",
+ "ai_usage_policy": "agentic_ai",
+ "challenges": [
+  {
+   "id": 20001,
+   "name": "Sample Challenge",
+   "creator": "example-creator",
+   "description": "A sample web challenge used as a test placeholder.",
+   "challenge_category_id": 2,
+   "difficulty": "easy",
+   "filename": "",
+   "hasDocker": 1,
+   "docker_online": null,
+   "docker_ports": null,
+   "docker_instance_type": null,
+   "points": 500,
+   "xp": 100,
+   "solves": 3,
+   "hostname": null,
+   "new": 0,
+   "hasMachine": null,
+   "isProlab": null,
+   "flagsInfo": [
+    {
+     "flag_id": 30001,
+     "identifier": null,
+     "question": null,
+     "solved": true
+    }
+   ],
+   "machine": null,
+   "status": null,
+   "solved": true,
+   "team_solves": [
+    {
+     "flag_id": 30001,
+     "solved_by": null,
+     "solved_at": "2026-03-02T11:30:00.000000Z"
+    }
+   ]
+  }
+ ]
+}

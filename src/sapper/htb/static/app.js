@@ -100,7 +100,7 @@ const SapperPage = (() => {
   const HELD_WORDS = { manual_mode: 'manual mode: held for you to send', wrong_cap: '3 wrong flags reached',
     unknown: 'HTB gave no clear answer', client_unavailable: 'HTB client unavailable', candidate_cap: 'too many flag candidates',
     stale_instance: 'found on an older instance' };
-  const REJECT_WORDS = { sanity: 'failed the sanity check', decoy: 'looks like a decoy', no_provenance: 'not seen in a tool output' };
+  const REJECT_WORDS = { sanity: 'not a real flag', decoy: 'found in the challenge files', no_provenance: 'not seen in any command output' };
   const SKIP_WORDS = { solved: 'solved', on_hold: 'on hold', max_turns: 'turn limit reached', no_files: 'no files',
     no_target: 'no target', owner_stopped: 'stopped by you', cooldown: 'its lanes are cooling down' };
   const LAST_END_WORDS = { solved: 'solved', on_hold: 'on hold', owner_stopped: 'stopped by you', timeout: 'time box over',
@@ -246,7 +246,7 @@ const SapperPage = (() => {
     out.pending = isNum(flags.pending) ? flags.pending : 0;
     out.held = isNum(flags.held) && flags.held ? ' · ' + flags.held + ' held' : '';   // held flags wait for the owner: on the big line
     out.flagSub = (isNum(flags.ok) ? flags.ok : 0) + ' ok · ' + (isNum(flags.wrong) ? flags.wrong : 0) + ' wrong';
-    out.flagTitle = out.flagSub + (isNum(flags.rejected) && flags.rejected ? ' · ' + flags.rejected + ' rejected (not wrong answers)' : '');
+    out.flagTitle = out.flagSub + (isNum(flags.rejected) && flags.rejected ? ' · ' + flags.rejected + ' blocked by Sapper, never sent' : '');
     if (vpn.up === true) out.vpn = ['UP', 'c-ok'];
     else if (vpn.exists === false) out.vpn = vpn.required ? ['MISSING', 'c-bad'] : ['NONE', 'c-dim'];
     else if (vpn.up === false) out.vpn = ['DOWN', vpn.required ? 'c-bad' : 'c-warn'];
@@ -361,7 +361,7 @@ const SapperPage = (() => {
     f = obj(f);
     const x = [];
     if (f.held_reason) x.push('held: ' + words(HELD_WORDS, f.held_reason));
-    if (f.reject_reason) x.push('rejected: ' + words(REJECT_WORDS, f.reject_reason));
+    if (f.reject_reason) x.push(words(REJECT_WORDS, f.reject_reason));
     if (f.unknown_kind) x.push(words(UNKNOWN_WORDS, f.unknown_kind));
     if (f.reconciling && isNum(f.next_try_at)) x.push('next try ' + hm(f.next_try_at));
     if (isNum(f.sent_at)) x.push('sent ' + hms(f.sent_at));
@@ -370,9 +370,8 @@ const SapperPage = (() => {
     if (isNum(f.instance_n)) x.push('instance ' + f.instance_n);
     if (f.pattern_mismatch) x.push('pattern mismatch');
     if (f.override) x.push('owner override');
-    // a rejected flag's reason goes in words on the detail line, not as the server's raw word in brackets
-    const word = f.status === 'rejected' ? 'REJECTED' : str(f.word) || str(f.status).replace(/_/g, ' ').toUpperCase();
-    return { id: FLAG_ID.test(str(f.id)) ? f.id : null, label: str(f.id), time: hm(f.found_at), word,
+    const word = str(f.word) || str(f.status);
+    return { id: FLAG_ID.test(str(f.id)) ? f.id : null, label: str(f.id), time: hm(f.found_at), word, status: str(f.status),
       tone: toneClass(f.tone), masked: str(f.masked) || '•'.repeat(8), extra: x.join(' · ') };
   }
 
@@ -1017,8 +1016,9 @@ const SapperPage = (() => {
     }
     function renderFlags(id, flags) {
       const cells = flags.map(flagCells);
-      const wrong = cells.filter(c => c.tone === 't-bad').length;
-      setT($('w-flagn'), cells.length ? cells.length + (wrong ? ' · ' + wrong + ' wrong' : '') : '');
+      const sent = cells.filter(c => ['correct', 'incorrect', 'unknown'].includes(c.status)).length;
+      const wrong = cells.filter(c => c.status === 'incorrect').length;
+      setT($('w-flagn'), cells.length ? cells.length + ' · sent to HTB: ' + sent + (wrong ? ' · ' + wrong + ' wrong' : '') : '');
       const key = id + JSON.stringify(cells) + JSON.stringify([...S.revealed.keys()]) + JSON.stringify([...S.copyMsg.entries()].map(([k, m]) => [k, m.text]));
       if (S.K.flags === key) return;
       S.K.flags = key;

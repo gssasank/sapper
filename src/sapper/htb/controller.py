@@ -81,7 +81,12 @@ challenge under the limit is eligible); order = pinned first, fewest turns, most
 (unknown last), id. Before a turn with a usable client: new challenges in HTB's event
 details are imported (``auto_import``; solves and points refreshed at most every ``solves_refresh_s``), missing
 files are downloaded and the container is started (a new instance: ``TARGET`` rewritten, queued flags of the old one
-held ``stale_instance``). When only cooldowns block, the queue waits for the earliest reset (``queue_waiting``) and
+held ``stale_instance``). HTB's start names no target: the status is asked until ``ready`` (``_start_container``,
+``queue.container_poll_s`` / ``container_ready_s``), a container already running is adopted, and one never ready is
+stopped again (the preparation failed: ``PREP_BACKOFF_S``, not a used turn). A container or files flag HTB's details
+leave unknown keeps the challenge out (``no_target`` / ``no_files``, an ``htb_unknown`` event). A challenge's category
+is the owner's ``category``, else a name HTB's team solves or all solves gave (``categories.json``), else
+mapping.toml's fallback for its category id, else misc (``_category``); a turn keeps the category it started with. When only cooldowns block, the queue waits for the earliest reset (``queue_waiting``) and
 goes on by itself; when nothing is eligible it is ``idle`` (``queue_idle``); it starts nothing at or after
 ``ends_at`` (a running attempt is stopped then) and nothing new while paused. These conditions (and solved / on hold;
 for an owner ``start`` only the deadline, solved and on hold) are checked again before a turn is prepared and after
@@ -132,9 +137,14 @@ rebuilds the decision from it), ``reconciled`` {attempt_id, challenge, pids_kill
 processes are gone and its candidates drained), ``retry_used`` {challenge, lane, turn_n}, ``continue_used`` {challenge,
 lane, turn_n} (written before the continue launches; a ``next``/``continue`` decision without it is completed by the
 resume), ``cooldown`` {agent, until, challenge}, ``owner_stopped`` /
-``owner_cleared`` {challenge}, ``container`` {challenge, action, phase: begin|end, ok, by}, ``container_observed``
-{challenge, state, target, instance_n}, ``instance`` {challenge, instance_n, target} (``Store.set_instance``),
-``target_cleared`` {challenge}, ``queue`` {action, challenge}, ``imported`` {challenge, htb_id, has_files},
+``owner_cleared`` {challenge}, ``container`` {challenge, action, phase: begin|end, ok, by} (a start's end line comes
+after its outcome, an ``instance`` or a ``container_stop_owed``: until then the start is pending and recovery finishes
+it), ``container_stop_owed`` {challenge, by} (recovery stops it whoever started it: a failed cleanup stop, or a start
+that never got an instance; one written while a start is pending marks that start's end line as not the owner's),
+``container_observed``
+{challenge, state, target, running, instance_n} (HTB's state word, e.g. ``ready``; ``running`` decides), ``instance`` {challenge, instance_n, target} (``Store.set_instance``),
+``target_cleared`` {challenge}, ``queue`` {action, challenge}, ``imported`` {challenge, htb_id, has_files} (again when
+HTB's files flag changes; the last one counts), ``category_set`` {challenge, category (null = auto)},
 ``downloaded`` {challenge, files}, ``files_copied`` {challenge, files}. ``commands.jsonl``: per command {id, op,
 args_sha256, by, received_at}, then {id, ack, done_at} (never the arguments; read-only ops log only ok and message).
 
@@ -185,7 +195,7 @@ from urllib.parse import urlsplit
 from .. import agents, evaluate, paths, procs, prompt
 from ..agents.claude import SUBAGENTS_ENV
 from ..runner import HtbAttempt, new_attempt_id, run_attempt
-from . import checks, config, control, scoreboard
+from . import checks, config, control, mapping as mapping_mod, scoreboard
 from .client import DEADLINE_S, DisabledClient, HTBError, make_client
 from .gate import Attempt, Gate, Refused
 from .redact import Redactor, install as install_redaction
@@ -215,6 +225,7 @@ PENDING_FLAGS = ("queued", "sending", "unknown", "not_sent")  # a verdict is sti
 CONTINUE_WHY = ("the previous session stopped without a correct flag; continue from NOTES.md; do not stop until "
                 "sapper-submit prints correct")
 PARALLEL_WHY = "restarted with helpers {} at the owner's request; continue from NOTES.md"
+READY_TICK_S = 0.05        # the wait for `ready` looks at a stop, the shutdown and its deadline this often
 TARGET_WAIT_S = 2.0        # `target` waits this long for a container action on the challenge, then is refused
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
 MAX_LINE = 1 << 20
@@ -222,10 +233,14 @@ NOTE_CAP, TARGET_CAP = 2000, 200
 DEFAULT_CATEGORY = "misc"
 CATEGORY_ALIASES = {"reversing": "rev", "reverse engineering": "rev", "reverse": "rev", "cryptography": "crypto",
                     "binary exploitation": "pwn", "exploitation": "pwn", "web exploitation": "web",
-                    "forensic": "forensics", "miscellaneous": "misc"}
+                    "forensic": "forensics", "miscellaneous": "misc", "fullpwn": "pwn", "full pwn": "pwn"}
+CATEGORIES_FILE = "categories.json"  # category names learned from HTB's replies (controller-only)
+# A challenge's category, best first: the owner's `category`, a name HTB's replies gave for the challenge or its
+# category id (team solves, all solves), mapping.toml's fallback table for the id, else misc.
+CATEGORY_SOURCES = ("owner", "htb", "fallback", "unknown")
 READ_OPS = ("status", "events", "flags", "htb_info")
 SIDE_EFFECT_OPS = ("start", "stop", "hint", "switch", "target", "container", "challenge_import", "flag_approve",
-                   "flag_record", "difficulty", "extend", "parallel")
+                   "flag_record", "difficulty", "extend", "parallel", "category")
 PARALLEL_MODES = ("on", "off", "auto")
 HTB_INFO = ("events", "details", "scores", "team_solves", "container_status")
 COMMAND_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
@@ -265,6 +280,7 @@ class Turn:
     decision: dict | None = None                  # what its ``attempt_ended`` line decided (None: it did not end)
     plan: tuple | None = None                     # a resume: (lane, attempt_reason, why, attempt_id)
     difficulty: str | None = None                 # the challenge's difficulty when the turn started
+    category: str | None = None                   # its category then (the turn's chain, kit and helpers follow it)
     granted_s: int = 0                            # seconds added by progress extensions
     extensions: int = 0                           # progress extensions granted (at most queue.max_extensions)
     owner_s: int = 0                              # seconds added by the owner's `extend`
@@ -377,7 +393,7 @@ def _connect(endpoint: tuple[str, int], timeout: float) -> bool:
 class Controller:
     OPS = ("status", "events", "flags", "htb_info", "challenge_add", "challenge_import", "start", "stop", "hint",
            "switch", "target", "container", "settings", "queue", "flag_approve", "flag_record", "difficulty", "extend",
-           "parallel")
+           "parallel", "category")
 
     def __init__(self, event: str, *, name: str | None = None, htb_event_id: int | None = None,
                  settings_path=None, client=None, load_adapter=None, clock=time.time, probe_s: float = PROBE_S,
@@ -440,6 +456,12 @@ class Controller:
         self.paused, self.pinned = False, None
         self.difficulty_owner: dict[str, str] = {}  # the owner's `difficulty` overrides (ledger)
         self.parallel_mode: dict[str, str] = {}     # the owner's `parallel` on/off (ledger; absent = auto)
+        self.category_owner: dict[str, str] = {}    # the owner's `category` overrides (ledger)
+        self._category_lock = threading.Lock()      # categories.json (driver and scoreboard threads learn names)
+        self._category_warned: set = set()          # unknown category ids already warned about (this process)
+        self._polling: set[str] = set()             # challenges whose container start waits for `ready`
+        self._abort_ready: set[str] = set()         # ... and whose wait an owner container stop ends
+        self._start_why: dict[str, str] = {}        # why the last container start of a challenge failed
         self.current: Turn | None = None
         self.busy: str | None = None                # the challenge whose turn is being prepared or running
         self.active: Attempt | None = None
@@ -651,7 +673,7 @@ class Controller:
             if kind == "turn_started":
                 turn = Turn(cid, int(line.get("turn_n") or 0), float(line.get("box_start") or 0),
                             int(line.get("box_s") or 0), list(line.get("lanes") or []),
-                            difficulty=line.get("difficulty"))
+                            difficulty=line.get("difficulty"), category=line.get("category"))
                 self.turns[cid] = max(self.turns.get(cid, 0), turn.turn_n + 1)
                 open_turns[cid] = turn
             elif kind in ("box_extended", "box_changed"):
@@ -671,6 +693,11 @@ class Controller:
                     self.difficulty_owner[cid] = line["difficulty"]
                 else:
                     self.difficulty_owner.pop(cid, None)
+            elif kind == "category_set":
+                if line.get("category"):
+                    self.category_owner[cid] = line["category"]
+                else:
+                    self.category_owner.pop(cid, None)
             elif kind == "parallel_set":
                 if line.get("mode") in ("on", "off"):
                     self.parallel_mode[cid] = line["mode"]
@@ -746,10 +773,14 @@ class Controller:
                             self.targets[cid] = None
                     elif line.get("ok") is None and line.get("action") == "start":
                         self.container_by[cid] = begin.get("by")  # observed after a restart (container_observed)
+                    if begin.get("owed"):  # its stop was owed before its end line: nobody's to keep
+                        self.container_by.pop(cid, None)
             elif kind == "container_observed":
-                self.container_running[cid] = line.get("state") == "running"
+                self.container_running[cid] = bool(line.get("running", line.get("state") == "running"))
             elif kind == "container_stop_owed":  # a cleanup stop failed: recovery stops it, whoever started it
                 self.container_by.pop(cid, None)
+                if cid in self.container_open:  # a pending start's outcome, written before its end line
+                    self.container_open[cid] = {**self.container_open[cid], "owed": True}
             elif kind == "queue":
                 action = line.get("action")
                 if action in ("pause", "resume"):
@@ -839,19 +870,28 @@ class Controller:
                 self._event("htb_error", challenge=cid, text=f"container status after restart: {error}",
                             method="container_status")
             if status is not None:
-                running = (status.state or "").lower() == "running"
+                running = status.running
                 with self.lock:
-                    self.container_open.pop(cid, None)
                     self.container_running[cid] = running
                     if running and action == "start":
                         self.container_by[cid] = begin.get("by")
-                self._ledger("container", challenge=cid, action=action, phase="end", ok=None, by="recovery")
-                if running and status.target and status.target != self.targets.get(cid):
+                # The outcome first, the start's end line last (as in _start_container_locked): a crash before the end
+                # line leaves the start pending, and the next recovery finishes it again.
+                if running and action == "start" and (begin.get("owed") or not status.target):
+                    # a start interrupted before it was ready, or abandoned (its stop owed): no target was handed to
+                    # anyone, so it is stopped whoever started it (_reconcile_containers)
+                    self._ledger("container_stop_owed", challenge=cid, by="recovery")
+                    with self.lock:
+                        self.container_by.pop(cid, None)
+                elif running and status.target and status.target != self.targets.get(cid):
                     self._new_instance(cid, status.target, "recovery")
                 elif not running and self.targets.get(cid):
                     self._clear_target(cid)
                 self._ledger("container_observed", challenge=cid, state=status.state, target=status.target,
-                             instance_n=self.store.current_instance(cid))
+                             running=running, instance_n=self.store.current_instance(cid))
+                self._ledger("container", challenge=cid, action=action, phase="end", ok=None, by="recovery")
+                with self.lock:
+                    self.container_open.pop(cid, None)
                 self._event("container", challenge=cid,
                             text=f"interrupted container {action} on {cid}: HTB says {status.state or 'unknown'}",
                             action="observed", instance_n=self.store.current_instance(cid))
@@ -1188,7 +1228,8 @@ class Controller:
 
     def _scoreboard_loop(self) -> None:  # <event>/scoreboard.json (scoreboard.py); ends when the shutdown begins
         scoreboard.run(self.store, self.client, self._stopping, lambda: self.settings.scoreboard_refresh_s,
-                       first_s=self.scoreboard_first_s, every_s=self.scoreboard_every_s, clock=self.clock)
+                       first_s=self.scoreboard_first_s, every_s=self.scoreboard_every_s, clock=self.clock,
+                       learn=self.learn_from_all_solves)
 
     def _progress_loop(self) -> None:
         while not self._halt.wait(self.progress_s):
@@ -1382,6 +1423,11 @@ class Controller:
         limit = self.settings.queue.max_turns_per_challenge
         if turn_limit and limit and self.turns.get(cid, 0) >= limit and self.pinned != cid:
             return "max_turns", None
+        unknown = item.get("htb_unknown") or []
+        if "has_files" in unknown:
+            return "no_files", None  # HTB did not say whether it has files (a warning event names the field)
+        if "has_container" in unknown and not self.targets.get(cid):
+            return "no_target", None  # nor whether it has a container
         if self.imported.get(cid, {}).get("has_files") and not item.get("files") and cid not in self.downloaded:
             if not self._can("download") or self._backoff.get(("files", cid), 0) > now:
                 return "no_files", None
@@ -1426,15 +1472,24 @@ class Controller:
     # ------------------------------------------------------------ preparing a challenge
 
     def _prepare(self, cid: str, item: dict) -> bool:
-        """Files and container before a turn (HTB calls); False (with a backoff and an event) when one failed."""
-        now = self.clock()
+        """Files and container before a turn (HTB calls); False (with a backoff and an event) when one failed. The
+        backoff runs from the failure (``self.clock()`` then), not from the preparation's start: a start that waited
+        ``container_ready_s`` in vain still waits the whole ``PREP_BACKOFF_S`` afterwards."""
+        unknown = [f for f in item.get("htb_unknown") or [] if f == "has_files" or not self.targets.get(cid)]
+        if unknown:
+            for field_name in unknown:
+                self._backoff[("files" if field_name == "has_files" else "target", cid)] = self.clock() + PREP_BACKOFF_S
+            self._event("htb_error", challenge=cid, text=f"{cid} is not ready: HTB's event details do not say "
+                                                         f"{' or '.join(unknown)}; set its target with `target`, or wait "
+                                                         "for HTB to say", method="details")
+            return False
         if self.imported.get(cid, {}).get("has_files") and not item.get("files") and cid not in self.downloaded:
             if not self._can("download"):
                 return False
             try:
                 self._download(cid)
             except (HTBError, ValueError, OSError) as error:
-                self._backoff[("files", cid)] = now + PREP_BACKOFF_S
+                self._backoff[("files", cid)] = self.clock() + PREP_BACKOFF_S
                 self._event("htb_error", challenge=cid, text=f"download failed: {error}", method="download")
                 return False
         if item.get("has_container") and not self.targets.get(cid):
@@ -1445,7 +1500,7 @@ class Controller:
             except Refused:  # the controller is stopping
                 return False
             if not started:
-                self._backoff[("target", cid)] = now + PREP_BACKOFF_S
+                self._backoff[("target", cid)] = self.clock() + PREP_BACKOFF_S
                 return False
         return True
 
@@ -1470,36 +1525,193 @@ class Controller:
 
     def _start_container(self, cid: str, by: str, expect: int | None = None) -> bool:
         """Start the challenge's container: a new instance. Container and target transitions of one challenge run
-        one at a time (``_challenge_lock``), and ``expect`` is checked right before the HTB call."""
+        one at a time (``_challenge_lock``), and ``expect`` is checked right before the HTB call.
+
+        ``container_status`` is asked first: a container that already runs for the challenge (ready or starting) is
+        adopted instead of started again. HTB's start reply names no target, so after it the status is asked every
+        ``queue.container_poll_s`` until it is ``ready`` with a host and a port, at most ``queue.container_ready_s``
+        (``_await_ready``); then the new instance is recorded and ``TARGET`` written. Never ready: the container is
+        stopped and the start has failed (the caller's preparation backoff). The wait holds the challenge's lock, so
+        a ``target`` meanwhile is refused after ``TARGET_WAIT_S`` (a container action is in flight) and a ``container``
+        op waits on its own thread; an owner container stop ends the wait at once (the stop then runs), and so does a
+        shutdown (the started container is stopped again).
+
+        The first ``container_status`` (is one already running?) is bound by the same budget, stop and shutdown as the
+        wait (``_ask_status``): given up, the start fails without starting anything (it cannot tell).
+
+        The start stays pending in the ledger (its ``container`` end line comes last) until its outcome is durable:
+        the instance and target, or the stop owed (``_abandon_start``), so a crash meanwhile leaves it to recovery
+        (``_observe_container_locked``). An owner stop
+        accepted while the start is in progress (``_polling``) is checked under ``self.lock`` right before the new
+        instance; one accepted later still stops whatever runs (``_op_container``)."""
         with self._challenge_lock(cid):
+            self._start_why.pop(cid, None)
             self._check_expect(cid, expect)
             if cid in self.container_blocked:
                 raise Refused(f"the outcome of an interrupted container command on {cid} is unknown; check it and set "
                               "the target with `target` first")
             if self._stopping.is_set():  # the shutdown's container cleanup may already be done: nothing starts now
                 raise Refused(f"the controller is stopping; the container of {cid} was not started")
-            item = self.store.challenge(cid) or {}
-            self._ledger("container", challenge=cid, action="start", phase="begin", by=by)
+            with self.lock:
+                self._polling.add(cid)
+                self._abort_ready.discard(cid)
             try:
-                status = self.client.container_start(item["htb_id"])
+                return self._start_container_locked(cid, by)
+            finally:
+                with self.lock:
+                    self._polling.discard(cid)
+                    self._abort_ready.discard(cid)
+
+    def _start_container_locked(self, cid: str, by: str) -> bool:
+        item = self.store.challenge(cid) or {}
+        budget = self.settings.queue.container_ready_s
+        deadline = time.monotonic() + budget
+        existing = None
+        if self._can("container_status"):
+            kind, value = self._ask_status(cid, item["htb_id"], lambda: self._start_ended(
+                cid, deadline, f"no answer within {budget}s"))
+            if kind == "gave_up":  # cannot tell whether one runs: start nothing (no second container blindly)
+                if value == "the controller is stopping":
+                    raise Refused(f"the controller is stopping; the container of {cid} was not started")
+                self._start_why[cid] = f"could not tell whether a container already runs ({value}); not started"
+                if value != "the owner stopped it":
+                    self._event("htb_error", challenge=cid, text=f"container status before the start: {value}; not "
+                                "started", method="container_status")
+                return False
+            if kind == "error":  # HTB answered with an error: start it (HTB answers if one already runs)
+                self._event("htb_error", challenge=cid, text=f"container status before the start: {value}",
+                            method="container_status")
+            else:
+                existing = value
+        adopted = existing is not None and existing.running
+        self._ledger("container", challenge=cid, action="start", phase="begin", by=by)
+        if not adopted:
+            try:
+                self.client.container_start(item["htb_id"])
             except HTBError as error:
                 self._ledger("container", challenge=cid, action="start", phase="end", ok=False, by=by)
+                self._start_why[cid] = f"HTB refused the start: {error}"
                 self._event("htb_error", challenge=cid, text=f"container start failed: {error}",
                             method="container_start")
                 return False
-            self._ledger("container", challenge=cid, action="start", phase="end", ok=True, by=by)
-            with self.lock:
-                self.container_running[cid], self.container_by[cid] = True, by
-            if self._stopping.is_set():  # the shutdown began during the HTB call: undo the start before it settles
-                self._release_container(cid, "shutdown")
-                raise Refused(f"the controller began stopping during the start; the container of {cid} was stopped "
-                              "again")
-            if not status.target:
-                self._event("htb_error", challenge=cid, text="the container started but HTB named no target; "
-                                                             "stopping it", method="container_start")
-                self._release_container(cid, by)
+        with self.lock:
+            self.container_running[cid], self.container_by[cid] = True, by
+        if adopted:
+            self._event("container", challenge=cid, action="adopted",
+                        text=f"{cid}: a container already runs at HTB ({existing.state or 'unknown'}); using it")
+        if self._stopping.is_set():  # the shutdown began during the HTB call: undo the start before it settles
+            self._abandon_start(cid, by, adopted, release="shutdown")
+            raise Refused(f"the controller began stopping during the start; the container of {cid} was stopped "
+                          "again")
+        if adopted and existing.target:
+            target, why = existing.target, None
+        else:
+            target, why = self._await_ready(cid, item["htb_id"], deadline)
+        if self._stopping.is_set():
+            self._abandon_start(cid, by, adopted, release="shutdown")
+            raise Refused(f"the controller began stopping while the container of {cid} was starting; it was "
+                          "stopped again")
+        with self.lock:  # an owner stop accepted during the start wins over a late `ready`
+            if target and cid in self._abort_ready:
+                target, why = None, "the owner stopped it"
+        if not target:
+            self._start_why[cid] = why
+            if why == "the owner stopped it":
+                self._abandon_start(cid, by, adopted, release=None)  # the owner's stop, waiting for this lock, runs next
                 return False
-            return self._new_instance(cid, status.target, by, action="container_start") is not None
+            self._event("htb_error", challenge=cid, text=f"the container never became ready ({why}); stopping it",
+                        method="container_status")
+            self._abandon_start(cid, by, adopted, release=by)
+            return False
+        n = self._new_instance(cid, target, by, action="container_start")
+        self._ledger("container", challenge=cid, action="start", phase="end", ok=True, by=by, adopted=adopted)
+        return n is not None
+
+    def _abandon_start(self, cid: str, by: str, adopted: bool, release: str | None) -> None:
+        """A container started (or adopted) that never got an instance: the stop recorded as owed (recovery stops it
+        whoever started it: no target was handed to anyone) while the start is still pending, then the start's end
+        line (replayed as not the owner's), then the stop itself unless the owner's own stop follows (``release``
+        None). A crash between the two lines leaves a pending start with its stop owed: recovery stops it."""
+        self._ledger("container_stop_owed", challenge=cid, by=release or "owner")
+        with self.lock:
+            self.container_by.pop(cid, None)
+        self._ledger("container", challenge=cid, action="start", phase="end", ok=True, by=by, adopted=adopted)
+        if release is not None:
+            self._release_container(cid, release)
+
+    def _start_ended(self, cid: str, deadline: float, timeout_why: str) -> str | None:
+        """Why a start's status request or wait ends now: the shutdown, an owner container stop (``_abort_ready``) or
+        the readiness deadline (``timeout_why``); None while it goes on."""
+        if self._stopping.is_set():
+            return "the controller is stopping"
+        with self.lock:
+            if cid in self._abort_ready:
+                return "the owner stopped it"
+        if time.monotonic() >= deadline:
+            return timeout_why
+        return None
+
+    def _ask_status(self, cid: str, htb_id, ended) -> tuple[str, object]:
+        """One ``container_status`` request on its own thread, waited for until it answers or ``ended()`` gives a
+        reason: ``("status", ContainerStatus)``, ``("error", HTBError)`` or ``("gave_up", why)`` (its late answer is
+        then ignored). ``ended()`` is asked again once the request has answered: an answer that comes after the
+        deadline, a shutdown or an accepted owner stop is given up too, never used."""
+        box: dict = {}
+        done = threading.Event()
+
+        def ask():
+            try:
+                box["status"] = self.client.container_status(htb_id)
+            except HTBError as error:
+                box["error"] = error
+            except Exception as error:  # noqa: BLE001 - handed to the waiting thread
+                box["crash"] = error
+            finally:
+                done.set()
+
+        threading.Thread(target=ask, name=f"htb-ready-{cid}", daemon=True).start()
+        while not done.wait(READY_TICK_S):
+            if why := ended():
+                return "gave_up", why
+        if "crash" in box:
+            raise box["crash"]
+        if why := ended():  # it answered, but the start ended meanwhile (between two ticks): not used
+            return "gave_up", why
+        return ("error", box["error"]) if "error" in box else ("status", box["status"])
+
+    def _await_ready(self, cid: str, htb_id, deadline: float) -> tuple[str | None, str | None]:
+        """``(target, None)`` once ``container_status`` says ready with a target, else ``(None, why)``: not ready
+        by ``deadline`` (the start's ``queue.container_ready_s``), the shutdown, or an owner container stop
+        (``_abort_ready``). Each status request is waited for at most the budget left (``_ask_status``): a request
+        still in flight at the deadline, the shutdown or an owner stop is given up (its late answer is ignored), and
+        a ``ready`` that comes after the deadline is not accepted. Held under the challenge's lock by the caller."""
+        budget = self.settings.queue.container_ready_s
+        poll = self.settings.queue.container_poll_s
+        last = "no answer"
+
+        def ended() -> str | None:
+            return self._start_ended(cid, deadline, f"not ready after {budget}s; last status: {last}")
+
+        while True:
+            if why := ended():
+                return None, why
+            if not self._can("container_status"):
+                return None, "the HTB client cannot ask container_status"
+            kind, value = self._ask_status(cid, htb_id, ended)
+            if kind == "gave_up":
+                last = "a status request still unanswered"
+                continue  # ended() says why
+            if kind == "error":
+                last = f"error: {value}"
+            else:
+                if value.target:
+                    if time.monotonic() > deadline:
+                        return None, f"ready only after {budget}s"
+                    return value.target, None
+                last = value.state or "unknown"
+            pause_until = min(time.monotonic() + poll, deadline)
+            while time.monotonic() < pause_until and not ended():  # a stop or the shutdown ends the pause at once
+                self._stopping.wait(min(READY_TICK_S, max(0.0, pause_until - time.monotonic())))
 
     def _release_container(self, cid: str, by: str) -> None:
         """Stop the challenge's container if one runs (the controller's own cleanup); a failure is logged and the
@@ -1620,10 +1832,17 @@ class Controller:
         return workdir
 
     def _import(self, which="all", *, download: bool, add: bool = True, refresh: bool = True) -> str:
+        """HTB's event details → challenges. New ones are added (``add``); every known one gets HTB's container and
+        files flags and category id each time (a challenge imported before the real reply keys were known corrects
+        itself here), and solves, points and difficulty when ``refresh``. A container or files flag HTB leaves null
+        or out is unknown, never "no": the challenge keeps the field in ``htb_unknown`` (the queue skips it as
+        ``no_target`` / ``no_files``) and a warning event names it. Category names are learned from team solves
+        first (``_learn_from_team_solves``), then each challenge's category is resolved (``_refresh_category``)."""
         event_id = self.store.event.get("htb_event_id")
         if event_id is None:
             raise Refused("the event has no htb_event_id; set it with `settings` (before any challenge exists)")
         details = self.client.details(event_id)
+        self._learn_from_team_solves(event_id)
         existing = {str(c.get("htb_id")): c["id"] for c in self.store.challenges() if c.get("htb_id") is not None}
         taken = {c["id"] for c in self.store.challenges()}
         added, refreshed, fetched = [], 0, 0
@@ -1641,12 +1860,13 @@ class Controller:
                     self.store.update_challenge(cid, **fields)
                     self._refresh_difficulty(cid)  # an owner override stays first
                     refreshed += 1
+                self._refresh_htb_flags(cid, remote)
             elif add:
                 base = re.sub(r"[^a-z0-9]+", "-", str(remote.name or "").lower()).strip("-")[:30].strip("-") or "htb"
                 suffix = re.sub(r"[^a-z0-9]", "", key.lower())[:8] or secrets.token_hex(2)
                 cid = next(c for c in (base, f"{base}-{suffix}", f"htb-{secrets.token_hex(3)}")
                            if c not in taken and ID_RE.fullmatch(c))
-                self.store.add_challenge(cid, category=normalise_category(remote.category), name=remote.name or cid,
+                self.store.add_challenge(cid, category=DEFAULT_CATEGORY, name=remote.name or cid,
                                          description=remote.description or "", htb_id=remote.htb_id, source="htb",
                                          has_container=bool(remote.has_container), points=remote.points,
                                          solves=remote.solves)
@@ -1656,9 +1876,11 @@ class Controller:
                 self._ledger("imported", challenge=cid, htb_id=remote.htb_id, has_files=bool(remote.has_files))
                 with self.lock:
                     self.imported[cid] = {"htb_id": remote.htb_id, "has_files": bool(remote.has_files)}
+                self._refresh_htb_flags(cid, remote, new=True)
                 taken.add(cid)
                 added.append(cid)
-                self._event("imported", challenge=cid, text=f"imported {cid} ({normalise_category(remote.category)}"
+                item = self.store.challenge(cid) or {}
+                self._event("imported", challenge=cid, text=f"imported {cid} ({item.get('category')}"
                                                             f"{', container' if remote.has_container else ''})")
             else:
                 continue
@@ -1666,6 +1888,156 @@ class Controller:
                 self._download(cid)
                 fetched += 1
         return f"{len(added)} imported ({', '.join(added) or 'none new'}), {refreshed} refreshed, {fetched} downloaded"
+
+    def _htb_field(self, ours: str) -> str:
+        """HTB's name for one of our details fields (mapping.toml), for messages."""
+        rows = getattr(getattr(self.client, "mapping", None), "rows", None) or {}
+        return (rows.get("details") or {}).get("fields", {}).get(ours, ours)
+
+    def _refresh_htb_flags(self, cid: str, remote, new: bool = False) -> None:
+        """HTB's container and files flags, category id and category name (when the reply has one) on the record;
+        an unknown flag goes to ``htb_unknown`` (a warning event when it newly is), a known one replaces it."""
+        item = self.store.challenge(cid) or {}
+        fields, unknown = {}, []
+        if remote.has_container is None:
+            unknown.append("has_container")
+        elif bool(item.get("has_container")) != remote.has_container:
+            fields["has_container"] = remote.has_container
+        if remote.has_files is None:
+            unknown.append("has_files")
+        elif bool(self.imported.get(cid, {}).get("has_files")) != remote.has_files:
+            self._ledger("imported", challenge=cid, htb_id=remote.htb_id, has_files=remote.has_files)
+            with self.lock:
+                self.imported[cid] = {"htb_id": remote.htb_id, "has_files": remote.has_files}
+        category_id = getattr(remote, "category_id", None)
+        if category_id is not None and category_id != item.get("category_id"):
+            fields["category_id"] = category_id
+        if remote.category and remote.category != item.get("htb_category"):
+            fields["htb_category"] = remote.category
+        before = item.get("htb_unknown") or []
+        if unknown != before:
+            fields["htb_unknown"] = unknown
+        if fields:
+            self.store.update_challenge(cid, **fields)
+        for name in unknown:
+            if name not in before:
+                self._event("htb_unknown", challenge=cid, field=name,
+                            text=f"{cid}: HTB's event details give no usable {self._htb_field(name)}; it is unknown, "
+                                 f"not \"no\", so {cid} stays out of the queue until HTB says (or set its target)")
+        changed = [k for k in ("has_container",) if k in fields] + (["htb_unknown"] if "htb_unknown" in fields else [])
+        if changed and not new:
+            self._event("challenge_updated", challenge=cid, text=f"{cid}: HTB's details changed {', '.join(changed)}"
+                        + (f" (container {'yes' if fields.get('has_container') else 'no'})"
+                           if "has_container" in fields else ""))
+        self._refresh_category(cid)
+
+    # ------------------------------------------------------------ categories
+
+    def _fallback_categories(self) -> tuple[dict, frozenset]:
+        """mapping.toml's ``[categories]``: id → HTB name, and the verified ids."""
+        table = getattr(self.client, "mapping", None)
+        if not isinstance(getattr(table, "categories", None), dict):
+            table = mapping_mod.load()
+        return table.categories, table.verified_categories
+
+    def _learned(self) -> dict:
+        data = self.store.read_json(CATEGORIES_FILE) or {}
+        return {"ids": dict(data.get("ids") or {}), "challenges": dict(data.get("challenges") or {})}
+
+    def _learn(self, ids: dict, challenges: dict, source: str) -> None:
+        """Remember category names HTB's replies gave (``ids``: category id → name; ``challenges``: HTB challenge id
+        → name) in ``categories.json`` and resolve every HTB challenge again when something new was learned."""
+        with self._category_lock:
+            learned = self._learned()
+            new = {str(k): str(v) for k, v in ids.items() if v and learned["ids"].get(str(k)) != str(v)}
+            new_c = {str(k): str(v) for k, v in challenges.items() if v and learned["challenges"].get(str(k)) != str(v)}
+            if not new and not new_c:
+                return
+            learned["ids"].update(new)
+            learned["challenges"].update(new_c)
+            self.store.write_json(CATEGORIES_FILE, learned)
+        self._event("categories_learned", text=f"category names from HTB's {source}: "
+                    + ", ".join(f"{k} = {v}" for k, v in {**new, **new_c}.items())[:200])
+        for item in self.store.challenges():
+            if item.get("source") == "htb":
+                self._refresh_category(item["id"])
+
+    def _learn_from_team_solves(self, event_id) -> None:
+        if not self._can("team_solves"):
+            return
+        try:
+            solved = self.client.team_solves(event_id)
+        except HTBError as error:
+            self._event("htb_error", text=f"team solves (category names): {error}", method="team_solves")
+            return
+        ids = dict(getattr(solved, "categories", {}) or {})
+        challenges = {}
+        for htb_id, (category_id, name) in (getattr(solved, "named", {}) or {}).items():
+            if name:
+                challenges[htb_id] = name
+                if category_id is not None:
+                    ids.setdefault(category_id, name)
+        self._learn(ids, challenges, "team solves")
+
+    def learn_from_all_solves(self, solves: list) -> None:
+        """The scoreboard loop's all-solves reply: each solve names its challenge and category; a name that matches
+        exactly one of our HTB challenges teaches that challenge's category (and its category id's)."""
+        by_name: dict[str, list] = {}
+        for item in self.store.challenges():
+            if item.get("source") == "htb" and item.get("htb_id") is not None:
+                by_name.setdefault(str(item.get("name")), []).append(item)
+        ids, challenges = {}, {}
+        for solve in solves or []:
+            if not isinstance(solve, dict) or not solve.get("challenge_category"):
+                continue
+            matches = by_name.get(str(solve.get("challenge_name")), [])
+            if len(matches) == 1:
+                challenges[matches[0]["htb_id"]] = solve["challenge_category"]
+                if matches[0].get("category_id") is not None:
+                    ids.setdefault(matches[0]["category_id"], solve["challenge_category"])
+        self._learn(ids, challenges, "all solves")
+
+    def _category(self, item: dict) -> tuple[str, str]:
+        """``(category, source)`` of an HTB challenge: the owner's ``category``, else a name HTB's replies gave for
+        the challenge or for its category id (``htb``), else mapping.toml's fallback for the id (``fallback``), else
+        misc (``unknown``; a warning event names the id, once per id per controller run)."""
+        owner = self.category_owner.get(item.get("id"))
+        if owner:
+            return owner, "owner"
+        learned = self._learned()
+        htb_id, category_id = item.get("htb_id"), item.get("category_id")
+        name = (learned["challenges"].get(str(htb_id)) or
+                (learned["ids"].get(str(category_id)) if category_id is not None else None) or item.get("htb_category"))
+        if name:
+            return normalise_category(name), "htb"
+        names, _verified = self._fallback_categories()
+        if category_id is not None and category_id in names:
+            return normalise_category(names[category_id]), "fallback"
+        if category_id not in self._category_warned:
+            self._category_warned.add(category_id)
+            self._event("category_unknown", challenge=item.get("id"),
+                        text=f"{item.get('id')}: HTB category id {category_id} has no known name; it runs as "
+                             f"{DEFAULT_CATEGORY} (set it with `category`)")
+        return DEFAULT_CATEGORY, "unknown"
+
+    def _refresh_category(self, cid: str) -> tuple[str, str] | None:
+        """Write the record's ``category``/``category_source`` when the resolution differs: always for the owner's
+        override or a record never resolved, otherwise only while the challenge is not solved (event
+        ``category_changed``). Manual challenges keep the category they were added with."""
+        item = self.store.challenge(cid)
+        if item is None or item.get("source") != "htb":
+            return None
+        category, source = self._category(item)
+        old, old_source = item.get("category"), item.get("category_source")
+        if (old, old_source) == (category, source):
+            return category, source
+        if old_source is not None and source != "owner" and old_source != "owner" and self.gate.is_solved(cid):
+            return old, old_source
+        self.store.update_challenge(cid, category=category, category_source=source)
+        if old != category:
+            self._event("category_changed", challenge=cid, text=f"{cid}: category {old} → {category} ({source})",
+                        category=category, source=source)
+        return category, source
 
     # ------------------------------------------------------------ difficulty, box, parallel mode
 
@@ -1806,7 +2178,7 @@ class Controller:
                 if lane:
                     order = [lane] + [x for x in order if x != lane]
                 turn = Turn(cid, k, self.clock(), self.settings.queue.box_for(difficulty), order, hint=note,
-                            difficulty=difficulty)
+                            difficulty=difficulty, category=item.get("category"))
                 self.turns[cid] = k + 1
                 self.current = turn
                 if self.pinned == cid:
@@ -1815,7 +2187,7 @@ class Controller:
                 self._ledger("queue", action="unpin", challenge=cid)
             self._ledger("turn_started", challenge=cid, turn_n=k, box_start=turn.box_start, box_s=turn.box_s,
                          lanes=order, reason=reason, difficulty=difficulty, difficulty_source=difficulty_source,
-                         deadline_at=turn.deadline, container_reused=reused)
+                         deadline_at=turn.deadline, container_reused=reused, category=turn.category)
             self._event("turn_started", challenge=cid, text=f"turn {k + 1} of {cid} ({reason}); time box "
                                                             f"{turn.box_s}s ({difficulty}); lanes "
                                                             f"{', '.join(map(self._show, order))}"
@@ -2158,6 +2530,8 @@ class Controller:
         there by the worker's own timer (``timeout``)."""
         cid, settings = turn.challenge, self.settings
         item = self.store.challenge(cid)
+        if turn.category:  # an owner `category` during the turn applies from the next turn
+            item = {**item, "category": turn.category}
         lane = settings.lane(lane_name)
         agent = lane["agent"]
         attempt_id = attempt_id or new_attempt_id(cid, agent)
@@ -2706,14 +3080,23 @@ class Controller:
                           "target with `target` first")
         if not self._can(f"container_{action}"):
             raise Refused(f"the HTB client cannot do container_{action} now ({self.client.state})")
-        current = self.store.current_instance(cid)
-        if expect != current:
-            raise Refused(f"{cid} is on instance {current}, not {expect}; read status and try again")
+        starting = False
+        with self.lock:  # one step with the start's last check before its new instance (_start_container_locked)
+            current = self.store.current_instance(cid)
+            if expect != current:
+                raise Refused(f"{cid} is on instance {current}, not {expect}; read status and try again")
+            if action == "stop" and cid in self._polling:  # a start in progress gives up at once; this stop follows
+                self._abort_ready.add(cid)
+                starting = True
 
         def run():  # the instance is checked again right before the HTB call, under the challenge's lock
             if action == "start":
-                return "started" if self._start_container(cid, by="owner", expect=expect) else "not started"
-            stopped = self._stop_container(cid, "owner", expect=expect, force=True)  # the owner asked: whatever runs
+                if self._start_container(cid, by="owner", expect=expect):
+                    return f"started: target {' '.join((self.targets.get(cid) or '').split())}"
+                return f"not started: {self._start_why.get(cid) or 'see the htb_error event'}"
+            # the owner asked: whatever runs. A stop accepted during a start stops that container even if the start
+            # reached its new instance first (no instance check then).
+            stopped = self._stop_container(cid, "owner", expect=None if starting else expect, force=True)
             return {True: "stopped", False: "not stopped", None: "nothing to stop"}[stopped]
 
         op_id = self._operation("container", run, challenge=cid)
@@ -2872,6 +3255,34 @@ class Controller:
                     extensions=turn.extensions, deadline_at=deadline)
         amount = f"{added // 60} min" + (f" {added % 60} s" if added % 60 else "")
         return True, f"{cid}: time box extended by {amount}", {"added_s": added, "box_deadline_at": deadline}
+
+    def _op_category(self, args: dict, by: str):
+        """The owner's category for a challenge (one of the chain names in the settings; ``auto`` removes the
+        override): the challenge's chain, kit and helpers follow it from its next turn."""
+        cid = self._cid(args)
+        value = args.get("category")
+        names = sorted(self.settings.chain)
+        if value != "auto" and value not in names:
+            raise Refused(f"category must be one of {', '.join(names)} or auto")
+        item = self.store.challenge(cid)
+        self._ledger("category_set", challenge=cid, category=None if value == "auto" else value)
+        with self.lock:
+            if value == "auto":
+                self.category_owner.pop(cid, None)
+            else:
+                self.category_owner[cid] = value
+        if item.get("source") == "htb":
+            category, source = self._refresh_category(cid)
+        elif value != "auto":
+            category, source = value, "owner"
+            self.store.update_challenge(cid, category=value, category_source="owner")
+        else:
+            category, source = item.get("category"), item.get("category_source") or "manual"
+        with self.lock:
+            running = self.current is not None and self.current.challenge == cid
+        return True, (f"{cid}: category {category} ({source}); applies from its next turn (its chain, kit and "
+                      "helpers follow it)" + ("; the running turn keeps its category" if running else "")), {
+            "category": category, "category_source": source}
 
     def _op_parallel(self, args: dict, by: str):
         """The owner's helpers mode for a challenge: ``on``, ``off`` or ``auto`` (the rule), stored in the ledger

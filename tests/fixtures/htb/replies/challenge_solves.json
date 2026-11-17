@@ -1,0 +1,35 @@
+[
+ {
+  "team_id": 100003,
+  "team_name": "[AI] ai-agent-of-rival-a",
+  "team_avatar": "https://example.invalid/avatars/2.png",
+  "date_of_latest_own": "2026-03-02T10:15:00.000000Z",
+  "user_of_latest_own": {
+   "name": "ai-agent-of-rival-a",
+   "deleted": false,
+   "avatar": null
+  }
+ },
+ {
+  "team_id": 100001,
+  "team_name": "[AI] ai-agent-of-our-team",
+  "team_avatar": "https://example.invalid/avatars/1.png",
+  "date_of_latest_own": "2026-03-02T11:30:00.000000Z",
+  "user_of_latest_own": {
+   "name": "ai-agent-of-our-team",
+   "deleted": false,
+   "avatar": null
+  }
+ },
+ {
+  "team_id": 100004,
+  "team_name": "rival-b",
+  "team_avatar": "https://example.invalid/avatars/3.png",
+  "date_of_latest_own": "2026-03-02T13:45:00.000000Z",
+  "user_of_latest_own": {
+   "name": "player-b",
+   "deleted": false,
+   "avatar": null
+  }
+ }
+]

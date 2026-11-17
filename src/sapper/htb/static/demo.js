@@ -43,10 +43,11 @@ const SapperDemo = (() => {
     flag_held: 'warn', flag_rejected: 'warn', queue_idle: 'warn', queue_waiting: 'warn', target_up: 'info',
     controller_stopped: 'info' };
   const ALERT_TYPES = new Set(['refusal', 'rate_limited', 'failover', 'on_hold', 'target_down', 'target_up', 'flag_held', 'flag_rejected', 'needs_owner']);
-  const FLAG_WORDS = { queued: ['QUEUED', 'pending'], sending: ['SENDING', 'pending'], correct: ['CORRECT', 'ok'],
-    incorrect: ['INCORRECT', 'bad'], unknown: ['UNKNOWN', 'warn'], not_sent: ['NOT SENT', 'pending'], held: ['HELD', 'warn'],
-    rejected: ['REJECTED', 'muted'], duplicate: ['DUPLICATE', 'muted'], superseded: ['SUPERSEDED', 'muted'],
-    owner_ok: ['OWNER OK', 'ok'], owner_bad: ['OWNER BAD', 'bad'] };
+  const FLAG_WORDS = { queued: ['Sending to HTB…', 'pending'], sending: ['Sending to HTB…', 'pending'], correct: ['Correct (HTB)', 'ok'],
+    incorrect: ['Wrong (HTB said incorrect)', 'bad'], unknown: ['Sent, waiting for HTB', 'warn'], not_sent: ['Not sent yet', 'pending'],
+    held: ['Held for you, not sent', 'warn'], rejected: ['Blocked by Sapper, never sent', 'muted'], duplicate: ['Not sent (duplicate)', 'muted'],
+    superseded: ['Not sent (already solved)', 'muted'], owner_ok: ['Correct (marked by you)', 'ok'], owner_bad: ['Wrong (marked by you)', 'warn'] };
+  const REJECT_WORDS = { sanity: 'not a real flag', decoy: 'found in the challenge files', no_provenance: 'not seen in any command output' };
   const LIVE_KEYS = new Set(['running', 'quiet', 'blocked', 'limit', 'flag_submitted', 'flag_queued', 'target_down']);
   const LAST_END = { timeout: 'time box over', finished: 'finished unsolved', on_hold: 'on hold', chain_exhausted: 'every lane tried this turn', rate_limited: 'usage limit' };
   const num = v => typeof v === 'number' && Number.isFinite(v);
@@ -173,8 +174,8 @@ const SapperDemo = (() => {
     [66, W => { Object.assign(W.usage.codex, { ok: false, windows: [], note: null, error: 'codex app-server did not answer in 60 s', last_try_at: W.now, last_ok_at: null }); }],
     [70, W => { limit(W, 'claude', 'lcg-lottery', 40); endAttempt(W, 'lcg-lottery', 'running', 'rate_limited', 'usage limit'); }],
     [71, W => { ev(W, 'failover', 'lcg-lottery', 'usage limit on mythos-high; starting flash-max'); startAttempt(W, 'lcg-lottery', 'deepseek', false, 'claude limit → flash'); }],
-    [80, W => { const c = C(W, 'lcg-lottery'); const f = addFlag(W, c, 'rejected', { reject: 'decoy' }); ev(W, 'flag_rejected', 'lcg-lottery', f.id + ' rejected (decoy)'); }],
-    [90, W => { endAttempt(W, 'lcg-lottery', 'idle', 'timeout', 'time box over'); C(W, 'lcg-lottery').last_note = 'time box over · 1 flag rejected'; W.queue.next.push('lcg-lottery'); }],
+    [80, W => { const c = C(W, 'lcg-lottery'); const f = addFlag(W, c, 'rejected', { reject: 'decoy' }); ev(W, 'flag_rejected', 'lcg-lottery', f.id + ' blocked by Sapper, never sent (' + REJECT_WORDS.decoy + ')'); }],
+    [90, W => { endAttempt(W, 'lcg-lottery', 'idle', 'timeout', 'time box over'); C(W, 'lcg-lottery').last_note = 'time box over · 1 flag blocked'; W.queue.next.push('lcg-lottery'); }],
     [92, W => startAttempt(W, 'vault-9', 'deepseek', true, null)],
     [95, W => { const c = C(W, 'vault-9'); W.silent = true; c.last_activity_at = W.now - 296; }],
     [106, W => { W.silent = false; step(W, C(W, 'vault-9')); }],
@@ -223,9 +224,9 @@ const SapperDemo = (() => {
     return null;
   }
   function flagRow(f, now) {
-    const [word, tone] = FLAG_WORDS[f.status] || [String(f.status).toUpperCase(), 'muted'];
+    const [word, tone] = FLAG_WORDS[f.status] || [String(f.status), 'muted'];
     const reconciling = f.status === 'unknown' && num(f.next_try_at);
-    return Object.assign({}, f, { word: reconciling ? 'RECONCILING' : f.status === 'rejected' && f.reject_reason ? 'REJECTED (' + f.reject_reason + ')' : word,
+    return Object.assign({}, f, { word: f.status === 'held' && f.held_reason === 'unknown' ? 'Held for you' : word,
       tone, reconciling, found_at: past(f.found_at, now), sent_at: past(f.sent_at, now), decided_at: past(f.decided_at, now), masked: '•'.repeat(8) });
   }
   function display(W, c, now) {
@@ -308,7 +309,7 @@ const SapperDemo = (() => {
     const notes = [];
     const ended = new Set(rows.filter(r => unsolvedIds.has(r.id) && r.state !== 'running').map(r => r.id));
     const rejected = flags.filter(f => f.status === 'rejected' && ended.has(f.challenge));
-    if (rejected.length) notes.push(tile('flags_rejected', 'note', rejected.length + ' FLAG' + (rejected.length > 1 ? 'S' : '') + ' REJECTED', rejected.map(f => (f.reject_reason || 'rejected') + ' (' + f.challenge + ')').join(', ')));
+    if (rejected.length) notes.push(tile('flags_rejected', 'note', rejected.length + ' FLAG' + (rejected.length > 1 ? 'S' : '') + ' BLOCKED, NOT SENT', rejected.map(f => (REJECT_WORDS[f.reject_reason] || f.reject_reason || 'blocked') + ' (' + f.challenge + ')').join(', ')));
     if (alive && W.client === 'fake') notes.push(tile('fake_client', 'note', 'FAKE CLIENT', 'flags go to the fake HTB, not the real one'));
     const strip = alarms.concat(notes, extra.filter(t => t.kind !== 'alarm'));
     const runningRow = rows.find(r => r.state === 'running' && r.id === W.queue.current) || rows.find(r => r.state === 'running') || null;
@@ -435,7 +436,7 @@ const SapperDemo = (() => {
       tile('queue_paused', 'note', 'QUEUE PAUSED', 'paused by the owner'),
       tile('other_event', 'note', 'OTHER EVENT', H[1]),
       tile('manual_mode', 'note', 'MANUAL MODE', H[2]),
-      tile('flags_rejected', 'note', '9 FLAGS REJECTED', H[0]),
+      tile('flags_rejected', 'note', '9 FLAGS BLOCKED, NOT SENT', H[0]),
     ];
     W.alive = true;
     return W;
