@@ -193,7 +193,7 @@ REPLIES = Path(__file__).parent / "fixtures" / "htb" / "replies"
 
 def recorded(name):
     """HTB's raw reply to one method, recorded read-only from the live event on 2026-11-17 (keys, nesting, value types
-    and nulls as HTB sent them; other teams' and users' names and avatar URLs replaced by placeholders)."""
+    and nulls as HTB sent them; team, user, event and challenge names, ids and avatar URLs replaced by placeholders)."""
     return json.loads((REPLIES / f"{name}.json").read_text())
 
 
@@ -296,7 +296,7 @@ def custom_mapping(tmp_path, **submit):
 
 def test_real_client_against_stub(stubs, downloads, tmp_path):
     stub = stubs(default_tools(downloads.url), descriptions={"submit_flag": f"Submit a flag (key {CANARY_TOKEN})"})
-    client = real(stub.url, event_id=980001)
+    client = real(stub.url, event_id=9999)
     assert repr(client).count("<htb token>") == 1 and CANARY_TOKEN not in repr(client)
     tools = client.tools()
     assert {t["name"] for t in tools} >= {"submit_flag", "retrieve_ctf"}
@@ -307,56 +307,56 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     assert stub.auth and all(a == f"Bearer {CANARY_TOKEN}" for a in stub.auth)
 
     events = client.events()
-    assert len(events) == 32 and [e.id for e in events][:5] == [980007, 980009, 980010, 980011, 980001]  # the whole recording
-    assert events[4] == hc.Event(980001, "example-value-8", "2026-03-02T12:00:00.000000Z", "2026-03-02T12:00:00.000000Z",
+    assert len(events) == 3 and [e.id for e in events] == [9001, 9002, 9999]  # three rows cut from the recording
+    assert events[2] == hc.Event(9999, "Example CTF", "2026-03-02T12:00:00.000000Z", "2026-03-02T12:00:00.000000Z",
                                  "Ongoing", "both", True)  # hasJoined is the int 1
     # team solves before any details: the team is Get My Teams' only one (a bare list)
-    solved = client.team_solves(980001)
-    assert solved == {980005} and isinstance(solved, hc.TeamSolves)
-    assert solved.categories == {2: "Web"} and solved.named == {980005: (2, "Web")}
-    assert stub.called("retrieve_ctf_solves_for_team")[-1]["arguments"] == {"ctf_id": 980001, "team_id": 980002}
+    solved = client.team_solves(9999)
+    assert solved == {20001} and isinstance(solved, hc.TeamSolves)
+    assert solved.categories == {2: "Web"} and solved.named == {20001: (2, "Web")}
+    assert stub.called("retrieve_ctf_solves_for_team")[-1]["arguments"] == {"ctf_id": 9999, "team_id": 100001}
     assert len(stub.called("retrieve_my_teams")) == 1
-    details = client.details(980001)
-    assert stub.called("retrieve_ctf")[-1]["arguments"] == {"ctf_id": 980001}
+    details = client.details(9999)
+    assert stub.called("retrieve_ctf")[-1]["arguments"] == {"ctf_id": 9999}
     assert (details.name, details.flag_format, details.team_id, details.team_name, details.ai_usage_policy,
             details.starts_at, details.ends_at, details.status) == (
-        "example-value-8", None, 980002, "[AI] ai-agent-of-sapper", "agentic_ai", "2026-03-02T12:00:00.000000Z",
+        "Example CTF", None, 100001, "[AI] ai-agent-of-our-team", "agentic_ai", "2026-03-02T12:00:00.000000Z",
         "2026-03-02T12:00:00.000000Z", "Ongoing")
     challenge = details.challenges[0]
-    assert challenge == hc.Challenge(980005, "example-value-1", None, challenge.description, 825, 3, True, False, "easy",
+    assert challenge == hc.Challenge(20001, "Sample Challenge", None, challenge.description, 825, 3, True, False, "easy",
                                      2, True)
-    assert challenge.description.startswith("Need a handy DNS lookup tool?")
+    assert challenge.description.startswith("A sample web challenge")
     client._my_team = None  # from now on the team id comes from the details' participating_team
-    client.team_solves(980001)
-    assert stub.called("retrieve_ctf_solves_for_team")[-1]["arguments"] == {"ctf_id": 980001, "team_id": 980002}
+    client.team_solves(9999)
+    assert stub.called("retrieve_ctf_solves_for_team")[-1]["arguments"] == {"ctf_id": 9999, "team_id": 100001}
     assert len(stub.called("retrieve_my_teams")) == 1
-    assert client.challenge_solves(980005) == 3
-    assert client.all_solves(980001) == [
-        {"team_id": 980002, "team_name": "[AI] ai-agent-of-sapper", "challenge_id": None, "challenge_name": "example-value-1",
+    assert client.challenge_solves(20001) == 3
+    assert client.all_solves(9999) == [
+        {"team_id": 100001, "team_name": "[AI] ai-agent-of-our-team", "challenge_id": None, "challenge_name": "Sample Challenge",
          "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"},
-        {"team_id": 980003, "team_name": "rival-b", "challenge_id": None, "challenge_name": "example-value-1",
+        {"team_id": 100004, "team_name": "rival-b", "challenge_id": None, "challenge_name": "Sample Challenge",
          "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"},
-        {"team_id": 980004, "team_name": "[AI] ai-agent-of-rival-a", "challenge_id": None,
-         "challenge_name": "example-value-1", "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"}]
-    scores = client.scores(980001)
+        {"team_id": 100003, "team_name": "[AI] ai-agent-of-rival-a", "challenge_id": None,
+         "challenge_name": "Sample Challenge", "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"}]
+    scores = client.scores(9999)
     assert isinstance(scores, hc.Scores) and len(scores) == 12 and [r.rank for r in scores] == list(range(1, 13))
-    assert scores[2] == hc.ScoreRow("[AI] ai-agent-of-sapper", 825, 3, 980002, 1, None)  # latestOwn is an id, not a time
-    assert (scores.team_count, scores.our_team, scores.our_position) == (12, hc.Team(980002, "[AI] ai-agent-of-sapper"), 3)
-    assert client.my_teams() == [hc.Team(980002, "[AI] ai-agent-of-sapper")]
-    assert client.container_start(980005) == hc.ContainerStatus(None, None)  # success: no key is read
-    assert client.container_status(980005) == hc.ContainerStatus("ready", "198.51.100.10:31540")
-    stopped = client.container_stop(980005)  # nothing ran: HTB's 403 "You haven't started this container yet."
+    assert scores[2] == hc.ScoreRow("[AI] ai-agent-of-our-team", 825, 3, 100001, 1, None)  # latestOwn is an id, not a time
+    assert (scores.team_count, scores.our_team, scores.our_position) == (12, hc.Team(100001, "[AI] ai-agent-of-our-team"), 3)
+    assert client.my_teams() == [hc.Team(100001, "[AI] ai-agent-of-our-team")]
+    assert client.container_start(20001) == hc.ContainerStatus(None, None)  # success: no key is read
+    assert client.container_status(20001) == hc.ContainerStatus("ready", "203.0.113.70:31540")
+    stopped = client.container_stop(20001)  # nothing ran: HTB's 403 "You haven't started this container yet."
     assert stopped.state == "stopped" and stopped.target is None and "haven't started" in stopped.message
     assert client.download(101, tmp_path / "files") == ["web_1.zip"]
     assert (tmp_path / "files" / "web_1.zip").read_bytes().startswith(b"PK")
 
-    wrong = client.submit(980005, "HTB{wrong}")
+    wrong = client.submit(20001, "HTB{wrong}")
     # No incorrect reply has been recorded: an unseen wording is unknown, never "incorrect" (mapping.toml, submit).
     assert (wrong.outcome, wrong.kind, wrong.text) == ("unknown", "unparsed_reply", "no clear verdict: Incorrect flag")
-    right = client.submit(980005, "HTB{right}")  # the live reply to a correct flag, seen 2026-11-17
+    right = client.submit(20001, "HTB{right}")  # the live reply to a correct flag, seen 2026-11-17
     assert (right.outcome, right.kind, right.text) == ("correct", None, "Correct flag!")
-    assert stub.called("submit_flag")[-1]["arguments"] == {"challenge_id": 980005, "flag": "HTB{right}"}
-    eventless = real(stub.url, event_id=None).submit(980005, "HTB{right}")  # submit needs no event id
+    assert stub.called("submit_flag")[-1]["arguments"] == {"challenge_id": 20001, "flag": "HTB{right}"}
+    eventless = real(stub.url, event_id=None).submit(20001, "HTB{right}")  # submit needs no event id
     assert (eventless.outcome, eventless.kind) == ("correct", None)
 
 
@@ -400,13 +400,13 @@ def test_container_stop_already_stopped_only_for_that_refusal(stubs):
         return json.dumps(box["body"])
 
     client = real(stubs(default_tools(extra={"stop_container": stop_container})).url)
-    assert client.container_stop(980005).state == "stopped"
+    assert client.container_stop(20001).state == "stopped"
     box["body"] = {"error": "You have not started this container yet", "status_code": 403}  # tolerant wording
-    assert client.container_stop(980005).state == "stopped"
+    assert client.container_stop(20001).state == "stopped"
     for body in (HTB_403, {"error": "You haven't started this container yet.", "status_code": 404}):
         box["body"] = body
         with pytest.raises(hc.ErrorReply):
-            client.container_stop(980005)
+            client.container_stop(20001)
 
 
 def test_container_status_404_means_not_running(stubs):
@@ -418,16 +418,16 @@ def test_container_status_404_means_not_running(stubs):
         return json.dumps(box["body"])
 
     client = real(stubs(default_tools(extra={"container_status": container_status})).url)
-    status = client.container_status(980005)
+    status = client.container_status(20001)
     assert (status.state, status.target, status.running) == ("stopped", None, False)
-    box["body"] = {"status": "starting", "hostname": "198.51.100.10", "ports": [31540]}
-    status = client.container_status(980005)
+    box["body"] = {"status": "starting", "hostname": "203.0.113.70", "ports": [31540]}
+    status = client.container_status(20001)
     assert (status.state, status.target, status.running) == ("starting", None, True)
-    box["body"] = {"status": "ready", "hostname": "198.51.100.10", "ports": [31540, 31541]}
-    assert client.container_status(980005).target == "198.51.100.10:31540\n198.51.100.10:31541"
+    box["body"] = {"status": "ready", "hostname": "203.0.113.70", "ports": [31540, 31541]}
+    assert client.container_status(20001).target == "203.0.113.70:31540\n203.0.113.70:31541"
     box["body"] = HTB_403
     with pytest.raises(hc.ErrorReply):
-        client.container_status(980005)
+        client.container_status(20001)
 
 
 def test_scoreboard_from_the_recorded_replies(tmp_path, monkeypatch):
@@ -437,8 +437,8 @@ def test_scoreboard_from_the_recorded_replies(tmp_path, monkeypatch):
     from sapper.htb import scoreboard
     from sapper.htb.state import Store
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
-    store = Store("sb", htb_event_id=980001)
-    store.add_challenge("sample-challenge", category="web", name="example-value-1", htb_id=980005, source="htb")
+    store = Store("sb", htb_event_id=9999)
+    store.add_challenge("sample-challenge", category="web", name="Sample Challenge", htb_id=20001, source="htb")
 
     class Recorded(fake.FakeClient):
         """The real parsing over the recorded replies; my_teams fails, so our team comes from the scores reply."""
@@ -457,11 +457,11 @@ def test_scoreboard_from_the_recorded_replies(tmp_path, monkeypatch):
 
     doc = scoreboard.build(store, Recorded(), None, 100.0, 180)
     assert doc["ok"] and doc["error"] is None and doc["team_count"] == 12
-    assert doc["our_team"] == {"id": 980002, "name": "[AI] ai-agent-of-sapper"}
+    assert doc["our_team"] == {"id": 100001, "name": "[AI] ai-agent-of-our-team"}
     assert [t["rank"] for t in doc["teams"]] == list(range(1, 11))
-    assert doc["teams"][2]["id"] == 980002 and doc["teams"][2]["solves"] == 1
+    assert doc["teams"][2]["id"] == 100001 and doc["teams"][2]["solves"] == 1
     assert [s["challenge_id"] for s in doc["solves"]] == ["sample-challenge"] * 3
-    assert doc["solves"][0]["team_id"] == 980002  # newest first
+    assert doc["solves"][0]["team_id"] == 100001  # newest first
 
 
 def test_outcome_phases(stubs, tmp_path):
@@ -532,7 +532,7 @@ def test_mapping_mismatch(stubs, tmp_path):
     assert result.text.startswith("mapping mismatch: submit → submit_flag: argument 'flag' is not in its input schema")
     assert not stub.called("submit_flag") and not stub.called("container_status")
     assert client.state == "mapping_mismatch" and "scores" in client.reason
-    assert client.events()[4].name == "example-value-8"  # the others still work
+    assert client.events()[2].name == "Example CTF"  # the others still work
     assert client.container_start(101) == hc.ContainerStatus(None, None)
 
     # A bad verdict rule disables submit at load, before any call.
@@ -1068,7 +1068,7 @@ def test_fake_client(fake_state, tmp_path, capsys):
 # --- HTB's error objects (a successful tool result whose body is {"error": ..., "status_code": ...}) ---
 
 HTB_403 = {"error": "Error retrieving CTF resources: Client error '403 Forbidden' for url "
-                    "'https://ctf.hackthebox.com/api/ctfs/980001'\n"
+                    "'https://ctf.hackthebox.com/api/ctfs/9999'\n"
                     "For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/403",
            "status_code": 403}  # the exact body seen on 2026-11-16
 
