@@ -472,11 +472,34 @@ const SapperDemo = (() => {
     return W;
   }
 
+  /* tiles1, tiles2, tiles4: one, two, or five challenge alarm tiles (four plus "+1 more" on a laptop), real client,
+     names of 8 to 18 characters, each with a lane, a try and "for mm:ss". */
+  const TILE_SCENES = { tiles1: 1, tiles2: 2, tiles4: 5 };
+  function tileWorld(now, kind) {
+    const W = sceneWorld(now, 'mix5');
+    const names = [['Lcg Lotto', 'on_hold'], ['Heap Stir', 'wont'], ['Pcap Nap', 'error'], ['Kernel Panic Party', 'target'], ['Vault Nine', 'on_hold']];
+    const ids = [...W.ch.keys()];
+    ids.forEach((id, i) => {
+      const c = W.ch.get(id);
+      if (i >= TILE_SCENES[kind]) { if (['on_hold', 'running'].includes(c.state) || c.eligible === false && c.state !== 'solved') Object.assign(c, { state: 'idle', eligible: true, skip_reason: null, target_ok: c.target ? true : null }); return; }
+      const [name, how] = names[i];
+      Object.assign(c, { name, lane: 'sol-cyber-high', attempt_n: 3, turns: 2, since: now - 18 - 40 * i, wrong_flags: 0 });
+      if (how === 'on_hold') Object.assign(c, { state: 'on_hold', wrong_flags: 3, hold_reason: 'wrong_cap', eligible: false, skip_reason: 'on_hold' });
+      if (how === 'wont') Object.assign(c, { state: 'idle', eligible: false, skip_reason: 'max_turns', reason_text: 'turn limit reached' });
+      if (how === 'error') Object.assign(c, { state: 'needs_owner', eligible: false, skip_reason: null, last_end: 'error' });
+      if (how === 'target') Object.assign(c, { state: 'running', target: c.target || '10.129.4.60:31337', target_ok: false, target_checked_at: now - 5 });
+    });
+    if (![...W.ch.values()].some(c => c.state === 'running')) W.queue.current = null;
+    return W;
+  }
+
   // ─────────────────────────────── the source interface
   function create(kind, opts) {
     const clock = (opts && opts.clock) || (() => Date.now() / 1000);
-    const hostile = kind === 'hostile', still = hostile || Object.prototype.hasOwnProperty.call(SCENES, kind);
-    const W = hostile ? hostileWorld(clock()) : still ? sceneWorld(clock(), kind) : newWorld(clock(), 'normal');
+    const has = (t, k) => Object.prototype.hasOwnProperty.call(t, k);
+    const hostile = kind === 'hostile', still = hostile || has(SCENES, kind) || has(TILE_SCENES, kind);
+    const W = hostile ? hostileWorld(clock()) : has(TILE_SCENES, kind) ? tileWorld(clock(), kind)
+      : still ? sceneWorld(clock(), kind) : newWorld(clock(), 'normal');
     const sync = () => { const now = clock(); if (still) { W.now = now; W.heartbeat_at = now; } else advance(W, now); return now; };
     return {
       kind: still ? 'demo-' + kind : 'demo',

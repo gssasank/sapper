@@ -166,9 +166,10 @@ const SapperPage = (() => {
       category: row ? str(row.category) : '',
       big: system ? str(tile.title) : str(tile.state),
       reason: str(tile.reason), color: tileColor(tile),
-      c1: system ? (isNum(tile.until) ? 'until ' + hm(tile.until) : '')
+      c1: system ? (isNum(since) ? 'for ' + dur(since) : '')
         : (lane || 'no lane') + (isNum(tile.attempt_n) ? ' · try ' + tile.attempt_n : ''),
-      c2: isNum(since) ? 'for ' + dur(since) : !system && isNum(tile.until) ? 'until ' + hm(tile.until) : '',
+      c2: system ? (isNum(tile.until) ? 'until ' + hm(tile.until) : '')   // the chip a narrow tile keeps
+        : isNum(since) ? 'for ' + dur(since) : isNum(tile.until) ? 'until ' + hm(tile.until) : '',
     };
   }
 
@@ -1214,7 +1215,7 @@ const SapperPage = (() => {
     applySettings();
     const params = new URLSearchParams(window.location.search);
     const asked = params.get('demo');
-    const SCENES = ['hostile', 'rows10', 'mix8', 'mix5'];   // still scenes in demo.js (layout checks)
+    const SCENES = ['hostile', 'rows10', 'mix8', 'mix5', 'tiles1', 'tiles2', 'tiles4'];   // still scenes in demo.js (layout checks)
     const kind = SCENES.includes(asked) ? asked : asked === '1' ? 'normal' : null;
     const begin = () => {
       if (kind) { loadDemo(kind).then(src => start(src, kind), () => start(liveSource(), null)); return; }

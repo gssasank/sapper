@@ -94,24 +94,29 @@ canvas.d.bloom{filter:blur(6px) brightness(1.5) saturate(1.5);mix-blend-mode:plu
 .need-l b{font-size:3.2rem;font-weight:400;line-height:1}
 .need-l span{font-size:1.02rem;letter-spacing:.12em;line-height:1.15}
 #tiles{flex:1;display:flex;gap:.6rem;min-width:0}
-.tile{position:relative;overflow:hidden;flex:0 1 27rem;min-width:0;background:#101014;border-radius:.3rem;cursor:pointer;display:flex;flex-direction:column;justify-content:space-between;color:var(--bg);padding:.45rem .8rem;--c:var(--hot)}
-.tile>div{position:relative;z-index:1}
-.tile .th{display:flex;justify-content:space-between;align-items:center;gap:.5rem;min-width:0}
+/* A tile is a grid: the name on top and the big title each get a whole row; the reason and the chips share the bottom
+   row, so the chips yield, not the name. The empty third column is the dithered right edge (15%): nothing sits on it. */
+.tile{position:relative;overflow:hidden;flex:0 1 27rem;min-width:0;background:#101014;border-radius:.3rem;cursor:pointer;display:grid;grid-template-columns:minmax(0,1fr) auto 15%;grid-template-rows:auto 1fr auto;grid-template-areas:"tn tn ." "ts ts ." "tw tc .";align-items:center;color:var(--bg);padding:.45rem .8rem;--c:var(--hot);container-type:inline-size}
+.tile>div,.tile .tn,.tile .tc{position:relative;z-index:1}   /* above the wash canvas */
+.tile .th{display:contents}
+.tile .tn{grid-area:tn} .tile .ts{grid-area:ts} .tile .tw{grid-area:tw} .tile .tc{grid-area:tc;margin-left:.4rem}
 .tile .tn{font-weight:700;font-size:1.05rem;white-space:nowrap;line-height:1.1;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .tile .tn small{font-size:.7rem;letter-spacing:.14em;text-transform:uppercase;margin-left:.5rem;opacity:.75}
-.tile .ts{font-family:'Anton',Impact,sans-serif;font-size:1.85rem;letter-spacing:.05em;line-height:1.05;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:84%}
+.tile .ts{font-family:'Anton',Impact,sans-serif;font-size:1.85rem;letter-spacing:.05em;line-height:1.05;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .tile .ts.s1{font-size:1.6rem} .tile .ts.s2{font-size:1.4rem} .tile .ts.s3{font-size:1.2rem}
-.tile .tw{font-size:.8rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.1;max-width:84%}
+.tile .tw{font-size:.8rem;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.1;min-width:0}
 .tile .tc{display:flex;gap:.3rem;flex:none}
 .tile .chip{background:var(--bg);color:var(--fg);font-size:.74rem;font-weight:600;padding:.12rem .45rem;white-space:nowrap}
 .tile .chip:empty{display:none}
+/* a narrow tile keeps only the second chip ("for mm:ss", or a system tile's "until hh:mm") when it has one */
+@container (max-width: 24rem){ .tile .tc .chip:first-child:has(+ .chip:not(:empty)){display:none} }
 /* A note: quieter than an alarm. Outlined, no wash, no pulse. */
 .tile.note{background:var(--panel);border:1px solid var(--c);color:var(--c)}
-.tile.note .ts,.tile.note .tw{max-width:100%}
+.tile.note{grid-template-columns:minmax(0,1fr) auto 0}
 .tile.note .ts{font-size:1.45rem} .tile.note .ts.s1{font-size:1.3rem} .tile.note .ts.s2{font-size:1.15rem} .tile.note .ts.s3{font-size:1rem}
 .tile.note .tw{color:var(--mute)}
 .tile.note .chip{background:#16161b}
-.tile.more{flex:0 0 7.5rem;background:var(--panel);border:1px dashed var(--mute);color:var(--fg);align-items:center;justify-content:center}
+.tile.more{flex:0 0 7.5rem;background:var(--panel);border:1px dashed var(--mute);color:var(--fg);display:flex;align-items:center;justify-content:center;container-type:normal}
 .tile.more .ts{max-width:100%}
 .tile.more .ts{font-size:1.6rem}
 
