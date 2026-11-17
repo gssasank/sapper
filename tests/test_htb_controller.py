@@ -2372,7 +2372,7 @@ def add_real(env, htb_id, name, category_id, *, container=True, filename="", sol
 def test_import_in_the_real_shapes(env):
     env.write_settings(queue={"enabled": False})
     real_shape_fake(env, solved=[702])
-    add_real(env, 701, "example-value-1", 2)
+    add_real(env, 701, "Sample Challenge", 2)
     add_real(env, 702, "Done Before", 4, container=False)
     add_real(env, 703, "Odd One", 99)
     c = env.controller()
@@ -2552,11 +2552,11 @@ def test_a_challenge_imported_with_the_old_guessed_keys_corrects_itself(env):
     the next details refresh sets the container flag and the category from the real keys."""
     env.write_settings(queue={"enabled": False})
     real_shape_fake(env)
-    add_real(env, 980005, "example-value-1", 2)
+    add_real(env, 20001, "Sample Challenge", 2)
     store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
-    store.add_challenge("sample-challenge", category="misc", name="example-value-1", htb_id=980005, source="htb",
+    store.add_challenge("sample-challenge", category="misc", name="Sample Challenge", htb_id=20001, source="htb",
                         has_container=False, points=825, solves=3)
-    store.append_ledger("imported", challenge="sample-challenge", htb_id=980005, has_files=False)
+    store.append_ledger("imported", challenge="sample-challenge", htb_id=20001, has_files=False)
     c = env.controller()
     assert row(c, "sample-challenge")["skip_reason"] is None  # wrongly eligible as a no-container challenge
     c._refresh_from_htb(time.time())
