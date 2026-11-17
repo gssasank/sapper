@@ -41,8 +41,10 @@ maximal owner ``extend`` (``OWNER_HEADROOM_S``), never past ``ends_at``; no exte
 box past that launch limit. The adapter's timer is only a backstop: the stop callback ends the worker at the current
 box deadline (stop ``time_box``, decided like ``timeout``). Only the attempt running now (not one already stopping:
 a stop reason was returned or requested for it) can be extended. A stop callback that fails stops the attempt
-(``callback_error``, a ``controller_error`` event) and ends the turn as an ``error``. A turn that launched no worker
-makes the queue wait a little before the next one (``NO_LAUNCH_BACKOFF_S`` at most). The k-th turn of a
+(``callback_error``, a ``controller_error`` event) and ends the turn as an ``error``. A turn that ended at its box
+(``timeout``) without launching a worker makes the queue wait a little before the next one (``NO_LAUNCH_BACKOFF_S`` at
+most; a preparation failure or a skipped turn has its own wait instead); an owner request or the shutdown ends that
+wait at once. The k-th turn of a
 challenge starts on ``chain[k mod len(chain)]`` (lanes whose agent is in a vendor cooldown are skipped; a category
 without a chain uses ``misc``'s). Inside a turn, when ``auto_failover`` (first match decides): (1) the gate says
 solved → the turn ends ``solved``; (2) an owner ``hint``/``switch`` → the next attempt starts in the same turn; an
@@ -400,6 +402,7 @@ class Controller:
         self._stops: dict[str, str] = {}            # attempt id -> why the controller stops it (latched: stopping)
         self._worker_until: dict[str, float] = {}   # attempt id -> when its worker's own launch limit runs out
         self._launches = 0                          # workers launched (a turn that launched none: the queue backs off)
+        self._ran_out = False                       # the driver's last turn ended at its box (``timeout``)
         self._backoff: dict[tuple, float] = {}
         self._resume: Turn | None = None
         self._kept: str | None = None               # a challenge whose container outlived its turn (it runs next)
@@ -1116,8 +1119,9 @@ class Controller:
         if self._resume is not None:
             turn, self._resume = self._resume, None
             self._guarded_turn({"challenge": turn.challenge, "reason": "resume", "resume": turn})
-        idle = 0.0  # the backoff after turns that launched no worker (a box too short to start one): never a spin
+        idle = 0.0  # the backoff after turns that ran out of box before launching a worker: never a spin
         while not self._stopping.is_set():
+            self._wake.clear()  # a request or state change from here on cuts the waits below short
             try:
                 job = self._next_job()
             except Exception as error:
@@ -1128,13 +1132,13 @@ class Controller:
                 self._wake.wait(self.poll_s)
                 self._wake.clear()
                 continue
-            launches = self._launches
+            launches, self._ran_out = self._launches, False
             self._guarded_turn(job)
-            if self._launches != launches:
-                idle = 0.0
+            if self._launches != launches or not self._ran_out:
+                idle = 0.0  # a launch, or a turn that never started or ended otherwise (each has its own wait)
             else:
                 idle = min(NO_LAUNCH_BACKOFF_S, max(self.poll_s, idle * 2))
-                self._stopping.wait(idle)
+                self._wake.wait(idle)  # an owner request, a state change or the shutdown ends it at once
         self._settle_kept(None)
 
     def _settle_kept(self, job: dict | None) -> None:
@@ -1869,6 +1873,8 @@ class Controller:
                      **({"container_kept": True} if keep else {}))
         with self.lock:
             self.last_end[cid] = reason
+            if reason == "timeout":
+                self._ran_out = True
             if self.current is turn:
                 self.current = None
             if self._next is not None and self._next["challenge"] == cid:

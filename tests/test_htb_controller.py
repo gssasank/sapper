@@ -1716,6 +1716,44 @@ def test_turns_that_launch_no_worker_make_the_queue_back_off(env):
     assert not env.ledger("attempt_started") and not c._worker_until
 
 
+def test_failed_preparations_do_not_make_the_queue_back_off(env):  # Sol r2 S5
+    for n in range(1, 9):  # eight containers that fail to start: each waits PREP_BACKOFF_S, the queue goes on at once
+        env.add_htb(700 + n, f"Bad{n}", "web", solves=90, container=True, files=False)
+    env.add_htb(709, "Healthy", "web", solves=5)
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+
+    def failing_start(htb_id):
+        raise HTBError("container start failed (test)")
+
+    client.container_start = failing_start
+    began = time.monotonic()
+    c = env.serve(client=client)
+    wait_for(lambda: env.ledger("attempt_started", "healthy"), 30, "the healthy challenge's attempt")
+    elapsed = time.monotonic() - began
+    assert sum(1 for e in env.events("htb_error") if "container start failed" in e["text"]) == 8
+    assert not env.ledger("turn_started", "bad1")
+    assert elapsed < 6, elapsed  # a backoff after each failure would wait 0.05 s doubling: 12.75 s in all
+    wait_for(lambda: c.gate.is_solved("healthy"), 30, "the solve")
+
+
+def test_an_owner_request_ends_the_no_launch_backoff_at_once(env):  # Sol r2 S5
+    env.write_settings(queue={"time_box_s": 1})  # no turn launches a worker: each makes the queue back off
+    c = env.serve(client=DisabledClient("none", "off"), poll_s=5.0)  # the backoff: 5 s, then 10 s
+    assert env.call("challenge_add", id="tiny", category="idle")["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "tiny"), 10, "tiny's first turn")
+    time.sleep(0.3)  # the driver now waits out its backoff
+    added = time.monotonic()
+    assert env.call("challenge_add", id="go", category="idle")["ok"]  # a state change: acted on at once
+    wait_for(lambda: env.ledger("turn_ended", "go"), 10, "go's turn")
+    assert time.monotonic() - added < 2.5
+    time.sleep(0.3)  # the second backoff (10 s) has begun
+    started = time.monotonic()
+    assert env.call("start", challenge="tiny")["ok"]  # an owner start: acted on at once
+    wait_for(lambda: len(env.ledger("turn_started", "tiny")) == 2, 10, "tiny's started turn")
+    assert time.monotonic() - started < 2.5
+    assert env.ledger("turn_started", "tiny")[1]["reason"] == "start" and not c._worker_until
+
+
 @pytest.mark.parametrize("ending", ["ends_at", "solve", "hold"])
 def test_the_last_challenge_standing_keeps_its_container_and_goes_on_until_it_ends(env, ending):
     chain = {"ends_at": ["idle-a", "idle-b"], "solve": ["idle-a", "solve"], "hold": ["idle-a", "wrong3"]}[ending]
