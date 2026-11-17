@@ -360,17 +360,14 @@ class Store:
         """Change metadata (e.g. solves, points after a refresh; ``htb_difficulty`` = HTB's own field, normalised;
         ``difficulty`` and ``difficulty_source`` = the controller's resolution; ``category_id`` and ``htb_category`` =
         HTB's category id and name, ``category_source`` = how the controller resolved ``category``; ``htb_unknown`` =
-        the details fields HTB left unknown; ``htb_solved`` = HTB's word on our team's solve, true / false / null;
-        ``solved_external`` / ``solved_external_at`` = solved at HTB with no local solve, and HTB's time for it or
-        null); ``files`` is re-listed from ``files/``."""
+        the details fields HTB left unknown); ``files`` is re-listed from ``files/``."""
         with self.lock:
             record = self.challenge(challenge)
             if record is None:
                 raise ValueError(f"no challenge {challenge}")
             bad = set(fields) - {"name", "category", "description", "htb_id", "has_container", "points", "solves",
                                  "htb_difficulty", "difficulty", "difficulty_source", "category_id", "htb_category",
-                                 "category_source", "htb_unknown", "htb_solved", "solved_external",
-                                 "solved_external_at"}
+                                 "category_source", "htb_unknown"}
             if bad:
                 raise ValueError(f"cannot change {sorted(bad)}")
             record.update(fields)
@@ -539,11 +536,8 @@ class Store:
             live = live_all.get(cid) or {}
             wrong = fold.wrong.get(cid, 0)
             turns = int(live.get("turns") or 0)
-            solved_at = fold.solved.get(cid)
             if cid in fold.solved:
                 state = "solved"
-            elif item.get("solved_external"):  # HTB says our team solved it (no local solve): its time, if HTB gave one
-                state, solved_at = "solved", item.get("solved_external_at")
             elif wrong >= settings.wrong_cap:
                 state = "on_hold"
             else:
@@ -558,7 +552,7 @@ class Store:
                    "time_limit_s": int(live.get("time_limit_s") or settings.queue.time_box_s),
                    "attempt_started_at": live.get("attempt_started_at"),
                    "attempt_deadline_at": live.get("attempt_deadline_at"),
-                   "last_activity_at": live.get("last_activity_at"), "solved_at": solved_at,
+                   "last_activity_at": live.get("last_activity_at"), "solved_at": fold.solved.get(cid),
                    "retry_after": live.get("retry_after"), "target": live.get("target"),
                    "auto_submit": settings.submit_mode == "auto" and client_ok and hold is None,
                    "hold_reason": hold, "turns": turns, "solves": item.get("solves"), "points": item.get("points"),

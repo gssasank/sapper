@@ -112,7 +112,6 @@ class Challenge:
     difficulty: str | None = None   # HTB's own wording ("Easy", "Hard", ...); the controller normalises it
     category_id: int | None = None  # HTB's challenge_category_id (its name comes from elsewhere: see the controller)
     solved: bool | None = None      # HTB says OUR team solved it
-    solved_at: str | None = None    # the latest of HTB's times for our team's solve of it (ISO 8601), if it gives one
 
 
 @dataclass
@@ -455,8 +454,7 @@ class Replies:
                                  self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
                                  _yes_no(f.get("has_container")), _yes_no(f.get("has_files")),
                                  self._text(f.get("difficulty")) if f.get("difficulty") is not None else None,
-                                 _int(f.get("category_id")), _yes_no(f.get("solved")),
-                                 self._solve_time(item, row.get("solve_times"))))
+                                 _int(f.get("category_id")), _yes_no(f.get("solved"))))
         facts = {key: mapping_mod.get(payload, path) for key, path in row.get("event", {}).items()}
         team_id = self._ident(facts.get("team_id"))
         if team_id is not None:
@@ -466,16 +464,6 @@ class Replies:
                             self._text(flag_format) if flag_format else None, out, team_id,
                             *(self._text(facts.get(k)) for k in ("team_name", "ai_usage_policy", "starts_at",
                                                                  "ends_at", "status")))
-
-    def _solve_time(self, item: dict, where: dict | None) -> str | None:
-        """The latest solve time in a details challenge's list of our team's solves (``solve_times``: {list, at});
-        None when the row names none or the reply gives no usable time."""
-        if not where:
-            return None
-        entries = mapping_mod.get(item, where["list"])
-        stamps = [e.get(where["at"]) for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
-        stamps = [s for s in stamps if isinstance(s, str) and s.strip()]
-        return self._text(max(stamps)) if stamps else None
 
     def _parse_challenge_solves(self, payload) -> int | None:
         value = mapping_mod.get(payload, self.mapping.rows["challenge_solves"]["count"])

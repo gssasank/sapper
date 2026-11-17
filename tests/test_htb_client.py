@@ -324,7 +324,7 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
         "2026-03-02T12:00:00.000000Z", "Ongoing")
     challenge = details.challenges[0]
     assert challenge == hc.Challenge(980005, "example-value-1", None, challenge.description, 825, 3, True, False, "easy",
-                                     2, True, "2026-03-02T12:00:00.000000Z")
+                                     2, True)
     assert challenge.description.startswith("Need a handy DNS lookup tool?")
     client._my_team = None  # from now on the team id comes from the details' participating_team
     client.team_solves(980001)

@@ -448,6 +448,9 @@ def test_commands_stale_ids_idempotency_hint_target_and_settings(env):
     wait_for(lambda: c.active is not None, 15, "the attempt to start")
     aid = c.active.attempt_id
     work = paths.htb_work_dir(EVENT, "h1")
+    # `active` is published before the work folder is prepared: wait for TARGET itself
+    wait_for(lambda: (work / "TARGET").is_file() and (work / "TARGET").read_text() == "127.0.0.1:9\n", 15,
+             "TARGET written")
     assert (work / "TARGET").read_text() == "127.0.0.1:9\n"
     # stale instance and stale attempt ids
     bad = env.call("target", challenge="h1", target="127.0.0.1:10", expect_instance=5)
@@ -1067,7 +1070,9 @@ def test_a_clean_shutdown_stops_the_container_and_the_resume_starts_a_new_instan
     resumed = wait_for(lambda: [a for a in env.ledger("attempt_started", "boxed") if a["reason"] == "resume"], 30,
                        "the resumed attempt")[0]
     assert resumed["instance_n"] == 3 and len(fake.calls(env.fake_path, "container_start")) == 2
-    assert (work / "TARGET").read_text() == env.ledger("instance", "boxed")[-1]["target"] + "\n"
+    expected = env.ledger("instance", "boxed")[-1]["target"] + "\n"  # attempt_started comes before the work folder
+    wait_for(lambda: (work / "TARGET").is_file() and (work / "TARGET").read_text() == expected, 15, "TARGET written")
+    assert (work / "TARGET").read_text() == expected
 
 
 def test_a_container_started_without_a_target_is_stopped_again(env):  # S4
@@ -2561,7 +2566,8 @@ def test_the_preparation_backoff_runs_from_the_failure(env):  # Sol PR K S1
 
 
 def _status_client(env, block_after_start=True):
-    """A fake client whose first container_status after a container_start waits for ``release``.
+    """A fake client whose first container_status after a container_start (or the very first one, with
+    ``block_after_start=False``) waits for ``release``.
 
     ``client.status_returned`` is set once that held request has returned."""
     client = FakeClient(env.fake_path, token=Secret(CANARY))
@@ -2575,7 +2581,7 @@ def _status_client(env, block_after_start=True):
         return result
 
     def status(htb_id):
-        if started.is_set() and not entered.is_set():
+        if (started.is_set() or not block_after_start) and not entered.is_set():
             entered.set()
             release.wait(30)
             try:
@@ -2686,41 +2692,94 @@ def test_recovery_finishes_a_start_interrupted_before_its_instance(env):  # Sol 
     c.shutdown()
 
 
-def test_a_solve_htb_reports_counts_as_solved(env):  # Sol PR K S5
-    env.write_settings(queue={"enabled": False})
+def test_the_status_lookup_before_a_start_is_bound_by_the_budget(env):  # Sol PR K r2 S3
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 1})
     real_shape_fake(env)
-    add_real(env, 811, "Hand Solved", 2, container=False)
-    add_real(env, 812, "Open", 2, container=False)
+    add_real(env, 821, "Look", 2)
+    fake.set_knob(env.fake_path, "ready_after", 0)
+    client, entered, release = _status_client(env, block_after_start=False)  # "is one already running?" hangs
+    c = env.controller(client=client)
+    c.store.add_challenge("look", category="web", htb_id=821, has_container=True, source="htb")
+    try:
+        assert c._start_container("look", "queue") is False  # could not tell within the budget: nothing started
+        assert entered.is_set() and not client.status_returned.is_set()  # given up while the lookup was in flight
+    finally:
+        release.set()
+    assert client.status_returned.wait(10)
+    assert "could not tell whether a container already runs" in c._start_why["look"]
+    assert not fake.calls(env.fake_path, "container_start") and not env.ledger("container", "look")
+    c.shutdown()
+    # an accepted owner stop ends the lookup at once (the stop then runs); still nothing is started
+    env.write_settings(queue={"auto_import": False, "container_poll_s": 0.05, "container_ready_s": 60})
+    client, entered, release = _status_client(env, block_after_start=False)
+    c = env.serve(client=client)
+    try:
+        assert env.call("queue", action="pause")["ok"]
+        assert env.call("container", challenge="look", action="start", expect_instance=1)["ok"]
+        assert entered.wait(20)
+        assert env.call("container", challenge="look", action="stop", expect_instance=1)["ok"]
+        wait_for(lambda: len([e for e in env.events("operation") if "container" in e["text"]]) == 2, 20, "both ops")
+        assert not client.status_returned.is_set()  # both ended while the lookup still hung
+    finally:
+        release.set()
+    assert client.status_returned.wait(10)
+    texts = [e["text"] for e in env.events("operation")]
+    assert any("not started: could not tell" in t and "the owner stopped it" in t for t in texts), texts
+    assert not fake.calls(env.fake_path, "container_start") and c.store.current_instance("look") == 1
+
+
+def test_an_abandoned_start_stays_pending_until_its_stop_is_owed(env):  # Sol PR K r2 S4
+    env.add_htb(831, "Gave Up", "web", container=True, files=False)
+    env.add_htb(832, "Replayed", "web", container=True, files=False)
+    env.add_htb(833, "Observed", "web", container=True, files=False)
+    fake.write_state(env.fake_path, {**json.loads(env.fake_path.read_text()), "knobs": {"ready_after": 0},
+                                     "containers": {
+                                         "831": {"state": "running", "target": "127.0.0.1:31831", "polls": 5},
+                                         "832": {"state": "running", "target": "127.0.0.1:31832", "polls": 5}}})
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    for cid, htb_id in (("gave-up", 831), ("replayed", 832), ("observed", 833)):
+        store.add_challenge(cid, category="web", htb_id=htb_id, has_container=True, source="htb")
+    # 1. the owner's start was abandoned (an owner stop won over `ready`) and the controller died between the two
+    #    lines: its stop is owed and its end line never came. HTB now says ready; recovery must not adopt it.
+    store.append_ledger("container", challenge="gave-up", action="start", phase="begin", by="owner")
+    store.append_ledger("container_stop_owed", challenge="gave-up", by="owner")
+    # 2. an abandoned start whose lines were both written (the cleanup stop itself never ran): not the owner's
+    store.append_ledger("container", challenge="replayed", action="start", phase="begin", by="owner")
+    store.append_ledger("container_stop_owed", challenge="replayed", by="owner")
+    store.append_ledger("container", challenge="replayed", action="start", phase="end", ok=True, by="owner",
+                        adopted=False)
     c = env.controller()
-    c._import("all", download=False)
-    assert c.store.challenge("hand-solved")["htb_solved"] is False and row(c, "hand-solved")["state"] == "new"
-    # our team solved it at HTB, not through Sapper's gate (by hand, say)
+    c._recover()
+    assert not env.ledger("instance", "gave-up") and c.targets.get("gave-up") is None
+    assert sorted(x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")) == [831, 832]
+    assert not c.container_running["gave-up"] and not c.container_running["replayed"]
+    c.shutdown()
+    # 3. recovery itself dies before it has written the outcome of an interrupted owner's start (no target yet):
+    #    the start must still be pending for the next recovery, which stops it
     data = json.loads(env.fake_path.read_text())
-    data["solved"] = [811]
+    data["containers"] = {"833": {"state": "running", "target": "127.0.0.1:31833", "polls": 0}}
+    data["knobs"] = {"ready_after": 10 ** 6}
     env.fake_path.write_text(json.dumps(data))
-    c._import("all", download=False)
-    c._import("all", download=False)
-    item = c.store.challenge("hand-solved")
-    assert item["htb_solved"] is True and item["solved_external"] is True and item["solved_external_at"] is None
-    assert len(env.ledger("solved_external", "hand-solved")) == 1 and len(env.events("solved_external")) == 1
-    assert c._skip("hand-solved", item, time.time())[0] == "solved"
-    assert (row(c, "hand-solved")["state"], row(c, "hand-solved")["solved_at"]) == ("solved", None)
-    with pytest.raises(ctl.Refused, match="is solved"):
-        c._op_start({"challenge": "hand-solved"}, "cli")
-    assert not c.gate.is_solved("hand-solved")  # the flag gate's own counts know only its own solves
-    turn = Turn("hand-solved", 0, time.time(), 600, ["solve"])
-    assert c._stop_reason("a1", "hand-solved", turn=turn) == "solved"  # a running attempt on it stops
-    assert row(c, "open")["state"] == "new" and c._skip("open", c.store.challenge("open"), time.time())[0] is None
-    c.shutdown()
-    c = env.controller()  # durable
-    assert c._skip("hand-solved", c.store.challenge("hand-solved"), time.time())[0] == "solved"
-    # HTB's own time for the solve, when its details give one (team_solves[].solved_at)
-    challenge = hc_challenge(812, solved=True, solved_at="2026-03-02T12:00:00.000000Z")
-    c._refresh_solved("open", c.store.challenge("open"), challenge, None)
-    assert row(c, "open")["solved_at"] == 1794947367.0 and row(c, "open")["state"] == "solved"
-    c.shutdown()
+    store.append_ledger("container", challenge="observed", action="start", phase="begin", by="owner")
+    c = env.controller()
+    real_ledger = c._ledger
 
+    def crash_at_the_outcome(kind, **fields):
+        if kind == "container_stop_owed":
+            raise KeyboardInterrupt("the controller died here")
+        return real_ledger(kind, **fields)
 
-def hc_challenge(htb_id, **fields):
-    from sapper.htb.client import Challenge
-    return Challenge(htb_id, None, None, None, None, None, False, False, **fields)
+    c._ledger = crash_at_the_outcome
+    with pytest.raises(KeyboardInterrupt):
+        c._recover()
+    c.shutdown()
+    c = env.controller()
+    c._recover()
+    assert env.ledger("container_stop_owed", "observed")[-1]["by"] == "recovery"
+    assert 833 in [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")]
+    assert not c.container_running["observed"] and not env.ledger("instance", "observed")
+    kinds = [(x["type"], x.get("phase")) for x in env.ledger(challenge="observed")
+             if x["type"] in ("container", "container_stop_owed", "container_observed")]
+    assert kinds[:4] == [("container", "begin"), ("container_stop_owed", None), ("container_observed", None),
+                         ("container", "end")]
+    c.shutdown()

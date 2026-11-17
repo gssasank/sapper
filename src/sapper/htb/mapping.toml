@@ -38,7 +38,6 @@ challenges = "challenges"
 event = { team_id = "participating_team.id", team_name = "participating_team.name", ai_usage_policy = "ai_usage_policy", starts_at = "starts_at", ends_at = "ends_at", status = "status" }
 fields = { htb_id = "id", name = "name", category_id = "challenge_category_id", description = "description", points = "points", solves = "solves", has_container = "hasDocker", has_files = "filename", difficulty = "difficulty", solved = "solved" }
 convert = { has_container = "truthy", has_files = "nonempty", solved = "truthy" }
-solve_times = { list = "team_solves", at = "solved_at" }   # our team's solves of the challenge, each with its time
 
 [categories]
 # challenge_category_id -> HTB's category name, the fallback when HTB's own replies have not named a challenge's
