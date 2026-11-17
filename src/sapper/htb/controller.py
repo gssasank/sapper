@@ -414,6 +414,7 @@ class Controller:
         self.current: Turn | None = None
         self.busy: str | None = None                # the challenge whose turn is being prepared or running
         self.active: Attempt | None = None
+        self._awaiting: Attempt | None = None       # an ended attempt whose flags' verdicts are awaited (undecided)
         self.blocked: str | None = None             # why no attempt may start (recovery found survivors)
         self._pending_start: dict | None = None
         self._next: dict | None = None              # an owner hint/switch for the running challenge
@@ -1874,17 +1875,30 @@ class Controller:
                                          f"{lane} stopped without a correct flag {used + 1} times", notes)
         return (("end", "finished", False) if decision[0] == "end" else decision), notes
 
-    def _await_verdicts(self, turn: Turn, attempt_id: str) -> None:
+    def _await_verdicts(self, turn: Turn, attempt: Attempt) -> str | None:
         """Before rule 7 decides: wait until the gate has answered every flag this attempt handed in that is still
         queued, sending or unknown (a held flag is not waited for). The wait ends early at a solve, a hold, an owner
-        stop, hint or switch, the shutdown, the event's end or when too little of the box is left for a continue."""
-        cid = turn.challenge
-        while any(r.get("attempt_id") == attempt_id and r["status"] in PENDING_FLAGS for r in self.gate.flags(cid)):
-            with self.lock:
-                owner_next = self._next is not None and self._next["challenge"] == cid
-            if owner_next or self._stop_reason(attempt_id, cid, turn.deadline) or not self._continue_allowed(turn):
-                return
-            self._stopping.wait(min(self.poll_s, 0.25))
+        stop, hint or switch, the shutdown, the event's end or when too little of the box is left for a continue.
+        Until then the attempt is still the turn's (``_running_on``): the owner's stop, hint, switch and extend name it.
+        Returns why it stops after all (``_stop_reason``; a shutdown first), for the decision: what the wait saw."""
+        cid, attempt_id = turn.challenge, attempt.attempt_id
+        with self.lock:
+            self._awaiting = attempt
+        try:
+            while any(r.get("attempt_id") == attempt_id and r["status"] in PENDING_FLAGS
+                      for r in self.gate.flags(cid)):
+                with self.lock:
+                    owner_next = self._next is not None and self._next["challenge"] == cid
+                if owner_next or self._stop_reason(attempt_id, cid, turn.deadline) or not self._continue_allowed(turn):
+                    break
+                self._stopping.wait(min(self.poll_s, 0.25))
+        finally:
+            with self.lock:  # from here an owner request is refused (nothing runs): none can land after this read
+                self._awaiting = None
+                requested = self._stops.pop(attempt_id, None)
+        if self._stopping.is_set():  # the shutdown wins over a hint or switch it cleared (as for a running worker)
+            return "shutdown"
+        return requested or self._stop_reason(attempt_id, cid, turn.deadline)
 
     def _failover(self, turn: Turn, lane: str, reason: str, why: str, notes: list,
                   skip_agent: str | None = None) -> tuple[tuple, list]:
@@ -2117,7 +2131,7 @@ class Controller:
         result = record.get("result") or {}
         if (stop is None and result.get("end_reason") == "finished" and not result.get("refused")
                 and not record.get("runner_error")):
-            self._await_verdicts(turn, attempt_id)  # a continue (rule 7) may follow: never race a verdict
+            stop = self._await_verdicts(turn, attempt)  # a continue (rule 7) may follow: never race a verdict
         facts = self._facts(cid, record, stop)
         decision, notes = self._choose(turn, lane_name, facts)
         self._ledger("attempt_ended", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
@@ -2483,8 +2497,9 @@ class Controller:
         return True, f"starting {cid} on {first} (attempt {attempt_id})", {"attempt_id": attempt_id, "lane": first}
 
     def _running_on(self, cid: str, attempt_id) -> Attempt | None:
-        """The attempt running on ``cid`` if ``attempt_id`` names it; refuses a stale or missing id."""
-        active = self.active
+        """The attempt running on ``cid`` if ``attempt_id`` names it; refuses a stale or missing id. An attempt whose
+        worker ended counts while the controller awaits its flags' verdicts before deciding (``_await_verdicts``)."""
+        active = self.active or self._awaiting
         if active is None or active.challenge != cid:
             if attempt_id:
                 where = f"; the running attempt is {active.attempt_id} on {active.challenge}" if active else ""
@@ -2694,7 +2709,9 @@ class Controller:
     def _op_extend(self, args: dict, by: str):
         """Add minutes (1-240) to the running turn's box now; not counted against ``max_extensions``, never past
         ``ends_at`` or the worker's launch limit (``_attempt``). Refused unless ``attempt_id`` names the attempt running
-        on the challenge and it is not already stopping (a stop reason was returned or requested for it)."""
+        on the challenge and it is not already stopping (a stop reason was returned or requested for it). While the
+        verdicts of an ended attempt are awaited (``_await_verdicts``) it extends the turn's box all the same: the
+        next attempt of the turn (a continue) gets it."""
         cid = self._cid(args)
         attempt_id = self._text(args, "attempt_id", 100)
         minutes = self._int(args, "minutes")

@@ -2059,6 +2059,87 @@ def test_an_early_exit_after_a_flag_waits_for_its_verdict_before_the_continue(en
     assert end["reason"] == "finished"  # the second early exit: no continue left, no other lane
 
 
+def in_the_verdict_wait(env, c, cid, entered) -> str:
+    """The first attempt of ``cid`` has ended (finished) with its flag inside the slow submit: no decision yet."""
+    assert entered.wait(20)
+    first = env.ledger("attempt_started", cid)[0]["attempt_id"]
+    wait_for(lambda: (env.event_dir / "attempts" / first / "attempt.json").is_file(), 15, "the worker to end")
+    wait_for(lambda: c.active is None, 15, "the attempt to leave the worker")
+    assert [f["status"] for f in c.gate.flags(cid)] == ["sending"] and not env.ended(cid)
+    return first
+
+
+@pytest.mark.parametrize("op", ["stop", "hint", "switch", "extend"])
+def test_the_owner_can_stop_hint_switch_or_extend_while_the_verdicts_are_awaited(env, op):  # Sol S1
+    env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, queue={"max_continues": 1, "continue_min_left_s": 0},
+                       wait_s=0)
+    client, entered, release = slow_submit(env)
+    env.add_htb(407, "ee7", "w1f")
+    c = env.serve(client=client)
+    try:
+        first = in_the_verdict_wait(env, c, "ee7", entered)
+        stale = env.call("stop", challenge="ee7", attempt_id="20260101T000000Z-ee7-codex-0000")
+        assert not stale["ok"] and first in stale["message"]  # a stale id is still refused
+        args = {"stop": {}, "hint": {"note": "look at the cookie"}, "switch": {"lane": "solve"},
+                "extend": {"minutes": 1}}[op]
+        reply = env.call(op, challenge="ee7", attempt_id=first, **args)
+        assert reply["ok"], reply
+        if op != "extend":  # the wait ends at once: decided with the flag still in flight
+            decision = wait_for(lambda: env.ended("ee7"), 10, "the decision")[0]["decision"]
+            assert [f["status"] for f in c.gate.flags("ee7")] == ["sending"]
+    finally:
+        release.set()
+    end = end_of_first_turn(env, "ee7")
+    assert env.call("queue", action="pause")["ok"]
+    started = first_turn(env, "ee7")
+    if op == "stop":
+        assert decision == {"action": "end", "reason": "owner_stopped", "needs_owner": False}
+        assert end["reason"] == "owner_stopped" and started == [("w1f", "queue")]
+    elif op == "hint":
+        assert decision["attempt_reason"] == "hint" and decision["attempt_id"] == reply["data"]["attempt_id"]
+        assert started[:2] == [("w1f", "queue"), ("w1f", "hint")]
+        assert "Operator's note: look at the cookie" in env.record(reply["data"]["attempt_id"])["prompt"]
+    elif op == "switch":
+        assert decision["attempt_reason"] == "switch" and decision["lane"] == "solve"
+        assert started == [("w1f", "queue"), ("solve", "switch")] and end["reason"] == "solved"
+    else:  # the box grows during the wait; the continue gets it
+        ext = env.ledger("box_extended", "ee7")
+        assert len(ext) == 1 and ext[0]["attempt_id"] == first and ext[0]["added_s"] == 60
+        assert started == [("w1f", "queue"), ("w1f", "continue")]
+        assert env.ledger("attempt_started", "ee7")[1]["deadline_at"] == pytest.approx(ext[0]["deadline_at"])
+    if op in ("stop", "switch"):
+        assert not env.ledger("continue_used", "ee7")  # the owner's request replaces the continue
+
+
+@pytest.mark.parametrize("ending", ["shutdown", "ends_at"])
+def test_a_shutdown_or_the_events_end_during_the_verdict_wait_reaches_the_decision(env, ending):  # Sol S2
+    env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, queue={"max_continues": 1, "continue_min_left_s": 0},
+                       wait_s=0)
+    client, entered, release = slow_submit(env)
+    env.add_htb(408, "ee8", "w1f")
+    c = env.serve(client=client)
+    stopper = threading.Thread(target=c.shutdown)
+    try:
+        in_the_verdict_wait(env, c, "ee8", entered)
+        if ending == "shutdown":
+            stopper.start()
+        else:
+            assert env.call("settings", changes={"ends_at": time.time() - 1})["ok"]
+        ended = wait_for(lambda: env.ended("ee8"), 10, "the decision")[0]
+    finally:
+        release.set()
+        if stopper.is_alive():
+            stopper.join(60)
+    assert len(env.ledger("attempt_started", "ee8")) == 1 and not env.ledger("continue_used", "ee8")
+    if ending == "shutdown":
+        assert ended["stop"] == "shutdown" and ended["decision"] == {"action": "interrupted"}
+        assert not env.ledger("turn_ended", "ee8")  # the turn stays open: the next start resumes it
+    else:
+        assert ended["stop"] == "event_ended"
+        assert ended["decision"] == {"action": "end", "reason": "event_ended", "needs_owner": False}
+        assert end_of_first_turn(env, "ee8")["reason"] == "event_ended"
+
+
 def test_on_hold_gets_no_continue(env):
     env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, queue={"max_continues": 2, "continue_min_left_s": 0})
     env.add_htb(405, "ee5", "w3f")  # three wrong flags, then it ends
