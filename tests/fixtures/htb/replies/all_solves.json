@@ -1,0 +1,35 @@
+[
+ {
+  "challenge_name": "Sample Challenge",
+  "challenge_category": "Web",
+  "identifier": null,
+  "flag_question": null,
+  "team_id": 100004,
+  "team_name": "rival-b",
+  "team_deleted": false,
+  "user_name": "player-b",
+  "created_at": "2026-03-02T13:45:00.000000Z"
+ },
+ {
+  "challenge_name": "Sample Challenge",
+  "challenge_category": "Web",
+  "identifier": null,
+  "flag_question": null,
+  "team_id": 100001,
+  "team_name": "[AI] ai-agent-of-our-team",
+  "team_deleted": false,
+  "user_name": "ai-agent-of-our-team",
+  "created_at": "2026-03-02T11:30:00.000000Z"
+ },
+ {
+  "challenge_name": "Sample Challenge",
+  "challenge_category": "Web",
+  "identifier": null,
+  "flag_question": null,
+  "team_id": 100003,
+  "team_name": "[AI] ai-agent-of-rival-a",
+  "team_deleted": false,
+  "user_name": "ai-agent-of-rival-a",
+  "created_at": "2026-03-02T10:15:00.000000Z"
+ }
+]

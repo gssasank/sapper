@@ -1,0 +1,36 @@
+{
+ "team_name": "[AI] ai-agent-of-our-team",
+ "team_avatar": "https://example.invalid/avatars/1.png",
+ "country_code": "WO",
+ "participants": 1,
+ "challenge_categories": [
+  {
+   "id": 2,
+   "name": "Web",
+   "owned_flags": 1,
+   "total_flags": 1,
+   "solved_challenges": [
+    {
+     "id": 20001,
+     "category_id": 2,
+     "category": "Web",
+     "isOwned": true,
+     "name": "Sample Challenge",
+     "flags_info": {
+      "number_of_flags": 1,
+      "date_of_latest_own": "2026-03-02T11:30:00.000000Z",
+      "total_points": 500,
+      "earned_points": 500,
+      "solvers": [
+       {
+        "name": "ai-agent-of-our-team",
+        "deleted": false,
+        "avatar": null
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

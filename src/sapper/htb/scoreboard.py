@@ -10,14 +10,16 @@ thread, writing it through ``Store.write_json`` (atomic, 0600). The document (sc
      "solves": [{"at", "team_id", "team_name", "challenge_id", "challenge_name"}]}
 
 ``teams`` holds the top 10 by rank, our team and three either side of ours (no repeats, in rank order; rows without a
-rank come last, in HTB's order); ``team_count`` is how many rows the scores call returned. ``solves`` holds the newest
-300, newest first (times HTB gives as a number or an ISO 8601 string are compared; any other come after, latest in the
-reply first); ``challenge_id`` is our challenge id when the solve's HTB challenge id is one of the event's challenges,
-else null. ``teams`` lists a team id HTB repeats once (its best-ranked row); ``team_count`` still counts every row.
+rank come last, in HTB's order); ``team_count`` is HTB's count of teams when the scores reply gives one (``ctf_teams``),
+else how many rows it returned. ``solves`` holds the newest 300, newest first (times HTB gives as a number or an ISO
+8601 string are compared; any other come after, latest in the reply first); ``challenge_id`` is our challenge id when
+the solve's HTB challenge id is one of the event's challenges, or, when HTB names the challenge but not its id (its
+real all-solves reply), when that name is exactly one of the event's challenges' names; else null. ``teams`` lists a team id HTB repeats once (its best-ranked row); ``team_count`` still counts every row.
 
 ``ok`` true means ``teams``, ``solves`` and ``team_count`` are fresh from this fetch (``scores`` and ``all_solves`` both
 answered) and ``last_ok_at`` is its time. ``our_team`` only says which row is ours: it comes from Get My Teams, asked
-until it once lists exactly one team, and is then kept. While it is not known, a fetch whose scores and solves succeed
+until it once lists exactly one team, and is then kept; while it is not known, the scores reply's own team
+(``participating_team``) is used when the reply names one. While it is not known, a fetch whose scores and solves succeed
 is still ``ok`` (written, ``last_ok_at`` advanced) with ``our_team`` as known before (null if never known) and
 ``error`` saying why (``our team unknown: ...``: Get My Teams failed or listed some other number of teams). A failed
 fetch (``scores`` or ``all_solves`` raising, or an unexpected reply: client down, mapping mismatch, ``HTBError``)
@@ -163,17 +165,23 @@ def _cached(redactor, previous) -> dict:
         return {}
 
 
-def _our_team(redactor, client, previous: dict) -> tuple[dict | None, str | None]:
-    """Our team (asked of Get My Teams only while it is not known) and, when it stays unknown, why."""
+def _our_team(redactor, client, previous: dict, rows=None) -> tuple[dict | None, str | None]:
+    """Our team (asked of Get My Teams only while it is not known; else the scores reply's own team) and, when it
+    stays unknown, why."""
     known = previous.get("our_team")
     if known:
         return known, None
     try:
         teams = list(client.my_teams())
     except Exception as error:
-        return known, "our team unknown: " + _failure("my_teams", error)
-    if len(teams) != 1:
-        return known, f"our team unknown: Get My Teams lists {len(teams)} team(s)"
+        teams, why = None, "our team unknown: " + _failure("my_teams", error)
+    else:
+        why = None if len(teams) == 1 else f"our team unknown: Get My Teams lists {len(teams)} team(s)"
+    if why is not None:
+        reply_team = getattr(rows, "our_team", None)
+        if reply_team is not None and getattr(reply_team, "id", None) is not None:
+            return {"id": _ident(redactor, reply_team.id), "name": _text(redactor, getattr(reply_team, "name", None))}, None
+        return known, why
     team = teams[0]
     return {"id": _ident(redactor, getattr(team, "id", None)), "name": _text(redactor, getattr(team, "name", None))}, None
 
@@ -200,15 +208,17 @@ def _teams(redactor, rows: list, ours: dict | None) -> list[dict]:
     return [entries[i] for i in sorted(picks)]
 
 
-def _solves(redactor, solves: list, ours_by_htb: dict) -> list[dict]:
+def _solves(redactor, solves: list, ours_by_htb: dict, ours_by_name: dict | None = None) -> list[dict]:
     out = []
     for item in solves:
         if not isinstance(item, dict):
             continue
         htb_id = item.get("challenge_id")
+        ours = (ours_by_htb.get(str(htb_id)) if htb_id is not None
+                else (ours_by_name or {}).get(str(item.get("challenge_name"))))
         out.append({"at": _when(redactor, item.get("at")), "team_id": _ident(redactor, item.get("team_id")),
                     "team_name": _text(redactor, item.get("team_name")),
-                    "challenge_id": ours_by_htb.get(str(htb_id)) if htb_id is not None else None,
+                    "challenge_id": ours,
                     "challenge_name": _text(redactor, item.get("challenge_name"))})
     keyed = [(_epoch(s["at"]), i, s) for i, s in enumerate(out)]
     keyed.sort(key=lambda k: (k[0] is not None, k[0] or 0.0, k[1]), reverse=True)
@@ -220,10 +230,11 @@ class _Stopped(Exception):
 
 
 def build(store, client, previous: dict | None, now: float, refresh_s: int,
-          stop: threading.Event | None = None) -> dict | None:
+          stop: threading.Event | None = None, learn=None) -> dict | None:
     """The scoreboard document after one fetch at ``now``; ``previous`` (the last document, or None) supplies the
     last good data when the fetch fails and our team once it is known. None if ``stop`` is set between client
-    calls (the fetch is abandoned)."""
+    calls (the fetch is abandoned). ``learn``, if given, is handed the all-solves reply (the controller learns
+    category names from it); its failure never fails the fetch."""
     redactor = store.redactor
 
     def check():
@@ -247,16 +258,28 @@ def build(store, client, previous: dict | None, now: float, refresh_s: int,
         step = "reply"
         if not isinstance(rows, list) or not isinstance(solves, list):
             raise HTBError("unexpected reply (not a list)")
-        ours, team_error = _our_team(redactor, client, previous)  # never a failed fetch: scores and solves are fresh
+        ours, team_error = _our_team(redactor, client, previous, rows)  # never a failed fetch: scores, solves fresh
         check()
-        ours_by_htb = {str(c["htb_id"]): c["id"] for c in store.challenges() if c.get("htb_id") is not None}
-        teams, recent = _teams(redactor, rows, ours), _solves(redactor, solves, ours_by_htb)
+        challenges = [c for c in store.challenges() if c.get("htb_id") is not None]
+        ours_by_htb = {str(c["htb_id"]): c["id"] for c in challenges}
+        names: dict[str, list] = {}
+        for c in challenges:
+            names.setdefault(redactor.redact(str(c.get("name"))), []).append(c["id"])
+        ours_by_name = {name: ids[0] for name, ids in names.items() if len(ids) == 1}
+        teams, recent = _teams(redactor, rows, ours), _solves(redactor, solves, ours_by_htb, ours_by_name)
+        if learn is not None:
+            try:
+                learn(solves)
+            except Exception as error:  # the type only: a learning failure is not a fetch failure
+                sys.stderr.write(f"scoreboard: learning from all solves failed: {type(error).__name__}\n")
     except _Stopped:
         return None
     except Exception as error:
         doc.update(ok=False, error=_text(redactor, _failure(step, error)))
         return doc
-    doc.update(last_ok_at=now, team_count=len(rows), our_team=ours, teams=teams, solves=recent,
+    count = _count(getattr(rows, "team_count", None))
+    doc.update(last_ok_at=now, team_count=count if count is not None else len(rows), our_team=ours, teams=teams,
+               solves=recent,
                error=_text(redactor, team_error))
     return doc
 
@@ -268,7 +291,7 @@ def usable(store, client) -> bool:
 
 
 def run(store, client, stop: threading.Event, refresh_s, *, first_s: float = FIRST_S, every_s: float | None = None,
-        clock=time.time, tick_s: float = 0.25) -> None:
+        clock=time.time, tick_s: float = 0.25, learn=None) -> None:
     """Until ``stop`` is set: a fetch ``first_s`` after start, then every ``refresh_s()`` seconds (``every_s``, when
     given, replaces the period for tests; 0 still means off), each written to ``<event>/scoreboard.json``."""
     try:
@@ -282,7 +305,7 @@ def run(store, client, stop: threading.Event, refresh_s, *, first_s: float = FIR
             period = int(refresh_s() or 0)
             if period <= 0 or time.monotonic() < next_at or not usable(store, client):
                 continue
-            doc = build(store, client, previous, clock(), period, stop)
+            doc = build(store, client, previous, clock(), period, stop, learn)
             if doc is None:
                 return
             with store.lock:  # the lock write_json takes: no write once stopping or turned off, even one waiting here

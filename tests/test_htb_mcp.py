@@ -21,10 +21,10 @@ from tests.test_htb_controller import EVENT, FLAG, env, wait_for  # noqa: F401  
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = {"status", "events", "flags", "htb_info", "challenge_add", "challenge_import", "start", "stop", "hint",
          "switch", "target", "container", "settings", "queue", "flag_record", "flag_approve", "difficulty", "extend",
-         "parallel"}
+         "parallel", "category"}
 UNTRUSTED_TOOLS = ("status", "events", "flags", "htb_info")
 OWNER_ONLY_TOOLS = ("flag_approve", "flag_record", "container", "settings", "stop", "challenge_import", "difficulty",
-                    "extend", "parallel")
+                    "extend", "parallel", "category")
 ATTEMPT_TOOLS = ("stop", "hint", "switch", "extend")
 
 
@@ -221,7 +221,7 @@ def test_the_server_never_loads_the_token_or_the_htb_client(env, tmp_path):
                                                                "expect_status": "held"},
                  "flag_approve": {"flag_id": "F9"}, "difficulty": {"challenge": "nope", "difficulty": "hard"},
                  "extend": {"challenge": "nope", "minutes": 5, "attempt_id": "x"},
-                 "parallel": {"challenge": "nope", "mode": "on"}}
+                 "parallel": {"challenge": "nope", "mode": "on"}, "category": {"challenge": "nope", "category": "web"}}
         assert set(calls) == TOOLS
         for tool, args in calls.items():
             reply = await call(client, tool, **args)

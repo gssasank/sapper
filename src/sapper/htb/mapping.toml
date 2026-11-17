@@ -1,16 +1,21 @@
 # HTB's official MCP server, as Sapper's client calls it: the ONLY place HTB tool names, argument names and result
-# keys live (Plan 008 §4). Tool names and arguments match HTB's real tools/list (read 2026-11-15). Result keys are
-# confirmed only where a reply has been seen: `verified = true` marks those rows (so far only events); every other
-# row's result keys are still guesses, to fix and verify when its first real reply is seen
-# (`uv run sapper htb tools --refresh` shows the tool list). Join CTF Event is never mapped: the loader refuses any
+# keys live (Plan 008 §4). Tool names and arguments match HTB's real tools/list (read 2026-11-15 and 2026-11-17).
+# `verified = true` marks a row whose real reply has been seen (the live event, 2026-11-17; the recorded replies are
+# the test fixtures in tests/fixtures/htb/replies/). Only download is still unseen: its keys are guesses, to fix and
+# verify when its first real reply is seen (`uv run sapper htb tools --refresh` shows the tool list). Join CTF Event is never mapped: the loader refuses any
 # tool whose name contains "join".
 #
 # Per method:
 #   tool      the HTB tool name
 #   args      our parameter -> HTB argument name
 #   context   context value (event_id, team_id) -> HTB argument name; event_id comes from the controller,
-#             team_id from Get My Teams when the account has exactly one team
-#   result keys are dotted paths into the reply (structuredContent, else JSON in the text); "" is the whole reply
+#             team_id from the last event details (participating_team), else Get My Teams when it lists one team
+#   result keys are dotted paths into the reply (structuredContent, else JSON in the text); "" is the whole reply.
+#   A list path may flatten nested lists with "[]": "a[].b" is every item of every list b inside the list a.
+#   convert   how a field becomes a yes/no, strictly (HTB's types differ between tools): "truthy" accepts only a
+#             bool or the ints 0/1; "nonempty" only a string ("" = no, any other = yes). Anything else, null or a
+#             missing key is unknown (null), never "no".
+#   A key a reply does not carry is null.
 
 [events]
 # reply seen (2026-11-15): a bare JSON list of events
@@ -18,57 +23,75 @@ tool = "list_ctf_events"
 verified = true
 list = ""
 fields = { id = "id", name = "name", starts_at = "starts_at", ends_at = "ends_at", status = "status", mcp_access_mode = "mcp_access_mode", has_joined = "hasJoined" }
+convert = { has_joined = "truthy" }   # hasJoined is the int 1 (2026-11-17)
 
 [details]
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+# reply seen (2026-11-17): an object with the event's facts, our participating_team and a challenges list. No category
+# name (only challenge_category_id: see [categories]), no flag format, no has_download: filename "" means no file
+# (null or missing is unknown); hasDocker is the int 1 or 0 (null or missing is unknown, never "no container"); solved
+# is OUR team's solve (only true counts).
 tool = "retrieve_ctf"
-verified = false
+verified = true
 args = { event_id = "ctf_id" }
 name = "name"
-flag_format = "flag_format"
 challenges = "challenges"
-# difficulty is a guess too (optional: a reply without it leaves the difficulty to points, solves or the default)
-fields = { htb_id = "id", name = "name", category = "category", description = "description", points = "points", solves = "solves", has_container = "has_docker", has_files = "has_download", difficulty = "difficulty" }
+event = { team_id = "participating_team.id", team_name = "participating_team.name", ai_usage_policy = "ai_usage_policy", starts_at = "starts_at", ends_at = "ends_at", status = "status" }
+fields = { htb_id = "id", name = "name", category_id = "challenge_category_id", description = "description", points = "points", solves = "solves", has_container = "hasDocker", has_files = "filename", difficulty = "difficulty", solved = "solved" }
+convert = { has_container = "truthy", has_files = "nonempty", solved = "truthy" }
+
+[categories]
+# challenge_category_id -> HTB's category name, the fallback when HTB's own replies have not named a challenge's
+# category (team solves and all solves do; the controller remembers what they say). Only the ids in `verified` were
+# seen on the live event (2 = Web, 2026-11-17); the others are unverified guesses from community tooling.
+verified = [2]
+names = { 1 = "Fullpwn", 2 = "Web", 3 = "Pwn", 4 = "Crypto", 5 = "Reversing", 7 = "Forensics", 8 = "Misc" }
 
 [challenge_solves]
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+# reply seen (2026-11-17): a bare list of the teams that solved it; the count is its length
 tool = "retrieve_ctf_solves_for_challenge"
-verified = false
+verified = true
 args = { htb_id = "challenge_id" }
-count = "solves"          # a number, or a list (its length is used)
+count = ""                # a number, or a list (its length is used)
 
 [team_solves]
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+# reply seen (2026-11-17): an object whose challenge_categories (id, name) each list solved_challenges (id,
+# category_id, category, isOwned); a challenge counts as solved when isOwned is true
 tool = "retrieve_ctf_solves_for_team"
-verified = false
+verified = true
 args = { event_id = "ctf_id" }
 context = { team_id = "team_id" }
-list = "data"
-fields = { htb_id = "challenge_id" }
+list = "challenge_categories[].solved_challenges"
+fields = { htb_id = "id", owned = "isOwned", category_id = "category_id", category = "category" }
+convert = { owned = "truthy" }
+categories = { list = "challenge_categories", id = "id", name = "name" }
 
 [all_solves]
 # every team's solves in the event (for a scoreboard file)
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+# reply seen (2026-11-17): a bare list; each solve names the challenge and its category, not the challenge's id
 tool = "retrieve_ctf_solves"
-verified = false
+verified = true
 args = { event_id = "ctf_id" }
-list = ""                 # a guess from events' bare list
-fields = { team_id = "team_id", team_name = "team_name", challenge_id = "challenge_id", challenge_name = "challenge_name", at = "solved_at" }
+list = ""
+fields = { team_id = "team_id", team_name = "team_name", challenge_name = "challenge_name", challenge_category = "challenge_category", at = "created_at" }
 
 [scores]
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses (team_id, solves and
-# last_solve_at, added for scoreboard.json, are guesses too; a key HTB does not send is null)
+# reply seen (2026-11-17): an object with ctf_teams, our participating_team (with its position) and scores, a list in
+# rank order with no rank per row (rank_from_order: a row's rank is its place in the list); latestOwn is an id, not a
+# time, so last_solve_at stays null. solves is the team's owned flags.
 tool = "retrieve_ctf_scores"
-verified = false
+verified = true
 args = { event_id = "ctf_id" }
-list = "data"
-fields = { team = "name", points = "points", rank = "position", team_id = "id", solves = "solves", last_solve_at = "last_solve_at" }
+list = "scores"
+rank_from_order = true
+fields = { team = "name", points = "points", team_id = "id", solves = "owned_flags" }
+team_count = "ctf_teams"
+our_team = { id = "participating_team.id", name = "participating_team.name", position = "participating_team.position" }
 
 [my_teams]
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+# reply seen (2026-11-17): a bare list of the account's teams
 tool = "retrieve_my_teams"
-verified = false
-list = "data"
+verified = true
+list = ""
 fields = { id = "id", name = "name" }
 
 [download]
@@ -80,57 +103,57 @@ url = "url"
 filename = "filename"     # optional; else the link's own file name
 
 [container_start]
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+# reply seen (2026-11-17): {"message": "Container starting."}. No key is read: a tool result that is neither isError
+# nor an error object is success; the target comes only from container_status (ready within a few seconds; every
+# start gets a new hostname and port).
 tool = "start_container"
-verified = false
+verified = true
 args = { htb_id = "challenge_id" }
-state = "status"
-target = "target"         # "IP:PORT"; else host + port below
-host = "ip"
-port = "port"
 
 [container_stop]
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+# reply seen (2026-11-17) with nothing running: the error object {"error": "You haven't started this container yet.",
+# "status_code": 403}, which means "already stopped" (success; `already_stopped` below: that status and a phrase of
+# HTB's text, matched without regard to case or apostrophe style). Any other error, another 403 included, is a
+# failure. No key is read from a successful reply.
 tool = "stop_container"
-verified = false
+verified = true
 args = { htb_id = "challenge_id" }
-state = "status"
-target = "target"
-host = "ip"
-port = "port"
+already_stopped = { status_code = 403, says = "haven't started" }
 
 [container_status]
-# tool and arguments confirmed by tools/list (2026-11-15); result keys are still guesses
+# reply seen (2026-11-17): {"status": "ready", "hostname": "<ip>", "ports": [<port>, ...]} when it runs; HTB's 404
+# error object when no container runs for the challenge (the client says "stopped"). Other statuses while it starts
+# were not seen: anything but `ready` is "not ready yet", with no target.
 tool = "container_status"
-verified = false
+verified = true
 args = { htb_id = "challenge_id" }
 state = "status"
-target = "target"
-host = "ip"
-port = "port"
+ready = "ready"           # a target only in this state: "<host>:<port>" per port, one per line
+host = "hostname"
+port = "ports"            # a list (every port) or one number
 
 [submit]
 # tool and arguments confirmed by tools/list (2026-11-15): no event id argument; HTB's server base64-encodes the flag
-# itself, so the client sends it plain. The verdict keys and rules below are still guesses.
+# itself, so the client sends it plain. Reply seen (2026-11-17): a correct flag on the live event answered with the
+# text "Correct flag!" (tests/fixtures/htb/replies/submit_correct.json). That exact text (whitespace around it
+# tolerated) is the ONLY reply adjudicated: no status key, no message key, no other wording. An incorrect flag's
+# reply has not been recorded, so nothing is ever "incorrect": every reply but the recorded one, structured or not,
+# stays unknown, which the gate reconciles through team solves; never a wrong verdict.
 tool = "submit_flag"
-verified = false
+verified = true
 args = { htb_id = "challenge_id", flag = "flag" }
-# Typed verdict, used when the reply has this key: a value in one list decides (a boolean: true = correct).
-status_key = "status"
-correct_values = ["correct"]
-incorrect_values = ["incorrect", "wrong"]
-# Otherwise exactly one of these rules must match the WHOLE message (message_key, else the whole text), with the
-# submitted flag masked out first. Each rule names explicit adjudication messages only: anchored ^…$, and no wildcard
-# (an unescaped ".", "[^", \S, \W or \D) that could swallow a negation, an error or an echoed flag; anything else
-# (negations, auth or operational errors, queued/pending, a reply that echoes a flag) stays unknown. The loader checks
-# the rules against the examples: each must match its own, neither the other's nor any unknown_examples entry, or
-# submit is disabled.
-message_key = "message"
-correct_when = '(?i)^\s*(?:correct flag|correct|flag (?:is )?correct|congratulations[.!]? challenge solved|challenge solved)[.!]*\s*$'
-incorrect_when = '(?i)^\s*(?:(?:incorrect|wrong) flag(?:,? try again)?|incorrect|wrong|flag (?:is )?(?:incorrect|wrong)|that flag is (?:not correct|incorrect|wrong))[.!]*\s*$'
-correct_examples = ["Correct flag!", "Congratulations! Challenge solved."]
-incorrect_examples = ["Incorrect flag", "Wrong flag, try again", "That flag is not correct"]
-unknown_examples = ["Challenge not solved", "Submission queued: HTB{correct}", "Invalid API token",
-                    "Not correct", "Correct flag! HTB{x}", "Incorrect flag HTB{x}", "HTB{this_is_correct}",
-                    "HTB{incorrect}", "Flag HTB{correct} received", "Submission pending", "Rate limited, try again",
-                    "Correct flag!\nSubmission pending"]
+# The rule must match the WHOLE reply text, with the submitted flag masked out first: anchored ^…$, and no wildcard
+# (an unescaped ".", "[^", \S, \W or \D). The loader checks the rule against the examples: it must match its own,
+# and no unknown_examples entry, or submit is disabled.
+correct_when = '^\s*Correct flag!\s*$'
+correct_examples = ["Correct flag!", " Correct flag!\n"]
+# Candidate guess for the incorrect wording, NOT active. Add it (with incorrect_examples, and take "Incorrect flag!"
+# out of unknown_examples) only once a real reply to an incorrect flag has been recorded, and only in its recorded form:
+# incorrect_when = '^\s*Incorrect flag!\s*$'
+# incorrect_examples = ["Incorrect flag!"]
+unknown_examples = ["Incorrect flag!", "Incorrect flag", "correct", "Correct", "Correct flag", "correct flag!",
+                    "Congratulations! Challenge solved.", "Challenge not solved", "Submission queued: HTB{correct}",
+                    "Invalid API token", "Not correct", "Correct flag! HTB{x}", "Incorrect flag HTB{x}",
+                    "HTB{this_is_correct}", "HTB{incorrect}", "Flag HTB{correct} received", "Submission pending",
+                    "Rate limited, try again", "Correct flag!\nSubmission pending", '{"status": true}',
+                    '{"status": "correct", "message": "Submission pending"}', '{"message": "Correct flag!"}']

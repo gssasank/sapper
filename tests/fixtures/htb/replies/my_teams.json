@@ -1,0 +1,24 @@
+[
+ {
+  "id": 100001,
+  "name": "[AI] ai-agent-of-our-team",
+  "motto": "AI team for agent ai-agent-of-our-team",
+  "avatar": "https://example.invalid/avatars/1.png",
+  "country_name": "World",
+  "country_code": "WO",
+  "discord_link": null,
+  "is_dormant": 0,
+  "numberOfMembers": 1,
+  "isCaptain": 1,
+  "numberOfPwns": 0,
+  "isPending": false,
+  "pendingJoinRequests": true,
+  "joinedMembers": [
+   {
+    "id": 1000001,
+    "name": "ai-agent-of-our-team"
+   }
+  ],
+  "type": null
+ }
+]

@@ -1,0 +1,4 @@
+{
+ "error": "Error retrieving CTF resources: Client error '404 Not Found' for url 'https://ctf.hackthebox.example/api/challenges/containers/status/20001'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/404",
+ "status_code": 404
+}

@@ -13,7 +13,9 @@ a difficulty without an entry uses ``time_box_s``); ``extend_s``, ``progress_win
 extensions at expiry; ``default_difficulty`` and the ``difficulty_points`` (upper bounds) and ``difficulty_solves``
 (lower bounds) tables how a challenge's difficulty is guessed (``resolve_difficulty``); ``parallel_pwn`` switches the
 parallel rule for hard pwn; ``max_continues`` and ``continue_min_left_s`` the fresh sessions on the same lane after a
-worker ends its turn without a solve (the controller's ``continue``). These keys may be left out of the file: then
+worker ends its turn without a solve (the controller's ``continue``); ``container_poll_s`` (above 0, at most 60) and
+``container_ready_s`` (at least 1) how often and how long a started container's status is asked until it is ready.
+These keys may be left out of the file: then
 there is no table (every box is ``time_box_s``), no extension, no parallel rule and no continue, as before. Unknown
 difficulty names, negative or non-finite numbers and unordered bound tables are a ``ConfigError``.
 """
@@ -44,12 +46,13 @@ SCOREBOARD_REFRESH = (120, 300)  # scoreboard_refresh_s: seconds in this range, 
 QUEUE = {"enabled": bool, "time_box_s": int, "max_turns_per_challenge": int, "solves_refresh_s": int,
          "auto_import": bool, "box_s": dict, "extend_s": int, "progress_window_s": int, "max_extensions": int,
          "default_difficulty": str, "difficulty_points": dict, "difficulty_solves": dict, "parallel_pwn": bool,
-         "continue_min_left_s": int, "max_continues": int}
+         "continue_min_left_s": int, "max_continues": int, "container_poll_s": float, "container_ready_s": int}
 QUEUE_REQUIRED = ("enabled", "time_box_s", "max_turns_per_challenge", "solves_refresh_s", "auto_import")
 # [queue] keys a file may leave out: the old behaviour (one fixed box, no extension, no parallel rule, no continue)
 QUEUE_DEFAULTS = {"box_s": {}, "extend_s": 1800, "progress_window_s": 900, "max_extensions": 0,
                   "default_difficulty": "medium", "difficulty_points": {}, "difficulty_solves": {},
-                  "parallel_pwn": False, "continue_min_left_s": 300, "max_continues": 0}
+                  "parallel_pwn": False, "continue_min_left_s": 300, "max_continues": 0, "container_poll_s": 3.0,
+                  "container_ready_s": 120}
 DIFFICULTIES = ("easy", "medium", "hard", "insane")
 DIFFICULTY_WORDS = {"very easy": "easy", "easy": "easy", "medium": "medium", "normal": "medium", "hard": "hard",
                     "insane": "insane"}
@@ -77,6 +80,8 @@ class Queue:
     parallel_pwn: bool = False
     continue_min_left_s: int = 300                         # a continue needs this much of the box left (0: any)
     max_continues: int = 0                                 # continues per lane per turn (0: off)
+    container_poll_s: float = 3.0                          # a started container's status is asked this often ...
+    container_ready_s: int = 120                           # ... until it is ready, at most this long
 
     def box_for(self, difficulty: str | None) -> int:
         return int(self.box_s.get(difficulty or self.default_difficulty, self.time_box_s))
@@ -325,6 +330,8 @@ def _queue(raw: dict) -> Queue:
         raise ConfigError("queue: extend_s and progress_window_s must be positive, max_extensions >= 0")
     if queue.continue_min_left_s < 0 or queue.max_continues < 0:
         raise ConfigError("queue: continue_min_left_s and max_continues must not be negative")
+    if not 0 < queue.container_poll_s <= 60 or queue.container_ready_s < 1:
+        raise ConfigError("queue: container_poll_s must be above 0 and at most 60, container_ready_s at least 1")
     if queue.default_difficulty not in DIFFICULTIES:
         raise ConfigError(f"queue.default_difficulty must be one of {DIFFICULTIES}, not {queue.default_difficulty!r}")
     points = [queue.difficulty_points[n] for n in DIFFICULTIES if n in queue.difficulty_points]
