@@ -307,8 +307,8 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     assert stub.auth and all(a == f"Bearer {CANARY_TOKEN}" for a in stub.auth)
 
     events = client.events()
-    assert [e.id for e in events] == [980007, 980009, 980001]
-    assert events[2] == hc.Event(980001, "example-value-8", "2026-03-02T12:00:00.000000Z", "2026-03-02T12:00:00.000000Z",
+    assert len(events) == 32 and [e.id for e in events][:5] == [980007, 980009, 980010, 980011, 980001]  # the whole recording
+    assert events[4] == hc.Event(980001, "example-value-8", "2026-03-02T12:00:00.000000Z", "2026-03-02T12:00:00.000000Z",
                                  "Ongoing", "both", True)  # hasJoined is the int 1
     # team solves before any details: the team is Get My Teams' only one (a bare list)
     solved = client.team_solves(980001)
@@ -324,7 +324,7 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
         "2026-03-02T12:00:00.000000Z", "Ongoing")
     challenge = details.challenges[0]
     assert challenge == hc.Challenge(980005, "example-value-1", None, challenge.description, 825, 3, True, False, "easy",
-                                     2, True)
+                                     2, True, "2026-03-02T12:00:00.000000Z")
     assert challenge.description.startswith("Need a handy DNS lookup tool?")
     client._my_team = None  # from now on the team id comes from the details' participating_team
     client.team_solves(980001)
@@ -351,7 +351,8 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     assert (tmp_path / "files" / "web_1.zip").read_bytes().startswith(b"PK")
 
     wrong = client.submit(980005, "HTB{wrong}")
-    assert (wrong.outcome, wrong.kind, wrong.text) == ("incorrect", None, "Incorrect flag")
+    # No incorrect reply has been recorded: an unseen wording is unknown, never "incorrect" (mapping.toml, submit).
+    assert (wrong.outcome, wrong.kind, wrong.text) == ("unknown", "unparsed_reply", "no clear verdict: Incorrect flag")
     right = client.submit(980005, "HTB{right}")  # the live reply to a correct flag, seen 2026-11-17
     assert (right.outcome, right.kind, right.text) == ("correct", None, "Correct flag!")
     assert stub.called("submit_flag")[-1]["arguments"] == {"challenge_id": 980005, "flag": "HTB{right}"}
@@ -499,7 +500,7 @@ def test_outcome_phases(stubs, tmp_path):
 
     # Regex rules only (no status key in the reply): neither, then both.
     overlapping = custom_mapping(tmp_path, correct_when=r"^ok(?: no)?$", incorrect_when=r"^(?:ok )?no$",
-                                 correct_examples=["ok"], incorrect_examples=["no"])
+                                 correct_examples=["ok"], incorrect_examples=["no"], message_key="message")
     client = real(stub.url, mapping=overlapping)
     state["reply"] = {"message": "Something happened"}
     assert (client.submit(101, "HTB{x}").kind) == "unparsed_reply"
@@ -531,19 +532,23 @@ def test_mapping_mismatch(stubs, tmp_path):
     assert result.text.startswith("mapping mismatch: submit → submit_flag: argument 'flag' is not in its input schema")
     assert not stub.called("submit_flag") and not stub.called("container_status")
     assert client.state == "mapping_mismatch" and "scores" in client.reason
-    assert client.events()[2].name == "example-value-8"  # the others still work
+    assert client.events()[4].name == "example-value-8"  # the others still work
     assert client.container_start(101) == hc.ContainerStatus(None, None)
 
     # A bad verdict rule disables submit at load, before any call.
+    examples = dict(correct_examples=["Correct flag!", "Congratulations! Challenge solved."])
+    both = dict(incorrect_when=r"^Incorrect flag$", incorrect_examples=["Incorrect flag"],
+                unknown_examples=["Challenge not solved"])
     for rules, why in ((dict(correct_when=r"correct"), "not anchored"),
                        (dict(correct_when=r"(?is)^.*(correct|solved).*$"), "has a wildcard"),
-                       (dict(correct_when=r"(?i)^(?:correct flag!|congratulations! challenge solved\.|incorrect flag)$"),
-                        "also matches the other rule's example"),
+                       (dict(correct_when=r"(?i)^(?:correct flag!|congratulations! challenge solved\.|incorrect flag)$",
+                             **both), "also matches the other rule's example"),
                        (dict(correct_when=r"(?i)^(?:correct flag!|congratulations! challenge solved\.|challenge not solved)$"),
                         "matches the unknown example"),
                        (dict(correct_when=r"^(unclosed$"), "does not compile"),
-                       (dict(correct_when=None), "both rules are needed")):
-        bad = custom_mapping(tmp_path, **rules)
+                       (dict(correct_when=None), "no verdict rule"),
+                       (dict(incorrect_when=r"^Incorrect flag$"), "incorrect_examples exactly when incorrect_when")):
+        bad = custom_mapping(tmp_path, **{**examples, **rules})
         assert why in bad.disabled["submit"] and bad.disabled["submit"].startswith("mapping mismatch: submit → submit_flag:")
         offline = real(f"http://127.0.0.1:{free_port()}{MCP_PATH}", mapping=bad)
         result = offline.submit(101, "HTB{x}")
@@ -563,21 +568,34 @@ def test_verdict_rules_refuse_ambiguous():
         for reply in (flag, f"Correct flag! {flag}", f"Incorrect flag {flag}", f"Flag {flag} received"):
             assert hc.verdict(rows, {"message": reply}, reply, flag) is None, (flag, reply)
         assert hc.verdict(rows, {"status": flag}, "", flag) is None, flag
-    assert hc.verdict(rows, {"message": "Correct flag!"}, "", "HTB{correct}") == "correct"
+    assert hc.verdict(rows, "Correct flag!", "Correct flag!", "HTB{correct}") == "correct"
 
 
 def test_verdict_rules_match_whole_message(tmp_path):
     rows = mapping.load()
     multi = "Correct flag!\nSubmission pending"
-    assert multi in rows.rows["submit"]["unknown_examples"] and hc.verdict(rows, {"message": multi}, multi) is None
-    flagged = {name: "(?im)" + rows.rows["submit"][name][len("(?i)"):] for name in ("correct_when", "incorrect_when")}
+    assert multi in rows.rows["submit"]["unknown_examples"] and hc.verdict(rows, multi, multi) is None
+    flagged = {"correct_when": "(?m)" + rows.rows["submit"]["correct_when"]}
     loose = custom_mapping(tmp_path, **flagged)  # per-line ^…$ still match only the whole message
-    assert not loose.disabled and hc.verdict(loose, {"message": multi}, multi) is None
-    assert hc.verdict(loose, {"message": "Correct flag!"}, "") == "correct"
+    assert not loose.disabled and hc.verdict(loose, multi, multi) is None
+    assert hc.verdict(loose, "Correct flag!", "Correct flag!") == "correct"
     own = custom_mapping(tmp_path, **flagged, correct_examples=[multi])  # an example the rule cannot fully match
     assert "does not match its own example" in own.disabled["submit"]
-    assert hc.verdict(rows, {"message": "Wrong flag, try again"}, "", "HTB{incorrect}") == "incorrect"
-    assert hc.verdict(rows, {"status": "correct", "message": "Challenge not solved"}, "", "HTB{x}") == "correct"
+
+
+def test_submit_verdict_only_the_recorded_reply():
+    """Only the recorded reply to a correct flag is adjudicated; every other form, structured or not, is unknown."""
+    rows = mapping.load()
+    assert not rows.disabled and rows.incorrect_re is None  # no incorrect wording recorded yet
+    recorded_reply = recorded("submit_correct")
+    assert recorded_reply == "Correct flag!"
+    for text in (recorded_reply, json.dumps(recorded_reply), f"  {recorded_reply}\n"):
+        assert hc.verdict(rows, recorded_reply if text.startswith('"') else text, text, "HTB{x}") == "correct", text
+    for payload in ({"status": True}, {"status": "correct", "message": "Submission pending"}, "correct",
+                    "Incorrect flag!", {"status": False}, {"status": "incorrect"}, {"message": "Correct flag!"},
+                    "Incorrect flag", "Wrong flag, try again", "correct flag!", "Correct flag"):
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        assert hc.verdict(rows, payload, text, "HTB{x}") is None, payload
 
 
 def test_library_client_redacts_sdk_logs(stubs, tmp_path, monkeypatch, caplog):
@@ -594,7 +612,7 @@ def test_library_client_redacts_sdk_logs(stubs, tmp_path, monkeypatch, caplog):
         for name in loggers:  # an embedding program with the whole SDK at DEBUG, and no redact.install() call
             logging.getLogger(name).setLevel(logging.DEBUG)
         client = hc.make_client(event_id=1)
-        assert client.submit(101, flag).outcome == "incorrect"
+        assert client.submit(101, flag).kind == "unparsed_reply"  # HTB answered (an unseen wording: unknown)
     finally:
         for name, level in loggers.items():
             logging.getLogger(name).setLevel(level)
@@ -733,7 +751,7 @@ def test_returned_fields_redacted(stubs):
     extra = {f.__name__: f for f in (list_ctf_events, retrieve_ctf, retrieve_ctf_solves_for_team, retrieve_ctf_solves,
                                      retrieve_ctf_scores, retrieve_my_teams, container_status, submit_flag)}
     client = real(stubs(default_tools(extra=extra)).url, team_id=7)
-    assert client.submit(101, flag).outcome == "incorrect"  # the flag is now a registered secret
+    assert client.submit(101, flag).kind == "unparsed_reply"  # the flag is now a registered secret
     solved = client.team_solves(1)
     results = {"all_solves": client.all_solves(1), "events": client.events(), "details": client.details(1),
                "team_solves": (set(solved), solved.categories, solved.named), "scores": client.scores(1),
@@ -1205,8 +1223,8 @@ def test_error_key_in_data_is_data(stubs):
     assert client.details(1).challenges[0].name == "Web 1"
     assert client.scores(1) == [hc.ScoreRow("sapper", 100, 1, 7)]
     assert client.my_teams() == [hc.Team(7, "sapper")]
-    result = client.submit(101, "HTB{x}")
-    assert (result.outcome, result.kind) == ("incorrect", None)
+    result = client.submit(101, "HTB{x}")  # data (no verdict: an unrecorded wording), not HTB's refusal
+    assert (result.outcome, result.kind) == ("unknown", "unparsed_reply") and "no clear verdict" in result.text
     for body in ({"error": "", "status_code": 403}, {"error": "x", "status_code": 200}, {"error": "x"},
                  {"error": "x", "status_code": True}, {"error": "x", "status_code": "403"},
                  {"error": "x", "status_code": 403, "data": []}, [HTB_403], "error"):

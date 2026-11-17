@@ -2513,7 +2513,8 @@ def test_an_unknown_container_or_files_flag_keeps_the_challenge_out(env):
     env.fake_path.write_text(json.dumps(data))
     c._import("all", download=False)
     assert not c.store.challenge("unknown-box")["htb_unknown"] and c.store.challenge("unknown-box")["has_container"]
-    assert row(c, "unknown-box")["skip_reason"] is None
+    later = time.time() + ctl.PREP_BACKOFF_S + 1  # the failed preparation above backs off like any other (Sol PR K S1)
+    assert c._skip("unknown-box", c.store.challenge("unknown-box"), later)[0] is None
 
 
 def test_a_challenge_imported_with_the_old_guessed_keys_corrects_itself(env):
@@ -2534,3 +2535,192 @@ def test_a_challenge_imported_with_the_old_guessed_keys_corrects_itself(env):
     assert env.events("category_changed")[-1]["text"] == "sample-challenge: category misc → web (fallback)"
     assert "container yes" in env.events("challenge_updated")[-1]["text"]
     assert c._chain(item) == CHAINS["web"]
+
+
+def test_the_preparation_backoff_runs_from_the_failure(env):  # Sol PR K S1
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 1})
+    real_shape_fake(env)
+    add_real(env, 771, "Slow Fail", 2)
+    fake.set_knob(env.fake_path, "ready_after", 10 ** 6)
+    now = [time.time()]
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+    real_start = client.container_start
+
+    def start(htb_id):  # the start and its wait for ready take a long time (the readiness budget, say)
+        result = real_start(htb_id)
+        now[0] += 500
+        return result
+
+    client.container_start = start
+    c = env.controller(client=client, clock=lambda: now[0])
+    c._import("all", download=False)
+    item = c.store.challenge("slow-fail")
+    assert c._prepare("slow-fail", item) is False
+    assert c._backoff[("target", "slow-fail")] == now[0] + ctl.PREP_BACKOFF_S  # from the failure, not the start
+    assert c._skip("slow-fail", item, now[0])[0] == "no_target"  # not eligible again at once
+
+
+def _status_client(env, block_after_start=True):
+    """A fake client whose first container_status after a container_start waits for ``release``.
+
+    ``client.status_returned`` is set once that held request has returned."""
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+    entered, release, started = threading.Event(), threading.Event(), threading.Event()
+    returned = threading.Event()
+    real_start, real_status = client.container_start, client.container_status
+
+    def start(htb_id):
+        result = real_start(htb_id)
+        started.set()
+        return result
+
+    def status(htb_id):
+        if started.is_set() and not entered.is_set():
+            entered.set()
+            release.wait(30)
+            try:
+                return real_status(htb_id)
+            finally:
+                returned.set()
+        return real_status(htb_id)
+
+    client.container_start, client.container_status = start, status
+    client.status_returned = returned
+    return client, entered, release
+
+
+def test_an_owner_stop_during_the_last_status_request_stops_the_container(env):  # Sol PR K S2
+    env.write_settings(queue={"auto_import": False, "container_poll_s": 0.05, "container_ready_s": 60})
+    real_shape_fake(env)
+    add_real(env, 781, "Race", 2)
+    fake.set_knob(env.fake_path, "ready_after", 0)  # the status request in flight answers ready
+    client, entered, release = _status_client(env)
+    c = env.serve(client=client)
+    try:
+        assert env.call("queue", action="pause")["ok"]
+        c.store.add_challenge("race", category="web", htb_id=781, has_container=True, source="htb")
+        assert env.call("container", challenge="race", action="start", expect_instance=1)["ok"]
+        assert entered.wait(15)
+        assert env.call("container", challenge="race", action="stop", expect_instance=1)["ok"]  # accepted
+    finally:
+        release.set()  # the last status request now says ready
+    wait_for(lambda: len(env.events("operation")) == 2, 15, "both operations")
+    texts = [e["text"] for e in env.events("operation")]
+    assert any("not started: the owner stopped it" in t for t in texts), texts
+    assert any(": stopped" in t for t in texts), texts
+    assert c.store.current_instance("race") == 1 and not env.ledger("instance", "race")  # no new instance
+    assert len(fake.calls(env.fake_path, "container_stop")) == 1 and not c.container_running["race"]
+    assert "781" not in json.loads(env.fake_path.read_text())["containers"]
+
+
+def test_a_status_request_in_flight_never_outlasts_the_wait(env):  # Sol PR K S3
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 1})
+    real_shape_fake(env)
+    add_real(env, 791, "Hang", 2)
+    fake.set_knob(env.fake_path, "ready_after", 0)  # it would answer ready, but only after the budget
+    client, entered, release = _status_client(env)
+    c = env.controller(client=client)
+    c.store.add_challenge("hang", category="web", htb_id=791, has_container=True, source="htb")
+    # the held request is released only after the checks below (or by the helper's 30 s safety wait): had the wait
+    # waited for it, it would return ready, `_start_container` would take 30 s and say True
+    try:
+        began = time.monotonic()
+        assert c._start_container("hang", "queue") is False  # a late `ready` is not accepted
+        assert entered.is_set() and not client.status_returned.is_set()  # given up while the request was in flight
+        assert time.monotonic() - began < 15  # generous: the 1 s deadline, not the 30 s request
+    finally:
+        release.set()
+    assert client.status_returned.wait(10)  # let the abandoned request finish before the fake's file is read
+    assert "not ready after 1s" in c._start_why["hang"] and c.targets.get("hang") is None
+    assert len(fake.calls(env.fake_path, "container_stop")) == 1 and not c.container_running["hang"]
+    c.shutdown()
+    # an owner stop ends the wait while a status request hangs, without waiting for it
+    env.write_settings(queue={"auto_import": False, "container_poll_s": 0.05, "container_ready_s": 60})
+    client, entered, release = _status_client(env)
+    c = env.serve(client=client)
+    try:
+        assert env.call("queue", action="pause")["ok"]
+        assert env.call("container", challenge="hang", action="start", expect_instance=1)["ok"]
+        assert entered.wait(20)
+        began = time.monotonic()
+        assert env.call("container", challenge="hang", action="stop", expect_instance=1)["ok"]
+        wait_for(lambda: len([e for e in env.events("operation") if "container" in e["text"]]) == 2, 20, "both ops")
+        assert not client.status_returned.is_set()  # both ended while the status request still hung
+        assert time.monotonic() - began < 20  # generous: the held request lasts 30 s
+    finally:
+        release.set()
+    assert client.status_returned.wait(10)
+    assert not c.container_running["hang"] and c.store.current_instance("hang") == 1
+
+
+def test_recovery_finishes_a_start_interrupted_before_its_instance(env):  # Sol PR K S4
+    env.add_htb(801, "Owned", "web", container=True, files=False)
+    env.add_htb(802, "Ready", "web", container=True, files=False)
+    fake.write_state(env.fake_path, {**json.loads(env.fake_path.read_text()), "knobs": {"ready_after": 10 ** 6},
+                                     "containers": {"801": {"state": "running", "target": "127.0.0.1:31801"}}})
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("owned", category="web", htb_id=801, has_container=True, source="htb")
+    store.add_challenge("ready", category="web", htb_id=802, has_container=True, source="htb")
+    # the owner's start crashed while its status said "starting": no target was handed out, so it is stopped
+    store.append_ledger("container", challenge="owned", action="start", phase="begin", by="owner")
+    c = env.controller()
+    c._recover()
+    assert env.ledger("container_stop_owed", "owned")[-1]["by"] == "recovery"
+    assert [x["args"]["htb_id"] for x in fake.calls(env.fake_path, "container_stop")] == [801]
+    assert not c.container_running["owned"] and c.targets.get("owned") is None and not env.ledger("instance", "owned")
+    # a normal start: the start's end line comes only after its instance (a crash before it leaves it pending)
+    fake.set_knob(env.fake_path, "ready_after", 0)
+    assert c._start_container("ready", "owner")
+    kinds = [(x["type"], x.get("phase")) for x in env.ledger(challenge="ready") if x["type"] in ("container", "instance")]
+    assert kinds == [("container", "begin"), ("instance", None), ("container", "end")]
+    c.shutdown()
+    # the owner's start crashed after HTB said ready but before the instance: recovery commits it and keeps it
+    data = json.loads(env.fake_path.read_text())
+    data["containers"] = {"801": {"state": "running", "target": "127.0.0.1:31811", "polls": 5}}
+    env.fake_path.write_text(json.dumps(data))
+    store.append_ledger("container", challenge="owned", action="start", phase="begin", by="owner")
+    c = env.controller()
+    c._recover()
+    assert env.ledger("instance", "owned")[-1]["target"] == "127.0.0.1:31811" and c.targets["owned"] == "127.0.0.1:31811"
+    assert c.container_running["owned"] and len(fake.calls(env.fake_path, "container_stop")) == 1  # the owner's: kept
+    c.shutdown()
+
+
+def test_a_solve_htb_reports_counts_as_solved(env):  # Sol PR K S5
+    env.write_settings(queue={"enabled": False})
+    real_shape_fake(env)
+    add_real(env, 811, "Hand Solved", 2, container=False)
+    add_real(env, 812, "Open", 2, container=False)
+    c = env.controller()
+    c._import("all", download=False)
+    assert c.store.challenge("hand-solved")["htb_solved"] is False and row(c, "hand-solved")["state"] == "new"
+    # our team solved it at HTB, not through Sapper's gate (by hand, say)
+    data = json.loads(env.fake_path.read_text())
+    data["solved"] = [811]
+    env.fake_path.write_text(json.dumps(data))
+    c._import("all", download=False)
+    c._import("all", download=False)
+    item = c.store.challenge("hand-solved")
+    assert item["htb_solved"] is True and item["solved_external"] is True and item["solved_external_at"] is None
+    assert len(env.ledger("solved_external", "hand-solved")) == 1 and len(env.events("solved_external")) == 1
+    assert c._skip("hand-solved", item, time.time())[0] == "solved"
+    assert (row(c, "hand-solved")["state"], row(c, "hand-solved")["solved_at"]) == ("solved", None)
+    with pytest.raises(ctl.Refused, match="is solved"):
+        c._op_start({"challenge": "hand-solved"}, "cli")
+    assert not c.gate.is_solved("hand-solved")  # the flag gate's own counts know only its own solves
+    turn = Turn("hand-solved", 0, time.time(), 600, ["solve"])
+    assert c._stop_reason("a1", "hand-solved", turn=turn) == "solved"  # a running attempt on it stops
+    assert row(c, "open")["state"] == "new" and c._skip("open", c.store.challenge("open"), time.time())[0] is None
+    c.shutdown()
+    c = env.controller()  # durable
+    assert c._skip("hand-solved", c.store.challenge("hand-solved"), time.time())[0] == "solved"
+    # HTB's own time for the solve, when its details give one (team_solves[].solved_at)
+    challenge = hc_challenge(812, solved=True, solved_at="2026-03-02T12:00:00.000000Z")
+    c._refresh_solved("open", c.store.challenge("open"), challenge, None)
+    assert row(c, "open")["solved_at"] == 1794947367.0 and row(c, "open")["state"] == "solved"
+    c.shutdown()
+
+
+def hc_challenge(htb_id, **fields):
+    from sapper.htb.client import Challenge
+    return Challenge(htb_id, None, None, None, None, None, False, False, **fields)

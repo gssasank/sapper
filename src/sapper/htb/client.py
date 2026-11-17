@@ -112,6 +112,7 @@ class Challenge:
     difficulty: str | None = None   # HTB's own wording ("Easy", "Hard", ...); the controller normalises it
     category_id: int | None = None  # HTB's challenge_category_id (its name comes from elsewhere: see the controller)
     solved: bool | None = None      # HTB says OUR team solved it
+    solved_at: str | None = None    # the latest of HTB's times for our team's solve of it (ISO 8601), if it gives one
 
 
 @dataclass
@@ -353,7 +354,8 @@ def _error_retry(payload: dict) -> float | None:
 
 def verdict(rows: mapping_mod.Mapping, payload, text: str, flag: str | None = None) -> str | None:
     """``correct`` / ``incorrect`` on an unambiguous match of the submit row's rules (typed status key first, else the
-    whole-message rules), with ``flag`` masked out of the reply first; else None."""
+    whole-message rules), with ``flag`` masked out of the reply first; else None. A row without ``incorrect_when``
+    never says ``incorrect``."""
     row = rows.rows["submit"]
     key = row.get("status_key")
     if key and isinstance(payload, dict) and mapping_mod.get(payload, key) is not None:
@@ -364,11 +366,14 @@ def verdict(rows: mapping_mod.Mapping, payload, text: str, flag: str | None = No
         good = value in {str(v).lower() for v in row.get("correct_values", [])}
         bad = value in {str(v).lower() for v in row.get("incorrect_values", [])}
         return "correct" if good and not bad else "incorrect" if bad and not good else None
-    if rows.correct_re is None or rows.incorrect_re is None:
+    if rows.correct_re is None:
         return None
     message = mapping_mod.get(payload, row["message_key"]) if row.get("message_key") and isinstance(payload, dict) else None
-    message = mask_flag(message if isinstance(message, str) else text, flag)
-    good, bad = bool(rows.correct_re.fullmatch(message)), bool(rows.incorrect_re.fullmatch(message))
+    if not isinstance(message, str):  # the reply's text; a JSON string text counts as its value ("Correct flag!")
+        message = payload if isinstance(payload, str) else text
+    message = mask_flag(message, flag)
+    good = bool(rows.correct_re.fullmatch(message))
+    bad = bool(rows.incorrect_re is not None and rows.incorrect_re.fullmatch(message))
     return "correct" if good and not bad else "incorrect" if bad and not good else None
 
 
@@ -450,7 +455,8 @@ class Replies:
                                  self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
                                  _yes_no(f.get("has_container")), _yes_no(f.get("has_files")),
                                  self._text(f.get("difficulty")) if f.get("difficulty") is not None else None,
-                                 _int(f.get("category_id")), _yes_no(f.get("solved"))))
+                                 _int(f.get("category_id")), _yes_no(f.get("solved")),
+                                 self._solve_time(item, row.get("solve_times"))))
         facts = {key: mapping_mod.get(payload, path) for key, path in row.get("event", {}).items()}
         team_id = self._ident(facts.get("team_id"))
         if team_id is not None:
@@ -460,6 +466,16 @@ class Replies:
                             self._text(flag_format) if flag_format else None, out, team_id,
                             *(self._text(facts.get(k)) for k in ("team_name", "ai_usage_policy", "starts_at",
                                                                  "ends_at", "status")))
+
+    def _solve_time(self, item: dict, where: dict | None) -> str | None:
+        """The latest solve time in a details challenge's list of our team's solves (``solve_times``: {list, at});
+        None when the row names none or the reply gives no usable time."""
+        if not where:
+            return None
+        entries = mapping_mod.get(item, where["list"])
+        stamps = [e.get(where["at"]) for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+        stamps = [s for s in stamps if isinstance(s, str) and s.strip()]
+        return self._text(max(stamps)) if stamps else None
 
     def _parse_challenge_solves(self, payload) -> int | None:
         value = mapping_mod.get(payload, self.mapping.rows["challenge_solves"]["count"])

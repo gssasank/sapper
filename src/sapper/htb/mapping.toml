@@ -38,6 +38,7 @@ challenges = "challenges"
 event = { team_id = "participating_team.id", team_name = "participating_team.name", ai_usage_policy = "ai_usage_policy", starts_at = "starts_at", ends_at = "ends_at", status = "status" }
 fields = { htb_id = "id", name = "name", category_id = "challenge_category_id", description = "description", points = "points", solves = "solves", has_container = "hasDocker", has_files = "filename", difficulty = "difficulty", solved = "solved" }
 convert = { has_container = "truthy", has_files = "nonempty", solved = "truthy" }
+solve_times = { list = "team_solves", at = "solved_at" }   # our team's solves of the challenge, each with its time
 
 [categories]
 # challenge_category_id -> HTB's category name, the fallback when HTB's own replies have not named a challenge's
@@ -135,28 +136,25 @@ port = "ports"            # a list (every port) or one number
 [submit]
 # tool and arguments confirmed by tools/list (2026-11-15): no event id argument; HTB's server base64-encodes the flag
 # itself, so the client sends it plain. Reply seen (2026-11-17): a correct flag on the live event answered with the
-# text "Correct flag!" (correct_when matches it). An incorrect flag's wording has not been seen: the incorrect rule is
-# still a guess, and any reply neither rule matches exactly stays unknown, which the gate reconciles through team
-# solves; never a wrong verdict.
+# text "Correct flag!" (tests/fixtures/htb/replies/submit_correct.json). That exact text (whitespace around it
+# tolerated) is the ONLY reply adjudicated: no status key, no message key, no other wording. An incorrect flag's
+# reply has not been recorded, so nothing is ever "incorrect": every reply but the recorded one, structured or not,
+# stays unknown, which the gate reconciles through team solves; never a wrong verdict.
 tool = "submit_flag"
 verified = true
 args = { htb_id = "challenge_id", flag = "flag" }
-# Typed verdict, used when the reply has this key: a value in one list decides (a boolean: true = correct).
-status_key = "status"
-correct_values = ["correct"]
-incorrect_values = ["incorrect", "wrong"]
-# Otherwise exactly one of these rules must match the WHOLE message (message_key, else the whole text), with the
-# submitted flag masked out first. Each rule names explicit adjudication messages only: anchored ^…$, and no wildcard
-# (an unescaped ".", "[^", \S, \W or \D) that could swallow a negation, an error or an echoed flag; anything else
-# (negations, auth or operational errors, queued/pending, a reply that echoes a flag) stays unknown. The loader checks
-# the rules against the examples: each must match its own, neither the other's nor any unknown_examples entry, or
-# submit is disabled.
-message_key = "message"
-correct_when = '(?i)^\s*(?:correct flag|correct|flag (?:is )?correct|congratulations[.!]? challenge solved|challenge solved)[.!]*\s*$'
-incorrect_when = '(?i)^\s*(?:(?:incorrect|wrong) flag(?:,? try again)?|incorrect|wrong|flag (?:is )?(?:incorrect|wrong)|that flag is (?:not correct|incorrect|wrong))[.!]*\s*$'
-correct_examples = ["Correct flag!", "Congratulations! Challenge solved."]
-incorrect_examples = ["Incorrect flag", "Wrong flag, try again", "That flag is not correct"]
-unknown_examples = ["Challenge not solved", "Submission queued: HTB{correct}", "Invalid API token",
-                    "Not correct", "Correct flag! HTB{x}", "Incorrect flag HTB{x}", "HTB{this_is_correct}",
-                    "HTB{incorrect}", "Flag HTB{correct} received", "Submission pending", "Rate limited, try again",
-                    "Correct flag!\nSubmission pending"]
+# The rule must match the WHOLE reply text, with the submitted flag masked out first: anchored ^…$, and no wildcard
+# (an unescaped ".", "[^", \S, \W or \D). The loader checks the rule against the examples: it must match its own,
+# and no unknown_examples entry, or submit is disabled.
+correct_when = '^\s*Correct flag!\s*$'
+correct_examples = ["Correct flag!", " Correct flag!\n"]
+# Candidate guess for the incorrect wording, NOT active. Add it (with incorrect_examples, and take "Incorrect flag!"
+# out of unknown_examples) only once a real reply to an incorrect flag has been recorded, and only in its recorded form:
+# incorrect_when = '^\s*Incorrect flag!\s*$'
+# incorrect_examples = ["Incorrect flag!"]
+unknown_examples = ["Incorrect flag!", "Incorrect flag", "correct", "Correct", "Correct flag", "correct flag!",
+                    "Congratulations! Challenge solved.", "Challenge not solved", "Submission queued: HTB{correct}",
+                    "Invalid API token", "Not correct", "Correct flag! HTB{x}", "Incorrect flag HTB{x}",
+                    "HTB{this_is_correct}", "HTB{incorrect}", "Flag HTB{correct} received", "Submission pending",
+                    "Rate limited, try again", "Correct flag!\nSubmission pending", '{"status": true}',
+                    '{"status": "correct", "message": "Submission pending"}', '{"message": "Correct flag!"}']

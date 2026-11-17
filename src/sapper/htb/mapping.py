@@ -2,7 +2,8 @@
 
 ``load()`` validates the file. A structural error raises ``ValueError``; a bad submit verdict rule (unanchored, has a
 wildcard, does not compile, misses its own examples, matches the other rule's or an ``unknown_examples`` entry)
-disables ``submit`` only. ``check(mapping, tools)``
+disables ``submit`` only. ``correct_when`` is required; ``incorrect_when`` (with ``incorrect_examples``) is optional:
+without it no reply is ever ``incorrect`` (it stays unknown, reconciled through team solves). ``check(mapping, tools)``
 compares the rows with a ``tools/list`` result: a tool that is absent, or whose input schema lacks an argument we send
 or requires one we do not, disables that method with ``mapping mismatch: <method> → <tool>: <what>``. Nothing guesses.
 
@@ -90,10 +91,12 @@ def _verdict_rules(row: dict) -> tuple[re.Pattern | None, re.Pattern | None, str
     rules = {name: row.get(name) for name in ("correct_when", "incorrect_when")}
     if not any(rules.values()):
         return (None, None, None) if key else (None, None, "no verdict rule (status_key or correct_when/incorrect_when)")
+    if rules["incorrect_when"] is None:  # no incorrect wording recorded yet: only a correct verdict is possible
+        del rules["incorrect_when"]
     compiled = {}
     for name, rule in rules.items():
         if not isinstance(rule, str) or not rule:
-            return None, None, f"{name} missing (both rules are needed)"
+            return None, None, f"{name} missing (correct_when is needed; incorrect_when is optional)"
         if not _anchored(rule):
             return None, None, f"{name} is not anchored (^…$)"
         if _wildcard(rule):
@@ -103,18 +106,20 @@ def _verdict_rules(row: dict) -> tuple[re.Pattern | None, re.Pattern | None, str
         except re.error as error:
             return None, None, f"{name} does not compile ({error})"
     good_examples, bad_examples = row.get("correct_examples", []), row.get("incorrect_examples", [])
-    if not good_examples or not bad_examples:
-        return None, None, "correct_examples and incorrect_examples are needed"
+    if not good_examples or ("incorrect_when" in compiled) != bool(bad_examples):
+        return None, None, "correct_examples are needed, and incorrect_examples exactly when incorrect_when is set"
     for name, own, other in (("correct_when", good_examples, bad_examples),
                              ("incorrect_when", bad_examples, good_examples)):
-        rule = compiled[name]
+        rule = compiled.get(name)
+        if rule is None:
+            continue
         if missed := [e for e in own if not rule.fullmatch(e)]:
             return None, None, f"{name} does not match its own example {missed[0]!r}"
         if hit := [e for e in other if rule.fullmatch(e)]:
             return None, None, f"{name} also matches the other rule's example {hit[0]!r}"
         if hit := [e for e in row.get("unknown_examples", []) if rule.fullmatch(e)]:
             return None, None, f"{name} matches the unknown example {hit[0]!r}"
-    return compiled["correct_when"], compiled["incorrect_when"], None
+    return compiled["correct_when"], compiled.get("incorrect_when"), None
 
 
 def load(path: Path | None = None) -> Mapping:
