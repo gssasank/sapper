@@ -2199,6 +2199,60 @@ def test_a_crash_with_a_pending_parallel_restart_resumes_it_in_the_stored_mode(e
     c.shutdown()
 
 
+def test_a_crash_after_several_parallel_toggles_resumes_on_that_lane(env):
+    """The owner's restarts (parallel, hint, switch) mark the lane tried but use none of its runs, as it runs and when
+    the ledger is replayed: after four toggles (five starts) a crash still resumes on the lane."""
+    turn = Turn("x", 0, time.time(), 300, ["par"])
+    for reason in ("queue", "parallel", "parallel", "hint", "switch"):
+        turn.count_run("par", reason)
+    assert turn.tried == {"par": 1}
+    turn.count_run("cl", "switch")
+    assert turn.tried == {"par": 1, "cl": 0}  # tried (not the next free lane) but no run used
+    env.write_settings(lanes=HELPER_LANES, chains=HELPER_CHAINS, queue={"helpers": True})
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("pt", category="pwn")
+    store.append_ledger("turn_started", challenge="pt", turn_n=0, box_start=time.time(), box_s=300, lanes=["par"],
+                        reason="queue")
+    for n in range(1, 6):
+        aid = f"aid-pt-000{n}"
+        store.append_ledger("attempt_started", attempt_id=aid, challenge="pt", lane="par", agent="codex",
+                            instance_n=1, reason="queue" if n == 1 else "parallel", turn_n=0,
+                            deadline_at=time.time() + 300, parallel=n % 2 == 1)
+        store.append_ledger("parallel_set", challenge="pt", mode="off" if n % 2 else "on")
+        if n < 5:  # the fifth attempt is interrupted by the crash
+            decision = {"action": "next", "lane": "par", "attempt_reason": "parallel", "why": None,
+                        "attempt_id": f"aid-pt-000{n + 1}"}
+            store.append_ledger("attempt_ended", attempt_id=aid, challenge="pt", lane="par", agent="codex",
+                                end_reason="finished", refused=None, stop="parallel", decision=decision)
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume is not None and c._resume.challenge == "pt" and c._resume.plan[:2] == ("par", "resume")
+    assert c._resume.tried == {"par": 1} and not env.ledger("turn_ended", "pt")
+    c.shutdown()
+
+
+def test_adapter_and_runner_errors_reach_events_and_state_without_internal_names(env):
+    """Text an adapter or the runner writes (here the adapter's own exception) is persisted with display names and
+    the short model tag: the monitoring page reads events.jsonl and state.json directly."""
+    env.write_settings(lanes={**LANES, "sol-cyber-high-fast": ("codex", "gpt-6-sol", "sol-high-fast")},
+                       chains={**CHAINS, "misc": ["sol-cyber-high-fast"]})
+
+    def broken(_agent):
+        raise RuntimeError("gpt-6-sol failed to start on sol-cyber-high-fast")
+
+    c = env.serve(load_adapter=broken)
+    assert env.call("challenge_add", id="boom", category="misc")["ok"]
+    wait_for(lambda: env.ended("boom"), 30, "the attempt to end")
+    ended = [e for e in env.events("attempt_ended") if e["challenge"] == "boom"][0]
+    assert ended["text"].startswith("attempt on boom (sol-high-fast) ended: error")
+    assert ended["text"].endswith("RuntimeError: sol failed to start on sol-high-fast")
+    c.live["boom"]["last_note"] = "gpt-6-sol on sol-cyber-high-fast said gpt-6-sol"
+    shown = row(c, "boom")
+    assert shown["id"] == "boom" and shown["last_note"] == "sol on sol-high-fast said sol"
+    blob = (env.event_dir / "events.jsonl").read_text()
+    assert "sol-cyber-high-fast" not in blob.replace('"lane": "sol-cyber-high-fast"', "")
+
+
 # ---------------------------------------------------------------- continue: a worker that ends early without a flag
 
 CONT_LANES = {**LANES, "w1f": ("codex", "wrong-1-finish"), "w3f": ("codex", "wrong-3-finish")}

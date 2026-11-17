@@ -392,6 +392,19 @@ def test_display_names_are_validated(tmp_path):
             config.load(path)
 
 
+
+def test_a_display_name_never_names_another_lane(tmp_path):
+    """Ignoring case, a display is never another lane's id and two ids never differ only in case (a lane's display
+    may be its own id: flash-max), so selecting a lane by a name the settings show always means one lane."""
+    text = config.HTB_FILE.read_text()
+    path = tmp_path / "htb.toml"
+    for old, new, problem in [('display = "cc1-low"', 'display = "Flash-Max"', "is the id of lane 'flash-max'"),
+                              ('name = "mythos-high"', 'name = "MYTHOS-medium"', "differ only in case")]:
+        path.write_text(text.replace(old, new, 1))
+        with pytest.raises(config.ConfigError, match=problem):
+            config.load(path)
+    assert config.load().displays["flash-max"] == "flash-max"
+
 def test_update_overrides_validates_then_writes(data):
     store = Store("ev")
     settings = config.update_overrides(store, {"chain.crypto": ["mythos-low", "flash-max"], "queue.time_box_s": 600,

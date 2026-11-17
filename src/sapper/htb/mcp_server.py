@@ -17,9 +17,10 @@ received, naming its command id (look in ``events``/``status``).
 ``wrong_ceiling`` is CLI-only: it is removed from every reply this server returns (the controller also refuses a
 change to it from here).
 
-Names: the controller answers ``by: mcp`` with display names only (every lane id and vendor model id replaced by the
-lane's display name, ``control.public``), so nothing a tool returns names an internal lane or a model; the stale
-``state.json`` of a down controller is translated here the same way (its ``lanes`` list). Lane arguments take the
+Names: the controller answers ``by: mcp`` with display names (``control.public``, by field: lane-id fields become
+display names and controller text loses internal names, while flag values, ids, names, targets, HTB's data and keys are
+never changed), so the challenge filter below still matches ids; the stale ``state.json`` of a down controller is
+translated here the same way (its ``lanes`` list). Lane arguments take the
 display names those replies show.
 
 This module never imports ``sapper.htb.token``, ``sapper.htb.client`` or the controller: only ``sapper.htb.control``.

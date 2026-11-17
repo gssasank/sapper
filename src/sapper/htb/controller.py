@@ -63,8 +63,9 @@ queued, sending or unknown is waited for (a held flag is not; the wait ends at a
 shutdown, the deadline or when too little box is left), so a continue never races a verdict. No lane left → ends
 ``chain_exhausted`` (rule 7: ``finished``). So a lane runs at most 1 + 1 (its refusal retry, or a resume after a
 restart) + ``max_continues`` times per turn, plus the owner's restarts (``hint``, ``switch``, ``parallel``), which are
-not bounded: each is the owner's choice. They count in the lane's runs of the turn (``Turn.tried``), which only bounds
-whether a crash resume reruns the interrupted lane; they never use its refusal retry or its continues. With
+not bounded: each is the owner's choice. They mark the lane tried in the turn but are not among its runs
+(``Turn.tried``, ``Turn.count_run``; that count only bounds whether a crash resume reruns the interrupted lane), and
+they never use its refusal retry or its continues. With
 ``auto_failover = false`` rules 3 and 4 end the turn, and rule 7 continues on the same lane but ends ``finished``
 instead of changing lane.
 At a turn's end the gate has drained the last attempt, the container is stopped if one runs (a failure
@@ -105,9 +106,13 @@ owner ``parallel`` that changes what the running Codex attempt would get restart
 
 **Names.** The ledger and the controller's decisions use lane ids. Everything a person reads uses display names
 (``config.Settings.display``): event text and data strings (``from_lane``/``to_lane`` stay ids, with
-``from_display``/``to_display`` beside them), ``why`` notes (``last_note``), reply messages. A reply to ``by: mcp`` is
-passed through ``control.public`` with ``Settings.public_names()``: every lane id and vendor model id in it (any field,
-old event text included) becomes its display name, so a chat never sees an internal name. Lane arguments (``start``,
+``from_display``/``to_display`` beside them), ``why`` notes (``last_note``), reply messages. Text persisted for a
+person (event text, adapter and runner errors in it, ``last_note``/``last_end`` in ``state.json``) passes through
+``Settings.public_text`` first (``Store.log_event``, ``_public_text``): lane ids and vendor model ids as whole tokens
+become display names / short tags, but never inside the challenge's id, name or target quoted in it. A reply to
+``by: mcp`` is passed through ``control.public`` with ``Settings.public_names()``, which translates by field (its
+docstring has the table): lane-id fields become display names, controller text loses internal names, and opaque data
+(flag values, ids, names, targets, HTB's data, keys) is never changed. Lane arguments (``start``,
 ``switch``, ``settings chain.*``) accept an id or a display name (``Settings.resolve_lane``).
 
 **Files.** ``ledger.jsonl`` is the controller's own record (never the worker-writable run folder); each line has
@@ -201,6 +206,7 @@ SEEN_CAP = 20000           # distinct commands remembered per turn (digests); la
 EXTEND_MAX_MIN = 240       # one owner `extend`: 1-240 minutes
 OWNER_HEADROOM_S = EXTEND_MAX_MIN * 60  # a worker's launch limit holds this much room for owner `extend`s
 NO_LAUNCH_BACKOFF_S = 30.0  # after turns that launched no worker the queue waits poll_s, doubling, at most this long
+OWNER_RESTARTS = ("hint", "switch", "parallel")  # attempt reasons of the owner's restarts (not in Turn.tried's runs)
 LANE_RUNS = 2              # a lane runs at most twice per turn (a refusal retry, or a resume after a restart) ...
 #                            ... plus queue.max_continues (sessions that ended unsolved, each followed by a fresh one)
 PENDING_FLAGS = ("queued", "sending", "unknown", "not_sent")  # a verdict is still to come
@@ -247,7 +253,7 @@ class Turn:
     box_start: float
     box_s: int                                    # the base box (its difficulty's; an owner `difficulty` changes it)
     order: list                                   # the turn's lanes, rotated so the first is chain[k mod len]
-    tried: dict = field(default_factory=dict)     # lane -> attempts in this turn
+    tried: dict = field(default_factory=dict)     # lane -> its runs in this turn (count_run)
     retried: set = field(default_factory=set)     # lanes whose block retry is used
     continues: dict = field(default_factory=dict) # lane -> continues used in this turn
     owed_continue: str | None = None              # fold: a continue decided whose ``continue_used`` is not written
@@ -260,6 +266,11 @@ class Turn:
     granted_s: int = 0                            # seconds added by progress extensions
     extensions: int = 0                           # progress extensions granted (at most queue.max_extensions)
     owner_s: int = 0                              # seconds added by the owner's `extend`
+
+    def count_run(self, lane: str, reason) -> None:
+        """An attempt on ``lane`` started in this turn (as it runs and as the ledger is folded). The owner's restarts
+        (``OWNER_RESTARTS``) mark the lane tried but use none of its runs: they never cost a crash resume."""
+        self.tried[lane] = self.tried.get(lane, 0) + (0 if reason in OWNER_RESTARTS else 1)
 
     @property
     def deadline(self) -> float:
@@ -528,8 +539,30 @@ class Controller:
         return not (getattr(client, "checks", None) or {}).get(method)
 
     def _event(self, type: str, *, challenge=None, attempt_id=None, lane=None, text="", **data) -> None:
-        self.store.log_event(type, challenge=challenge, attempt_id=attempt_id, lane=lane, text=text, data=data)
+        """One event; its text loses internal lane and model ids (``Store.log_event``), never the challenge's id,
+        name or target quoted in it."""
+        self.store.log_event(type, challenge=challenge, attempt_id=attempt_id, lane=lane, text=text, data=data,
+                             keep=lambda: self._quoted(challenge))
         self._dirty.set()
+
+    def _quoted(self, cid: str | None) -> tuple:
+        """The challenge's opaque strings that its text may quote (id, name, target): never rewritten."""
+        if not cid:
+            return ()
+        item = self.store.challenge(cid) or {}
+        return (cid, item.get("name"), self.targets.get(cid))
+
+    def _public_keep(self, request) -> list:
+        """The opaque strings a reply's text may quote: the request's argument strings and every challenge's id,
+        name and target (``control.public`` never rewrites them)."""
+        args = request.get("args") if isinstance(request.get("args"), dict) else {}
+        keep = [v for v in args.values() if isinstance(v, str)]
+        try:
+            for item in self.store.challenges():
+                keep += [item.get("id"), item.get("name")]
+        except OSError:
+            pass
+        return keep + [t for t in self.targets.values() if isinstance(t, str)]
 
     def _ledger(self, type: str, **fields) -> dict:
         return self.store.append_ledger(type, **fields)
@@ -537,6 +570,10 @@ class Controller:
     def _on_gate(self, _challenge: str) -> None:
         self._dirty.set()
         self._wake.set()
+
+    def _public_text(self, text, cid: str | None):
+        """``text`` (None stays None) as ``state.json`` may hold it: ``Settings.public_text``."""
+        return self.settings.public_text(text, lambda: self._quoted(cid)) if isinstance(text, str) else text
 
     def _show(self, lane: str | None) -> str | None:
         """The lane's display name (what a person reads)."""
@@ -620,7 +657,7 @@ class Controller:
                 turn = open_turns.get(cid)
                 lane = line.get("lane")
                 if turn is not None and turn.turn_n == line.get("turn_n"):
-                    turn.tried[lane] = turn.tried.get(lane, 0) + 1
+                    turn.count_run(lane, line.get("reason"))
                     turn.last_lane, turn.last_attempt, turn.decision = lane, line.get("attempt_id"), None
                     turn.owed_continue = None
                 self.live[cid] = {"lane": lane, "attempt_id": line.get("attempt_id"),
@@ -2113,7 +2150,7 @@ class Controller:
                              note_sha256=hashlib.sha256(note.encode()).hexdigest() if note else None,
                              parallel=parallel)
                 self.attempts_n[cid] = n
-                turn.tried[lane_name] = turn.tried.get(lane_name, 0) + 1
+                turn.count_run(lane_name, reason)
                 turn.last_lane, turn.last_attempt, turn.decision = lane_name, attempt_id, None
                 self.live[cid] = {"lane": lane_name, "attempt_id": attempt_id, "attempt_started_at": now,
                                   "attempt_deadline_at": deadline, "last_note": why, "parallel": parallel}
@@ -2249,7 +2286,8 @@ class Controller:
                     "attempt_deadline_at": live.get("attempt_deadline_at"),
                     "last_activity_at": activity if active is not None and active.challenge == cid else None,
                     "retry_after": row["retry_after"], "target": self.targets.get(cid),
-                    "last_note": live.get("last_note"), "last_end": self.last_end.get(cid),
+                    "last_note": self._public_text(live.get("last_note"), cid),
+                    "last_end": self._public_text(self.last_end.get(cid), cid),
                     "eligible": row["eligible"], "skip_reason": row["skip_reason"],
                     "target_ok": probe.get("ok"), "target_checked_at": probe.get("checked_at"),
                     "difficulty": difficulty, "difficulty_source": difficulty_source,
@@ -2292,7 +2330,7 @@ class Controller:
         ``by: mcp`` shows display names only (``control.public``; the stored ack keeps the controller's own form)."""
         reply_to = self._handle(request)
         if isinstance(request, dict) and request.get("by") == "mcp":
-            return control.public(reply_to, self.settings.public_names())
+            return control.public(reply_to, self.settings.public_names(), lambda: self._public_keep(request))
         return reply_to
 
     def _handle(self, request) -> dict:

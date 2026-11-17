@@ -621,3 +621,79 @@ def test_status_of_a_down_controller_shows_display_names(env):
         assert {r["lane"] for r in reply["data"]["state"]["challenges"]} == {"sol-xhigh-fast"}
 
     in_memory(test)
+
+
+def test_opaque_data_naming_a_lane_or_a_model_comes_back_byte_identical(env):
+    """``control.public`` translates by field: flag values, challenge ids, names, targets, descriptions and HTB's own
+    data that contain a lane id and a model id come back unchanged, keys never change, the challenge filter still
+    finds its row, and the lane fields are display names."""
+    env.settings.write_text(SCAN_SETTINGS.replace('submit_mode = "auto"', 'submit_mode = "manual"')
+                            .replace("auto_import = true", "auto_import = false"))
+    value, cid = "HTB{mythos-medium/gpt-6-sol}", "mythos-medium"
+    name, target = "mythos-medium gpt-6-sol box", "mythos-medium.gpt-6-sol.htb:31337"
+    description = "use mythos-medium, not gpt-6-sol"
+    env.mp.setenv("SAPPER_FAKE_FLAG", value)
+    env.add_htb(621, "mythos-medium gpt-6-sol", "web", solves=5)  # HTB's own data: htb_info details
+
+    def solving(_agent):
+        from dataclasses import replace
+
+        from sapper.agents.fake import FakeAdapter
+
+        class Solve(FakeAdapter):
+            def run(self, spec, stop):
+                return super().run(replace(spec, model="htb-solve"), stop)
+
+        return Solve()
+
+    c = env.serve(load_adapter=solving)
+    assert env.call("challenge_add", id=cid, category="web", name=name, description=description, target=target)["ok"]
+    wait_for(lambda: [f for f in c.gate.flags(cid) if f["status"] == "held"], 45, "the held flag")
+    raw_events = {e["seq"]: e for e in env.events()}
+    raw_rows = {r["id"]: r for r in json.loads((env.event_dir / "state.json").read_text())["challenges"]}
+
+    async def test(client: Client):
+        flags = await call(client, "flags", challenge=cid)
+        (flag,) = flags["data"]["flags"]
+        assert flag["value"] == value and flag["challenge"] == cid
+        status = await call(client, "status", challenge=cid)
+        (shown,) = status["data"]["challenges"]  # the filter still finds the row
+        assert (shown["id"], shown["name"], shown["target"]) == (cid, name, target)
+        assert shown["lane"] == shown["lane_display"] == "cc1-medium"
+        assert status["data"]["active"]["challenge"] == cid and status["data"]["active"]["lane"] == "cc1-medium"
+        assert set(shown) == set(raw_rows[cid])
+        assert {lane["id"] for lane in status["data"]["lanes"]} == set(c.settings.displays.values())
+        events = (await call(client, "events", challenge=cid, limit=200))["data"]["events"]
+        assert events and all(e["challenge"] == cid for e in events)
+        for event in events:
+            raw = raw_events[event["seq"]]
+            assert set(event) == set(raw) and set(event["data"]) == set(raw["data"])
+            assert event["text"] == raw["text"]  # persisted without internal names; opaque parts kept
+            assert event["lane"] in (None, "cc1-medium")
+        added = next(e for e in events if e["type"] == "challenge_added")
+        assert added["text"] == f"added {cid} (web, 0 file(s), target {target})"
+        details = (await call(client, "htb_info", what="details"))["data"]["result"]
+        assert any(x.get("name") == "mythos-medium gpt-6-sol" and x.get("description") ==
+                   "mythos-medium gpt-6-sol (drill)" for x in details["challenges"]), details
+
+    in_memory(test)
+
+
+def test_public_translates_lane_fields_and_never_keys_or_opaque_values():
+    from sapper.htb import control
+
+    names = {"mythos-medium": "cc1-medium", "gpt-6-sol": "sol"}
+    reply = {"message": "running mythos-medium on mythos-medium; gpt-6-sol said so", "data": {
+        "mythos-medium": {"lane": "mythos-medium", "value": "HTB{mythos-medium}", "challenge": "mythos-medium"},
+        "chain": {"web": ["mythos-medium"]}, "lanes": [{"id": "mythos-medium", "display": "cc1-medium"}],
+        "events": [{"text": "gpt-6-sol on mythos-medium", "from_lane": "mythos-medium", "name": "box gpt-6-sol"}]}}
+    shown = control.public(reply, names)
+    # a string equal to an opaque value (here the challenge id) is never rewritten in text: opacity wins
+    assert shown["message"] == "running mythos-medium on mythos-medium; sol said so"
+    assert shown["data"]["mythos-medium"] == {"lane": "cc1-medium", "value": "HTB{mythos-medium}",
+                                              "challenge": "mythos-medium"}
+    assert shown["data"]["chain"] == {"web": ["cc1-medium"]} and shown["data"]["lanes"][0]["id"] == "cc1-medium"
+    assert shown["data"]["events"] == [{"text": "sol on mythos-medium", "from_lane": "cc1-medium",
+                                        "name": "box gpt-6-sol"}]
+    assert control.public({"text": "box gpt-6-sol on mythos-medium"}, names, keep=["box gpt-6-sol"]) == {
+        "text": "box gpt-6-sol on cc1-medium"}

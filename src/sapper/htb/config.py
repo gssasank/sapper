@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import evaluate, kits
+from . import control
 
 HTB_FILE = Path(__file__).resolve().parents[3] / "htb.toml"
 OVERRIDES_FILE = "settings.json"
@@ -160,7 +161,13 @@ def model_family(model: str) -> str:
 
 
 def _displays(lanes: dict[str, dict]) -> dict[str, str]:
-    displays, seen = {}, {}
+    """Each lane's display name. Ignoring case, no two lane ids are the same, no two display names are, and no
+    display name is another lane's id (a lane's display may be its own id), so a name always means one lane."""
+    displays, seen, ids = {}, {}, {}
+    for name in lanes:
+        if name.lower() in ids:
+            raise ConfigError(f"lanes {ids[name.lower()]!r} and {name!r} differ only in case; rename one")
+        ids[name.lower()] = name
     for name, lane in lanes.items():
         value = lane.get("display")
         if value is None:
@@ -172,6 +179,9 @@ def _displays(lanes: dict[str, dict]) -> dict[str, str]:
         if value.lower() in seen:
             raise ConfigError(f"lanes {seen[value.lower()]!r} and {name!r} have the same display name {value!r}; give "
                               "one a `display`")
+        if ids.get(value.lower(), name) != name:
+            raise ConfigError(f"lane {name!r}: display {value!r} is the id of lane {ids[value.lower()]!r}; give it "
+                              "another `display`")
         seen[value.lower()] = name
         displays[name] = value
     return displays
@@ -239,6 +249,12 @@ class Settings:
             if VENDOR_MODEL_RE.match(model):
                 names.setdefault(model, model_family(model))
         return names
+
+    def public_text(self, text, keep=()) -> str:
+        """Controller- or adapter-written text as a person may read it (before it is persisted to ``events.jsonl`` or
+        ``state.json``): every lane id and vendor model id of ``public_names`` in it replaced as a whole token, except
+        inside a string of ``keep`` quoted in it (the challenge's id, name and target: ``control.replace_tokens``)."""
+        return control.replace_tokens(text, self.public_names(), keep)
 
     def kit_for(self, category: str, agent: str) -> dict:
         """``run_attempt``'s ``kit``, ``card_only``, ``card_override`` and ``kit_options`` for a category on an agent

@@ -480,10 +480,14 @@ class Store:
         return out
 
     def log_event(self, type: str, *, challenge: str | None = None, attempt_id: str | None = None,
-                  lane: str | None = None, text: str = "", data: dict | None = None) -> dict:
-        """One ``events.jsonl`` line: ``seq`` continues after a restart, ``text`` is redacted and capped at 300
-        characters, ``data`` keeps only numbers, booleans and id-like strings. ``lane_display`` is the lane's display
-        name (``config.Settings.display``; null without a lane)."""
+                  lane: str | None = None, text: str = "", data: dict | None = None, keep=()) -> dict:
+        """One ``events.jsonl`` line: ``seq`` continues after a restart, ``text`` has every lane id and vendor model
+        id replaced (``config.Settings.public_text``; the challenge id, the attempt id and ``keep`` are never
+        changed where quoted), is redacted and capped at 300 characters, ``data`` keeps only numbers, booleans and
+        id-like strings. ``lane_display`` is the lane's display name (``config.Settings.display``; null without a
+        lane)."""
+        text = self.settings.public_text(str(text), lambda: (challenge, attempt_id,
+                                                             *(keep() if callable(keep) else keep)))
         with self.lock:
             self._seq += 1
             line = {"seq": self._seq, "at": self.clock(), "type": str(type), "challenge": challenge,
