@@ -1566,7 +1566,8 @@ class Controller:
     def _ask_status(self, cid: str, htb_id, ended) -> tuple[str, object]:
         """One ``container_status`` request on its own thread, waited for until it answers or ``ended()`` gives a
         reason: ``("status", ContainerStatus)``, ``("error", HTBError)`` or ``("gave_up", why)`` (its late answer is
-        then ignored)."""
+        then ignored). ``ended()`` is asked again once the request has answered: an answer that comes after the
+        deadline, a shutdown or an accepted owner stop is given up too, never used."""
         box: dict = {}
         done = threading.Event()
 
@@ -1586,6 +1587,8 @@ class Controller:
                 return "gave_up", why
         if "crash" in box:
             raise box["crash"]
+        if why := ended():  # it answered, but the start ended meanwhile (between two ticks): not used
+            return "gave_up", why
         return ("error", box["error"]) if "error" in box else ("status", box["status"])
 
     def _await_ready(self, cid: str, htb_id, deadline: float) -> tuple[str | None, str | None]:

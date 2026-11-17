@@ -2728,6 +2728,56 @@ def test_the_status_lookup_before_a_start_is_bound_by_the_budget(env):  # Sol PR
     assert not fake.calls(env.fake_path, "container_start") and c.store.current_instance("look") == 1
 
 
+def test_a_status_answer_that_comes_after_the_start_ended_is_not_used(env):  # Sol PR K r3 S3
+    """The wait asks ``ended()`` only between ticks; a long tick here leaves the answer itself as the only moment
+    to notice that the start has ended (the deadline, or an owner stop accepted while the lookup was in flight)."""
+    env.mp.setattr(ctl, "READY_TICK_S", 60)
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 1})
+    real_shape_fake(env)
+    add_real(env, 841, "Late", 2)
+    fake.write_state(env.fake_path, {**json.loads(env.fake_path.read_text()),
+                                     "containers": {"841": {"state": "running", "target": "127.0.0.1:31841"}}})
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+    real_status = client.container_status
+
+    def late_status(htb_id):  # "is one already running?" answers ready, but only after the 1 s deadline
+        time.sleep(2)
+        return real_status(htb_id)
+
+    client.container_status = late_status
+    c = env.controller(client=client)
+    c.store.add_challenge("late", category="web", htb_id=841, has_container=True, source="htb")
+    assert c._prepare("late", c.store.challenge("late")) is False  # not adopted: the preparation fails
+    assert "could not tell whether a container already runs" in c._start_why["late"]
+    assert c.targets.get("late") is None and c.store.current_instance("late") == 1 and not env.ledger("instance")
+    assert ("target", "late") in c._backoff and not env.ledger("container", "late")
+    assert not fake.calls(env.fake_path, "container_start") and not fake.calls(env.fake_path, "container_stop")
+    c.shutdown()
+    # an owner stop accepted while the lookup is in flight; then the lookup answers (nothing runs): no start is sent
+    env.write_settings(queue={"auto_import": False, "container_poll_s": 0.05, "container_ready_s": 60})
+    add_real(env, 842, "Gone", 2)
+    fake.write_state(env.fake_path, {**json.loads(env.fake_path.read_text()), "containers": {}})
+    client, entered, release = _status_client(env, block_after_start=False)
+    c = env.serve(client=client)
+    c.store.add_challenge("gone", category="web", htb_id=842, has_container=True, source="htb")
+    try:
+        assert env.call("queue", action="pause")["ok"]
+        assert env.call("container", challenge="gone", action="start", expect_instance=1)["ok"]
+        assert entered.wait(20)
+        assert env.call("container", challenge="gone", action="stop", expect_instance=1)["ok"]
+        assert "gone" in c._abort_ready  # accepted before the lookup answers
+    finally:
+        release.set()
+    assert client.status_returned.wait(10)
+    wait_for(lambda: len([e for e in env.events("operation") if "container" in e["text"]]) == 2, 20, "both ops")
+    texts = [e["text"] for e in env.events("operation")]
+    assert any("not started: could not tell" in t and "the owner stopped it" in t for t in texts), texts
+    assert any(": ok: stopped" in t or ": ok: nothing to stop" in t for t in texts), texts
+    assert not fake.calls(env.fake_path, "container_start")
+    assert "842" not in json.loads(env.fake_path.read_text())["containers"]
+    assert not c.container_running.get("gone") and c.store.current_instance("gone") == 1
+
+
 def test_an_abandoned_start_stays_pending_until_its_stop_is_owed(env):  # Sol PR K r2 S4
     env.add_htb(831, "Gave Up", "web", container=True, files=False)
     env.add_htb(832, "Replayed", "web", container=True, files=False)
