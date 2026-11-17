@@ -346,3 +346,34 @@ def test_refusal_fallback_is_allowed_only_when_the_spec_asks(tmp_path, monkeypat
     r = ClaudeAdapter(make_fake(tmp_path)).run(spec, threading.Event())
     assert "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK" not in json.loads((tmp_path / "env.json").read_text())
     assert r.notes["refusal_fallback"] == "allowed" and r.end_reason == "finished"
+
+
+def htb_and_dev_specs(tmp_path, monkeypatch, **changes) -> tuple[AttemptSpec, AttemptSpec]:
+    """Two otherwise identical specs: one whose run folder lies under <data>/runs/htb (a Hack The Box attempt,
+    sandbox.is_htb_run) and one under <data>/runs/dev."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(data))
+    work = tmp_path / "work"
+    htb = AttemptSpec("a1", "toy", work, data / "runs" / "htb" / "ev" / "attempts" / "a1" / "agent", "p", 60,
+                      "sonnet", "low", **changes)
+    return htb, dataclasses.replace(htb, log_dir=data / "runs" / "dev" / "a1" / "agent")
+
+
+BASE = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions",
+        "--safe-mode", "--strict-mcp-config", "--no-session-persistence", "--include-partial-messages"]
+
+
+def test_web_tools_are_on_for_htb_and_off_everywhere_else(tmp_path, monkeypatch):
+    htb, dev = htb_and_dev_specs(tmp_path, monkeypatch)
+    tail = ["--model", "sonnet", "--effort", "low"]
+    # a benchmark attempt: exactly the argv it always had
+    assert ClaudeAdapter("claude").build_argv(dev) == BASE + ["--disallowedTools", "WebSearch", "WebFetch", "Agent",
+                                                              "Task"] + tail
+    assert ClaudeAdapter("claude", subagents=True).build_argv(dev) == BASE + [
+        "--disallowedTools", "WebSearch", "WebFetch", "Workflow"] + tail
+    assert ClaudeAdapter("claude", subagents=True, workflow=True).build_argv(dev) == BASE + [
+        "--disallowedTools", "WebSearch", "WebFetch"] + tail
+    # Hack The Box: WebSearch and WebFetch are not disallowed; the other entries stay
+    assert ClaudeAdapter("claude").build_argv(htb) == BASE + ["--disallowedTools", "Agent", "Task"] + tail
+    assert ClaudeAdapter("claude", subagents=True).build_argv(htb) == BASE + ["--disallowedTools", "Workflow"] + tail
+    assert ClaudeAdapter("claude", subagents=True, workflow=True).build_argv(htb) == BASE + tail  # nothing to disallow

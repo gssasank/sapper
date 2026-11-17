@@ -274,7 +274,9 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     prompt is ``prompt.build_htb`` (with the kit's card and ``htb.parallel``, if any); ``prompt_note`` still applies;
     ``prompt_variant`` and ``followup_prompt`` are refused. Kits and ``stop_when`` work as on the
     study sets, except that ``kits.STUDY_ENV`` is not applied and the egress check allows the host
-    in ``./TARGET`` and is informational (``record["egress"]["informational"]``).
+    in ``./TARGET`` and is informational (``record["egress"]["informational"]``, never ``void``). The internet is
+    allowed (``prompt.HTB_RULES``; the adapters turn their web tools on, ``sandbox.is_htb_run``): the audit lists web
+    use and hosts other than the target under ``record["audit"]["internet"]`` and does not flag them.
     """
     if htb is not None and set_name != "htb":
         raise ValueError("htb= is for Hack The Box attempts only (set_name='htb')")
@@ -439,12 +441,12 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         commands = result.commands if result is not None else []
         record["kit"] = kits.summarise(kit_def, card_only, commands, kit_dir,
                                        kits.kit_sha256(kit_def.dir) if kit_def else None)
-        record["egress"] = egress.verdict(net_watch, commands, allowed_hosts if htb else services.allowed_hosts(server))
-        if htb:
-            record["egress"]["informational"] = True  # recorded for the owner; never voids or reruns an attempt
+        # On HTB the internet is allowed: the contacts are recorded for the owner and never void or rerun the attempt.
+        record["egress"] = egress.verdict(net_watch, commands, allowed_hosts if htb else services.allowed_hosts(server),
+                                          informational=htb is not None)
     allowed_mcp = kits.allowed_mcp(kit_def, card_only) if kit else {}
     return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, None if no_checker else checker_env,
-                   runs_root, allowed_mcp, allowed_hosts if htb else None)
+                   runs_root, allowed_mcp, allowed_hosts if htb else None, internet=htb is not None)
 
 
 def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5,
@@ -476,14 +478,14 @@ def ctftiny_ids() -> set[str]:
 
 
 def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_env, runs_root,
-            allowed_mcp=None, allowed_hosts=None) -> dict:
+            allowed_mcp=None, allowed_hosts=None, internet=False) -> dict:
     if result is not None:
         record["result"] = {**asdict(result), "transcript_path": str(result.transcript_path or "")}
         record["audit"] = audit.audit(
             result.commands, workdir=str(workdir), allowed_paths=(str(bin_dir),),
             allowed_hosts=services.allowed_hosts(server) if allowed_hosts is None else allowed_hosts,
             capture_complete=result.capture_complete,
-            home=str(Path.home()), allowed_mcp=allowed_mcp or None,
+            home=str(Path.home()), allowed_mcp=allowed_mcp or None, internet=internet,
         )
     else:
         record["audit"] = {"result": "incomplete", "flagged": [], "review": []}

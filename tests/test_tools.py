@@ -717,3 +717,19 @@ def test_kits_check_crash_needs_a_failed_call_then_a_restart():
         {"event": "start", "tool": "echo", "start": 6}, {"event": "server_start", "n": 2, "start": 6.001, "t": 6.001},
         {"event": "call", "tool": "echo", "start": 6, "end": 6.03, "is_error": False}]}
     assert kitcheck.judge(crashed, TOY)[1]["status"] == "PASS"
+
+
+def test_egress_on_htb_is_informational_and_lists_the_contacts():
+    commands = ["curl -sL https://github.com/a/b/raw/main/x.py", "pip install --target ./deps pwntools",
+                "nc 10.10.11.5 31337"]
+    benchmark = egress.verdict(None, commands, ("10.10.11.5",))
+    assert benchmark["void"] is True and "informational" not in benchmark
+    htb = egress.verdict(None, commands, ("10.10.11.5",), informational=True)
+    assert htb["void"] is False and htb["informational"] is True
+    assert htb["named"] == benchmark["named"] == [{"index": 0, "host": "github.com"},
+                                                  {"index": 1, "host": "(package install)"}]
+    watch = egress.Watch("no-such-attempt")
+    watch.contacts["tcp:140.82.112.3:443"] = {"proto": "tcp", "address": "140.82.112.3", "port": 443, "program": "curl"}
+    htb = egress.verdict(watch, [], ("10.10.11.5",), informational=True)
+    assert htb["void"] is False and htb["contacts"] == [watch.contacts["tcp:140.82.112.3:443"]]
+    assert egress.verdict(watch, [], ("10.10.11.5",))["void"] is True

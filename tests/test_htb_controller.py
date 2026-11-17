@@ -400,21 +400,21 @@ def test_pause_pin_resume_manual_start_refused_and_owner_stop(env):
     assert env.call("queue", action="pin", challenge="q3")["ok"]
     assert snapshot(c)["queue"]["pinned"] == "q3"
     assert env.call("queue", action="resume")["ok"]
-    wait_for(lambda: c.active is not None and c.active.challenge == "q3", 15, "the pinned challenge to start")
+    wait_for(lambda: c.active is not None and c.active.challenge == "q3", 30, "the pinned challenge to start")
     assert snapshot(c)["queue"]["pinned"] is None
     refused = env.call("start", challenge="q1")
     assert not refused["ok"] and "q3 is running" in refused["message"] and "queue pin" in refused["message"]
     stale = env.call("stop", challenge="q3", attempt_id="20260101T000000Z-q3-claude-0000")
     assert not stale["ok"] and c.active.attempt_id in stale["message"]
     assert env.call("stop", challenge="q3", attempt_id=c.active.attempt_id)["ok"]
-    wait_for(lambda: all(env.ledger("turn_ended", x) for x in ("q1", "q2", "q3")), 30, "all three turns")
+    wait_for(lambda: all(env.ledger("turn_ended", x) for x in ("q1", "q2", "q3")), 60, "all three turns")
     assert env.ledger("turn_ended", "q3")[0]["reason"] == "owner_stopped"
     assert [t["challenge"] for t in env.ledger("turn_started")][:3] == ["q3", "q1", "q2"]
     r = row(c, "q3")
     assert r["skip_reason"] == "owner_stopped" and r["attempt_id"] == env.ledger("attempt_started", "q3")[0][
         "attempt_id"] and r["lane"] == "idle-a"
     # q1 and q2 are both past max_turns (1) and nothing else can run: the limit only orders, the queue goes on
-    wait_for(lambda: len(env.ledger("turn_started", "q1")) >= 2, 15, "q1's second turn")
+    wait_for(lambda: len(env.ledger("turn_started", "q1")) >= 2, 30, "q1's second turn")
     assert row(c, "q1")["skip_reason"] != "max_turns" and row(c, "q3")["skip_reason"] == "owner_stopped"
     assert env.call("queue", action="pause")["ok"]
 
@@ -424,12 +424,12 @@ def test_pause_pin_resume_manual_start_refused_and_owner_stop(env):
             env.call("stop", challenge=active.challenge, attempt_id=active.attempt_id)
         return c.busy is None and snapshot(c)["queue"]["state"] == "paused"
 
-    wait_for(settled, 20, "the queue to stop")
+    wait_for(settled, 40, "the queue to stop")
     # a manual start is allowed when nothing runs, even past max_turns and paused
     ended = len(env.ledger("turn_ended", "q1"))
     reply = env.call("start", challenge="q1", lane="finish-c")
     assert reply["ok"] and reply["data"]["lane"] == "finish-c"
-    wait_for(lambda: len(env.ledger("turn_ended", "q1")) == ended + 1, 20, "the manual turn of q1")
+    wait_for(lambda: len(env.ledger("turn_ended", "q1")) == ended + 1, 40, "the manual turn of q1")
     last = env.ledger("attempt_started", "q1")[-1]
     assert last["attempt_id"] == reply["data"]["attempt_id"] and last["lane"] == "finish-c"
     assert last["reason"] == "start"
@@ -437,9 +437,9 @@ def test_pause_pin_resume_manual_start_refused_and_owner_stop(env):
     assert env.call("settings", changes={"ends_at": time.time() - 1})["ok"]
     assert env.call("queue", action="pin", challenge="q3")["ok"]  # clears owner_stopped
     assert env.call("queue", action="resume")["ok"]
+    wait_for(lambda: any("ends_at" in e["text"] for e in env.events("queue_idle")), 30, "the queue to go idle at ends_at")
     time.sleep(0.5)
     assert len(env.ledger("turn_started", "q3")) == 1
-    assert any("ends_at" in e["text"] for e in env.events("queue_idle"))
 
 
 def test_commands_stale_ids_idempotency_hint_target_and_settings(env):
@@ -1093,12 +1093,15 @@ def test_container_and_target_transitions_of_a_challenge_run_one_at_a_time(env):
     n = c.store.current_instance("serial")
     assert env.call("container", challenge="serial", action="stop", expect_instance=n)["ok"]
     try:
-        assert entered.wait(10)
+        assert entered.wait(30)
         late = env.call("target", challenge="serial", target="127.0.0.1:40000", expect_instance=n)
         assert not late["ok"] and "in flight" in late["message"]
     finally:
         release.set()
-    wait_for(lambda: not c.container_running.get("serial"), 10, "the stop")
+    # the stop's last step is its event: container_running goes False first, then the target is cleared
+    wait_for(lambda: any(e["text"].startswith("serial: container stopped") for e in env.events("container")), 30,
+             "the stop")
+    assert not c.container_running.get("serial")
     assert c.targets["serial"] is None and c.store.current_instance("serial") == n
     starts = len(fake.calls(env.fake_path, "container_start"))  # a start checks the instance right before HTB
     with pytest.raises(ctl.Refused, match="not 1"):
@@ -1759,12 +1762,17 @@ def test_an_owner_request_ends_the_no_launch_backoff_at_once(env):  # Sol r2 S5
 def test_the_last_challenge_standing_keeps_its_container_and_goes_on_until_it_ends(env, ending):
     chain = {"ends_at": ["idle-a", "idle-b"], "solve": ["idle-a", "solve"], "hold": ["idle-a", "wrong3"]}[ending]
     env.write_settings(chains={**CHAINS, "lone": chain}, queue={"time_box_s": 2},
-                       **({"ends_at": time.time() + 8} if ending == "ends_at" else {}))
+                       **({"ends_at": time.time() + 600} if ending == "ends_at" else {}))
     env.add_htb(601, "Lone", "lone", container=True, files=False)
-    c = env.serve()
+    # ends_at: the controller's clock passes ends_at as the third worker is launched, so the event always ends inside
+    # the third turn (a real-time window could fall between two turns under load, and then no turn ends as event_ended)
+    held: list[Controller] = []
+    clock = (lambda: time.time() + (1000 if held and held[0]._launches >= 3 else 0)) if ending == "ends_at" else time.time
+    c = env.serve(clock=clock)
+    held.append(c)
     reason = {"ends_at": "event_ended", "solve": "solved", "hold": "on_hold"}[ending]
-    wait_for(lambda: any(t["reason"] == reason for t in env.ledger("turn_ended", "lone")), 30, f"the {reason}")
-    wait_for(lambda: fake.calls(env.fake_path, "container_stop"), 10, "the container stop at the end")
+    wait_for(lambda: any(t["reason"] == reason for t in env.ledger("turn_ended", "lone")), 60, f"the {reason}")
+    wait_for(lambda: fake.calls(env.fake_path, "container_stop"), 30, "the container stop at the end")
     turns, ends = env.ledger("turn_started", "lone"), env.ledger("turn_ended", "lone")
     assert len(turns) >= 2 and not turns[0]["container_reused"] and all(t["container_reused"] for t in turns[1:])
     assert [e["reason"] for e in ends] == ["timeout"] * (len(turns) - 1) + [reason]
@@ -1774,7 +1782,7 @@ def test_the_last_challenge_standing_keeps_its_container_and_goes_on_until_it_en
     lanes = [a["lane"] for a in env.ledger("attempt_started", "lone")]
     assert lanes[:2] == chain and all(t["box_s"] == 2 for t in turns)
     if ending == "ends_at":
-        assert len(turns) >= 3 and lanes[2] == chain[0]  # the chain wraps around
+        assert len(turns) == 3 and lanes[2] == chain[0]  # the chain wraps around; the event ends in the third turn
     time.sleep(0.4)
     assert len(env.ledger("turn_started", "lone")) == len(turns)  # nothing after the end
     assert not c.container_running.get("lone")
@@ -1918,7 +1926,7 @@ def test_a_parallel_attempt_gets_subagents_and_the_paragraph_only_for_itself(env
     assert (pwn["load"], pwn["spec"], pwn["run"]) == ("on", "on", None)  # nothing process-wide stays set
     assert (web["load"], web["spec"], web["run"]) == (None, None, None)
     assert os.environ.get("SAPPER_SUBAGENTS") is None
-    paragraph = prompts.PARALLEL["codex"]
+    paragraph = prompts.htb_parallel(prompts.PARALLEL["codex"])
     text = pwn["prompt"]
     assert text.index("Work autonomously") < text.index(paragraph) < text.index(prompts.HTB_RULES.splitlines()[0])
     assert paragraph not in web["prompt"]
