@@ -408,8 +408,9 @@ class _Deadline:
             left = self.deadline - time.monotonic()
             if left <= 0:
                 break
-            sock = socket.socket(family, kind, proto)
+            sock = None
             try:
+                sock = socket.socket(family, kind, proto)  # inside: an unavailable family moves on to the next
                 per_op = timeout if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) else None
                 sock.settimeout(min(left, per_op) if per_op is not None else left)
                 if source_address:
@@ -417,7 +418,8 @@ class _Deadline:
                 sock.connect(target)
                 sock.settimeout(per_op)
             except OSError as failure:
-                sock.close()
+                if sock is not None:
+                    sock.close()
                 error = failure
                 continue
             self._record(sock)

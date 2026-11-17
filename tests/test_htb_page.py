@@ -1021,6 +1021,43 @@ def test_connect_retries_across_addresses_share_one_deadline(monkeypatch):  # So
     assert timers_alive() == []
 
 
+def test_an_unavailable_address_family_falls_back_to_the_next_address(monkeypatch):  # Sol final S7
+    class Balance(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = json.dumps(BALANCE).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Balance)
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    port = server.server_address[1]
+    families = []
+
+    class NoIPv6(socket.socket):
+        def __init__(self, family=-1, type=-1, proto=-1, fileno=None):
+            families.append(family)
+            if family == socket.AF_INET6:
+                raise OSError(97, "Address family not supported by protocol")
+            super().__init__(family, type, proto, fileno)
+    addresses = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),
+                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: addresses)
+    monkeypatch.setattr(socket, "socket", NoIPv6)
+    try:
+        got = usage.probe_deepseek(time.monotonic() + 5, read_key=lambda: "k",
+                                   url=f"http://balance.invalid:{port}/user/balance")
+    finally:
+        monkeypatch.undo()
+        server.shutdown()
+        server.server_close()
+    assert got["balance"] == 18.42 and families[:2] == [socket.AF_INET6, socket.AF_INET]
+    assert timers_alive() == []
+
+
 def test_the_balance_probe_with_a_stubbed_key_and_network():
     import urllib.error
     secret = "sk-test-not-a-real-key-123456"
