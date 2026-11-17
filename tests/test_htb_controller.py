@@ -2480,7 +2480,9 @@ def test_shutdown_and_an_owner_stop_end_the_wait_for_ready(env):
     c.store.add_challenge("waits", category="web", htb_id=751, has_container=True, source="htb")
     # an owner stop: the wait ends within a poll and the stop follows (one stop call)
     assert env.call("container", challenge="waits", action="start", expect_instance=1)["ok"]
-    wait_for(lambda: "waits" in c._polling, 10, "the wait for ready")
+    # `_polling` is set already during the lookup before the start: wait until HTB has received the start itself
+    wait_for(lambda: len(fake.calls(env.fake_path, "container_start")) == 1, 10, "the container start")
+    assert "waits" in c._polling
     target = env.call("target", challenge="waits", target="127.0.0.1:1", expect_instance=1)
     assert not target["ok"] and "in flight" in target["message"]  # the wait holds the challenge's lock
     assert env.call("container", challenge="waits", action="stop", expect_instance=1)["ok"]
@@ -2490,13 +2492,36 @@ def test_shutdown_and_an_owner_stop_end_the_wait_for_ready(env):
     assert len(fake.calls(env.fake_path, "container_stop")) == 1 and not c.container_running["waits"]
     # a shutdown: the wait ends within a poll and the started container is stopped again
     assert env.call("container", challenge="waits", action="start", expect_instance=1)["ok"]
-    wait_for(lambda: "waits" in c._polling, 10, "the wait for ready")
+    wait_for(lambda: len(fake.calls(env.fake_path, "container_start")) == 2, 10, "the second container start")
+    assert "waits" in c._polling
     began = time.monotonic()
     c.shutdown()
     assert time.monotonic() - began < 20
     assert len(fake.calls(env.fake_path, "container_stop")) == 2 and not c.container_running["waits"]
     assert "stopping" in env.events("operation")[-1]["text"]
 
+
+
+def test_a_shutdown_during_the_lookup_before_a_start_starts_and_stops_nothing(env):
+    env.write_settings(queue={"auto_import": False, "container_poll_s": 0.05, "container_ready_s": 60})
+    real_shape_fake(env)
+    add_real(env, 752, "Looks", 2)
+    client, entered, release = _status_client(env, block_after_start=False)  # "is one already running?" hangs
+    c = env.serve(client=client)
+    try:
+        assert env.call("queue", action="pause")["ok"]
+        c.store.add_challenge("looks", category="web", htb_id=752, has_container=True, source="htb")
+        assert env.call("container", challenge="looks", action="start", expect_instance=1)["ok"]
+        assert entered.wait(20) and "looks" in c._polling  # waiting, but nothing was started
+        began = time.monotonic()
+        c.shutdown()
+        assert time.monotonic() - began < 20 and not client.status_returned.is_set()  # ended while the lookup hung
+    finally:
+        release.set()
+    assert client.status_returned.wait(10)
+    assert not fake.calls(env.fake_path, "container_start") and not fake.calls(env.fake_path, "container_stop")
+    assert "stopping" in env.events("operation")[-1]["text"] and "not started" in env.events("operation")[-1]["text"]
+    assert not c.container_running.get("looks") and not env.ledger("container", "looks")
 
 def test_an_unknown_container_or_files_flag_keeps_the_challenge_out(env):
     env.write_settings(queue={"enabled": False})
