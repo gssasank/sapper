@@ -149,11 +149,23 @@ HTB_SUBMIT = (
     "Flags you typed from memory or found as a sample inside the provided files are rejected. "
     "sapper-submit may wait a little for the answer, then prints one of: `correct` (solved; you will be stopped); "
     "`incorrect …` (the flag was wrong; keep working); `rejected: <reason>` (not sent; do what the reason says); "
-    "`pending …` (recorded but not answered yet; keep working and later run `sapper-submit --check`); "
+    "`pending …` (recorded but not answered yet; keep working, do not stop to wait, and later run "
+    "`sapper-submit --check`); "
     "`held …` (an operator checks it; keep working and do not submit it again); "
     "`error: <reason>, retry` (nothing was recorded; run it again). "
     "`sapper-submit --check` prints the current answer for every flag you submitted."
 )
+
+# Some models end their turn early without a flag; during the event nobody is there to tell them to go on.
+HTB_PERSIST = (
+    "Work autonomously and keep working until sapper-submit prints `correct`. Nobody will answer questions or read "
+    "status updates, so never end your turn to ask for confirmation, to report progress, or because an approach "
+    "failed. After `incorrect`, `pending` or `held`, keep working; after `rejected`, fix what it says and go on. "
+    "If you are stuck, write what you tried in ./NOTES.md and try a different approach: re-read the files and the "
+    "description, enumerate the target again, try another vulnerability class. Ending your turn without a correct "
+    "flag counts as giving up."
+)
+HTB_ENUMERATE = ", enumerate the target again"  # left out on a files-only challenge
 
 
 def htb_context(event_name: str) -> str:
@@ -165,7 +177,8 @@ def build_htb(meta: dict, files: list[str], event_name: str, card: str | None = 
               *, target: bool = True, parallel: str | None = None) -> str:
     """A Hack The Box attempt's prompt: the context statement (``context``, default ``HTB_CONTEXT`` for
     ``event_name``), the challenge, ./TARGET (``target=False``: a files-only challenge), ./NOTES.md, the
-    toolkit, the kit's card if any, how to submit, the ``parallel`` paragraph if any (``PARALLEL[agent]``, for the
+    toolkit, the kit's card if any, how to submit, to keep working until a flag is correct (``HTB_PERSIST``), the
+    ``parallel`` paragraph if any (``PARALLEL[agent]``, for the
     controller's parallel mode) just before ``HTB_RULES``, and the context statement again."""
     statement = (context if context is not None else htb_context(event_name)).strip()
     parts = [
@@ -182,7 +195,7 @@ def build_htb(meta: dict, files: list[str], event_name: str, card: str | None = 
     ]
     if card and card.strip():
         parts.append(card.strip())
-    parts += [HTB_SUBMIT, "Work autonomously. Never ask questions: nobody will answer."]
+    parts += [HTB_SUBMIT, HTB_PERSIST if target else HTB_PERSIST.replace(HTB_ENUMERATE, "")]
     if parallel and parallel.strip():
         parts.append(parallel.strip())
     parts.append(HTB_RULES)

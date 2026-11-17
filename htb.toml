@@ -37,6 +37,11 @@ default_difficulty = "medium"
 difficulty_points = { easy = 300, medium = 600, hard = 900 }
 difficulty_solves = { easy = 50, medium = 15, hard = 1 }
 parallel_pwn = true           # pwn + insane (first attempt) or + hard (second attempt on) on Codex runs with subagents
+# A worker that ends its session without a correct flag (not refused, not stopped) gets a fresh session on the same
+# lane in the same turn, with a note to continue from NOTES.md, at most max_continues times per lane per turn; then the
+# next lane of the chain. Only while at least continue_min_left_s of the box is left (0 = whenever any time is left).
+max_continues = 2             # 0 = off: an early exit ends the turn
+continue_min_left_s = 300
 
 [[lane]]
 name = "mythos-medium"

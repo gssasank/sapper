@@ -366,9 +366,35 @@ def test_build_htb_parallel_paragraph_sits_just_before_the_rules():
     plain = prompt.build_htb(META, [], "Test CTF", card="CARD TEXT")
     text = prompt.build_htb(META, [], "Test CTF", card="CARD TEXT", parallel=prompt.PARALLEL["codex"])
     head, rules = text.split(prompt.HTB_RULES)
-    assert head.endswith("Never ask questions: nobody will answer.\n\n" + prompt.PARALLEL["codex"] + "\n\n")
+    assert head.endswith(prompt.HTB_PERSIST + "\n\n" + prompt.PARALLEL["codex"] + "\n\n")
     assert text.replace(prompt.PARALLEL["codex"] + "\n\n", "") == plain
     assert prompt.build_htb(META, [], "Test CTF", parallel="  ") == prompt.build_htb(META, [], "Test CTF")
+
+
+@pytest.mark.parametrize("parallel", [None, "claude", "codex"])
+def test_build_htb_tells_every_agent_to_keep_working_until_a_flag_is_correct(parallel):
+    paragraph = prompt.PARALLEL[parallel] if parallel else None
+    text = prompt.build_htb(META, ["app.zip"], "Test CTF", card="CARD TEXT", parallel=paragraph)
+    persist = prompt.HTB_PERSIST
+    assert text.count(persist) == 1
+    assert text.index(prompt.HTB_SUBMIT) < text.index(persist) < text.index(prompt.HTB_RULES)
+    assert text.index(prompt.HTB_SUBMIT) + len(prompt.HTB_SUBMIT) + 2 == text.index(persist)  # with the submit guidance
+    for piece in ("keep working until sapper-submit prints `correct`", "Nobody will answer questions or read status "
+                  "updates", "never end your turn to ask for confirmation, to report progress, or because an approach "
+                  "failed", "write what you tried in ./NOTES.md and try a different approach",
+                  "re-read the files and the description", "enumerate the target again", "another vulnerability class",
+                  "Ending your turn without a correct flag counts as giving up"):
+        assert piece in persist, piece
+    # one coherent text: every verdict the submit guidance names says to keep working, none says to stop and wait
+    assert ("After `incorrect`, `pending` or `held`, keep working; after `rejected`, fix what it says and go on"
+            in persist)
+    submit = prompt.HTB_SUBMIT
+    for verdict, words in (("`incorrect …`", "keep working"), ("`pending …`", "keep working, do not stop to wait"),
+                           ("`held …`", "keep working"), ("`rejected: <reason>`", "do what the reason says")):
+        assert words in submit[submit.index(verdict):].split(");")[0], verdict
+    assert "Never ask questions" not in text and "Work autonomously" in persist  # said once, in the paragraph
+    files_only = prompt.build_htb(META, [], "Test CTF", target=False)
+    assert "enumerate the target" not in files_only and "try another vulnerability class" in files_only
 
 
 # ---------------------------------------------------------------- DeepSeek: the pid file is worker-writable (W4)
@@ -409,6 +435,14 @@ def test_fake_wrong_n_prints_each_flag_then_submits_it(htb_env):
     flags = [r["flag"] for r in candidates(record)]
     assert len(set(flags)) == 3 and flags[-1] == TOY_FLAG
     assert all(printed_by_another_command(record, flag) for flag in flags)
+
+
+def test_fake_wrong_n_finish_submits_only_wrong_flags_then_finishes(htb_env):
+    record = htb_attempt("wrong-1-finish", wait_s=0.1, stop_when=None)
+    flags = [r["flag"] for r in candidates(record)]
+    assert len(flags) == 1 and TOY_FLAG not in flags and printed_by_another_command(record, flags[0])
+    assert record["result"]["end_reason"] == "finished"  # it ends its session by itself, never idles
+    assert len({r["flag"] for r in candidates(htb_attempt("wrong-3-finish", wait_s=0.05, stop_when=None))}) == 3
 
 
 def test_fake_hallucinate_decoy_and_placeholder(htb_env, monkeypatch):

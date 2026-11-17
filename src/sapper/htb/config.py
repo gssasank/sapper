@@ -12,9 +12,10 @@ The time box (``[queue]``): ``box_s`` gives the base box per difficulty (``easy`
 a difficulty without an entry uses ``time_box_s``); ``extend_s``, ``progress_window_s`` and ``max_extensions`` the
 extensions at expiry; ``default_difficulty`` and the ``difficulty_points`` (upper bounds) and ``difficulty_solves``
 (lower bounds) tables how a challenge's difficulty is guessed (``resolve_difficulty``); ``parallel_pwn`` switches the
-parallel rule for hard pwn. These keys may be left out of the file: then there is no table (every box is
-``time_box_s``), no extension and no parallel rule, as before. Unknown difficulty names, negative or non-finite numbers
-and unordered bound tables are a ``ConfigError``.
+parallel rule for hard pwn; ``max_continues`` and ``continue_min_left_s`` the fresh sessions on the same lane after a
+worker ends its turn without a solve (the controller's ``continue``). These keys may be left out of the file: then
+there is no table (every box is ``time_box_s``), no extension, no parallel rule and no continue, as before. Unknown
+difficulty names, negative or non-finite numbers and unordered bound tables are a ``ConfigError``.
 """
 
 from __future__ import annotations
@@ -42,12 +43,13 @@ DEFAULTS = {"scoreboard_refresh_s": 180}  # used when the file leaves the key ou
 SCOREBOARD_REFRESH = (120, 300)  # scoreboard_refresh_s: seconds in this range, or 0 = no scoreboard file
 QUEUE = {"enabled": bool, "time_box_s": int, "max_turns_per_challenge": int, "solves_refresh_s": int,
          "auto_import": bool, "box_s": dict, "extend_s": int, "progress_window_s": int, "max_extensions": int,
-         "default_difficulty": str, "difficulty_points": dict, "difficulty_solves": dict, "parallel_pwn": bool}
+         "default_difficulty": str, "difficulty_points": dict, "difficulty_solves": dict, "parallel_pwn": bool,
+         "continue_min_left_s": int, "max_continues": int}
 QUEUE_REQUIRED = ("enabled", "time_box_s", "max_turns_per_challenge", "solves_refresh_s", "auto_import")
-# [queue] keys a file may leave out: the old behaviour (one fixed box, no extension, no parallel rule)
+# [queue] keys a file may leave out: the old behaviour (one fixed box, no extension, no parallel rule, no continue)
 QUEUE_DEFAULTS = {"box_s": {}, "extend_s": 1800, "progress_window_s": 900, "max_extensions": 0,
                   "default_difficulty": "medium", "difficulty_points": {}, "difficulty_solves": {},
-                  "parallel_pwn": False}
+                  "parallel_pwn": False, "continue_min_left_s": 300, "max_continues": 0}
 DIFFICULTIES = ("easy", "medium", "hard", "insane")
 DIFFICULTY_WORDS = {"very easy": "easy", "easy": "easy", "medium": "medium", "normal": "medium", "hard": "hard",
                     "insane": "insane"}
@@ -73,6 +75,8 @@ class Queue:
     difficulty_points: dict = field(default_factory=dict)  # difficulty -> upper bound on points
     difficulty_solves: dict = field(default_factory=dict)  # difficulty -> lower bound on solves
     parallel_pwn: bool = False
+    continue_min_left_s: int = 300                         # a continue needs this much of the box left (0: any)
+    max_continues: int = 0                                 # continues per lane per turn (0: off)
 
     def box_for(self, difficulty: str | None) -> int:
         return int(self.box_s.get(difficulty or self.default_difficulty, self.time_box_s))
@@ -319,6 +323,8 @@ def _queue(raw: dict) -> Queue:
         raise ConfigError("queue.box_s: every box must be at least 1 second")
     if queue.extend_s < 1 or queue.progress_window_s < 1 or queue.max_extensions < 0:
         raise ConfigError("queue: extend_s and progress_window_s must be positive, max_extensions >= 0")
+    if queue.continue_min_left_s < 0 or queue.max_continues < 0:
+        raise ConfigError("queue: continue_min_left_s and max_continues must not be negative")
     if queue.default_difficulty not in DIFFICULTIES:
         raise ConfigError(f"queue.default_difficulty must be one of {DIFFICULTIES}, not {queue.default_difficulty!r}")
     points = [queue.difficulty_points[n] for n in DIFFICULTIES if n in queue.difficulty_points]

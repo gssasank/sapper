@@ -1902,9 +1902,10 @@ def test_a_parallel_attempt_gets_subagents_and_the_paragraph_only_for_itself(env
     assert env.call("challenge_add", id="wz", category="web")["ok"]
     assert env.call("difficulty", challenge="pz", difficulty="insane")["ok"]
     assert row(c, "pz")["parallel"] and not row(c, "wz")["parallel"]  # what the next attempt would be
-    for cid in ("pz", "wz"):
+    for i, cid in enumerate(("pz", "wz")):
         aid = env.call("start", challenge=cid)["data"]["attempt_id"]
-        wait_for(lambda: c.active is not None and c.active.attempt_id == aid and "prompt" in seen[-1], 15, cid)
+        wait_for(lambda: c.active is not None and c.active.attempt_id == aid and len(seen) > i and "prompt" in seen[i],
+                 15, cid)
         written = json.loads((env.event_dir / "state.json").read_text()) if cid == "pz" else None
         assert row(c, cid)["parallel"] is (cid == "pz")
         assert env.call("stop", challenge=cid, attempt_id=aid)["ok"]
@@ -1925,3 +1926,283 @@ def test_a_parallel_attempt_gets_subagents_and_the_paragraph_only_for_itself(env
     assert [e["data"]["parallel"] for e in env.events("attempt_started")] == [True, False]
     assert [e["data"]["parallel"] for e in env.events("attempt_ended")] == [True, False]
     assert c.settings.lanes["par"]["env"] == {}  # the lane itself is unchanged
+
+
+# ---------------------------------------------------------------- continue: a worker that ends early without a flag
+
+CONT_LANES = {**LANES, "w1f": ("codex", "wrong-1-finish"), "w3f": ("codex", "wrong-3-finish")}
+CONT_CHAINS = {**CHAINS, "w1f": ["w1f"], "w3f": ["w3f"]}
+CONTINUE_NOTE = ("Why this attempt: the previous session stopped without a correct flag; continue from NOTES.md; do "
+                 "not stop until sapper-submit prints correct.")
+
+
+def first_turn(env, cid):
+    return [(a["lane"], a["reason"]) for a in env.ledger("attempt_started", cid) if a["turn_n"] == 0]
+
+
+def end_of_first_turn(env, cid, timeout=40):
+    return wait_for(lambda: next((t for t in env.ledger("turn_ended", cid) if t["turn_n"] == 0), None), timeout,
+                    f"the first turn of {cid} to end")
+
+
+def test_an_early_exit_gets_fresh_sessions_on_the_same_lane_then_the_next_lane(env):
+    env.write_settings(queue={"max_continues": 2, "continue_min_left_s": 0})
+    c = env.serve()
+    assert env.call("challenge_add", id="ee1", category="next")["ok"]  # finish-c (claude), then finish (codex)
+    end = end_of_first_turn(env, "ee1")
+    assert env.call("queue", action="pause")["ok"]
+    assert first_turn(env, "ee1") == [("finish-c", "queue"), ("finish-c", "continue"), ("finish-c", "continue"),
+                                      ("finish", "failover"), ("finish", "continue"), ("finish", "continue")]
+    assert end["reason"] == "finished"  # no lane left after the continues: ends as before, never chain_exhausted
+    used = [(x["lane"], x["turn_n"]) for x in env.ledger("continue_used", "ee1") if x["turn_n"] == 0]
+    assert used == [("finish-c", 0), ("finish-c", 0), ("finish", 0), ("finish", 0)]
+    continues = [e for e in env.events("continue") if e["challenge"] == "ee1"][:4]
+    assert [e["data"] for e in continues] == [
+        {"from_lane": lane, "to_lane": lane, "reason": "finished_unsolved", "continues": n}
+        for lane, n in (("finish-c", 1), ("finish-c", 2), ("finish", 1), ("finish", 2))]
+    assert all(e["text"] and "\n" not in e["text"] for e in continues)
+    failover = [e for e in env.events("failover") if e["challenge"] == "ee1"][0]
+    assert failover["data"]["reason"] == "finished_unsolved" and failover["data"]["to_lane"] == "finish"
+    started = [e for e in env.events("attempt_started") if e["challenge"] == "ee1"][:6]
+    assert [e["data"]["reason"] for e in started] == ["queue", "continue", "continue", "failover", "continue",
+                                                      "continue"]
+    ended = [x for x in env.ended("ee1")][:6]
+    assert ended[0]["decision"] == {"action": "next", "lane": "finish-c", "attempt_reason": "continue",
+                                    "why": ctl.CONTINUE_WHY, "attempt_id": None}
+    assert ended[2]["decision"]["action"] == "next" and ended[2]["decision"]["attempt_reason"] == "failover"
+    assert ended[5]["decision"] == {"action": "end", "reason": "finished", "needs_owner": False}
+    # the continued session is told why, which attempt it is, and to read NOTES.md first
+    second = env.record(env.ledger("attempt_started", "ee1")[1]["attempt_id"])
+    assert second["prompt"].startswith(CONTINUE_NOTE + "\nThis is attempt 2 on this challenge; read NOTES.md first.")
+    first = env.record(env.ledger("attempt_started", "ee1")[0]["attempt_id"])
+    assert "previous session stopped" not in first["prompt"]
+    wait_for(lambda: c.busy is None, 15, "the controller to settle")
+
+
+@pytest.mark.parametrize("queue, expected", [
+    ({}, [("finish-c", "queue")]),                                                  # keys absent: off, as before
+    ({"max_continues": 0, "continue_min_left_s": 0}, [("finish-c", "queue")]),      # 0: off
+    ({"max_continues": 2, "continue_min_left_s": 300}, [("finish-c", "queue")]),    # a 30 s box: too little left
+    ({"max_continues": 2, "continue_min_left_s": 0, "auto_failover": False},        # continues, never another lane
+     [("finish-c", "queue"), ("finish-c", "continue"), ("finish-c", "continue")]),
+])
+def test_when_an_early_exit_ends_the_turn(env, queue, expected):
+    top = {"auto_failover": queue.pop("auto_failover")} if "auto_failover" in queue else {}
+    env.write_settings(queue=queue, **top)
+    env.serve()
+    assert env.call("challenge_add", id="ee2", category="next")["ok"]
+    end = end_of_first_turn(env, "ee2")
+    assert env.call("queue", action="pause")["ok"]
+    assert first_turn(env, "ee2") == expected
+    assert end["reason"] == "finished"
+    assert len([x for x in env.ledger("continue_used", "ee2") if x["turn_n"] == 0]) == len(expected) - 1
+    assert not [e for e in env.events("failover") if e["challenge"] == "ee2"]
+
+
+def test_an_early_exit_then_a_later_lane_solves_in_the_same_turn(env):
+    env.write_settings(queue={"max_continues": 1, "continue_min_left_s": 0})
+    env.add_htb(403, "ee3", "fin")  # finish, then solve
+    c = env.serve()
+    wait_for(lambda: c.gate.is_solved("ee3"), 40, "the solve")
+    assert end_of_first_turn(env, "ee3")["reason"] == "solved"
+    assert first_turn(env, "ee3") == [("finish", "queue"), ("finish", "continue"), ("solve", "failover")]
+    assert len(env.ledger("turn_started", "ee3")) == 1
+
+
+def slow_submit(env):
+    """A fake client whose submit waits for ``release`` (``entered`` is set once a flag is inside the call)."""
+    client = FakeClient(env.fake_path, token=Secret(CANARY))
+    entered, release = threading.Event(), threading.Event()
+    real = client.submit
+
+    def submit(htb_id, value):
+        entered.set()
+        assert release.wait(20)
+        return real(htb_id, value)
+
+    client.submit = submit
+    return client, entered, release
+
+
+def test_an_early_exit_after_a_flag_waits_for_its_verdict_before_the_continue(env):
+    env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, queue={"max_continues": 1, "continue_min_left_s": 0},
+                       wait_s=0)  # sapper-submit prints pending at once and the worker ends with the flag in flight
+    client, entered, release = slow_submit(env)
+    env.add_htb(404, "ee4", "w1f")
+    c = env.serve(client=client)
+    try:
+        assert entered.wait(20)
+        first = env.ledger("attempt_started", "ee4")[0]["attempt_id"]
+        wait_for(lambda: (env.event_dir / "attempts" / first / "attempt.json").is_file(), 15, "the worker to end")
+        assert env.record(first)["result"]["end_reason"] == "finished"
+        time.sleep(0.6)
+        assert [f["status"] for f in c.gate.flags("ee4")] == ["sending"]
+        assert len(env.ledger("attempt_started", "ee4")) == 1 and not env.ended("ee4")  # no decision, no continue
+    finally:
+        release.set()
+    end = end_of_first_turn(env, "ee4")
+    assert env.call("queue", action="pause")["ok"]
+    assert [f["status"] for f in c.gate.flags("ee4")][0] == "incorrect"
+    assert env.ended("ee4")[0]["decision"]["attempt_reason"] == "continue"
+    assert first_turn(env, "ee4") == [("w1f", "queue"), ("w1f", "continue")]
+    second = env.record(env.ledger("attempt_started", "ee4")[1]["attempt_id"])
+    note = second["prompt"].split("\n\n")[0]
+    assert note.startswith(CONTINUE_NOTE) and "do not submit them again" in note and "wrong_guess_0" in note
+    assert end["reason"] == "finished"  # the second early exit: no continue left, no other lane
+
+
+def test_on_hold_gets_no_continue(env):
+    env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, queue={"max_continues": 2, "continue_min_left_s": 0})
+    env.add_htb(405, "ee5", "w3f")  # three wrong flags, then it ends
+    c = env.serve()
+    assert end_of_first_turn(env, "ee5")["reason"] == "on_hold"
+    assert first_turn(env, "ee5") == [("w3f", "queue")] and not env.ledger("continue_used", "ee5")
+    assert c.gate.wrong_count("ee5") == 3
+
+
+def test_a_flag_held_for_the_owner_does_not_block_a_continue(env):
+    env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, queue={"max_continues": 2, "continue_min_left_s": 0},
+                       submit_mode="manual")  # every candidate is held for the owner
+    env.add_htb(406, "ee6", "w1f")
+    c = env.serve()
+    end_of_first_turn(env, "ee6")
+    assert env.call("queue", action="pause")["ok"]
+    assert first_turn(env, "ee6") == [("w1f", "queue"), ("w1f", "continue"), ("w1f", "continue")]
+    held = c.gate.flags("ee6")[0]
+    assert held["status"] == "held" and held["reason"] == "manual_mode"
+    assert held["attempt_id"] == env.ledger("attempt_started", "ee6")[0]["attempt_id"]
+
+
+def test_continue_precedence_owner_stop_hold_and_a_runtime_settings_change(env):
+    env.write_settings(queue={"max_continues": 1, "continue_min_left_s": 10})
+    c = env.controller(client=DisabledClient("none", "off"))
+    for cid in ("p1", "p2", "p3"):
+        c.store.add_challenge(cid, category="next")
+
+    def turn(cid="p1", box=60):
+        t = Turn(cid, 0, time.time(), box, ["finish-c", "finish"])
+        t.tried["finish-c"] = 1
+        return t
+
+    t = turn()
+    assert c._decide(t, "finish-c", make_record("finished"), None) == ("next", "finish-c", "continue",
+                                                                       ctl.CONTINUE_WHY, None)
+    assert t.continues == {"finish-c": 1} and env.ledger("continue_used")[-1]["lane"] == "finish-c"
+    t.tried["finish-c"] = 2
+    assert c._decide(t, "finish-c", make_record("finished"), None)[:3] == ("next", "finish", "failover")
+    t.tried["finish"] = 1
+    assert c._decide(t, "finish", make_record("finished"), None)[:3] == ("next", "finish", "continue")
+    t.tried["finish"] = 2
+    assert c._decide(t, "finish", make_record("finished"), None) == ("end", "finished", False)  # no lane left
+    assert len(env.ledger("continue_used")) == 2
+    # the existing rules come first: a continue never follows these
+    assert c._decide(turn(), "finish-c", make_record("stopped"), "owner_stopped") == ("end", "owner_stopped", False)
+    assert c._decide(turn(), "finish-c", make_record("finished"), "time_box") == ("end", "timeout", False)
+    assert c._decide(turn(), "finish-c", make_record("timeout"), None) == ("end", "timeout", False)
+    assert c._decide(turn(), "finish-c", make_record("error"), None) == ("end", "error", True)
+    assert c._decide(turn(), "finish-c", make_record(runner_error="boom"), None) == ("end", "error", True)
+    assert c._decide(turn(), "finish-c", make_record("finished", "vendor"), None)[:3] == ("next", "finish-c", "retry")
+    assert c._decide(turn(), "finish-c", make_record("rate_limited"), None)[:3] == ("next", "finish", "failover")
+    c.cooldowns.clear()
+    assert c._decide(turn(box=5), "finish-c", make_record("finished"), None) == ("end", "finished", False)  # < 10 s
+    c.owner_stopped.add("p2")  # a stop that landed after the worker ended
+    assert c._decide(turn("p2"), "finish-c", make_record("finished"), None) == ("end", "owner_stopped", False)
+    for n in range(3):
+        c.store.append_flag({"flag_id": f"F{n + 1}", "challenge": "p3", "status": "incorrect", "value": f"HTB{{w{n}}}",
+                             "attempt_id": "a", "request_id": f"r{n}", "decided_at": 1.0})
+        c.gate.fold.apply(c.store.read_flags()[-1])
+    assert c._decide(turn("p3"), "finish-c", make_record("finished"), None) == ("end", "on_hold", False)
+    used = len(env.ledger("continue_used"))
+    assert used == 2
+    # a runtime settings change takes effect at the next decision
+    assert c._op_settings({"changes": {"queue.max_continues": 0}}, "cli")[0]
+    assert c._decide(turn(), "finish-c", make_record("finished"), None) == ("end", "finished", False)
+    assert c._op_settings({"changes": {"queue.max_continues": 3, "queue.continue_min_left_s": 0}}, "cli")[0]
+    assert c._decide(turn(box=5), "finish-c", make_record("finished"), None)[2] == "continue"
+    assert len(env.ledger("continue_used")) == used + 1
+    c.shutdown()
+
+
+def test_a_crash_after_continue_used_resumes_that_continue_without_an_extra_one(env, monkeypatch):
+    env.write_settings(queue={"max_continues": 1, "continue_min_left_s": 0})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("cc1", category="toyc")  # finish only
+    real = c._apply
+
+    def crash(*args, **kwargs):
+        real(*args, **kwargs)
+        raise Crash()  # after continue_used, before the continue launches
+
+    monkeypatch.setattr(c, "_apply", crash)
+    with pytest.raises(Crash):
+        c._run_turn(challenge="cc1", reason="queue")
+    assert env.ended("cc1")[0]["decision"]["attempt_reason"] == "continue"
+    assert len(env.ledger("continue_used", "cc1")) == 1
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume.plan == ("finish", "continue", ctl.CONTINUE_WHY, None)
+    assert c._resume.continues == {"finish": 1} and len(env.ledger("continue_used", "cc1")) == 1
+    assert not env.ledger("retry_used", "cc1")
+    c._run_turn(challenge="cc1", reason="resume", resume=c._resume)
+    assert first_turn(env, "cc1") == [("finish", "queue"), ("finish", "continue")]
+    assert env.ledger("turn_ended", "cc1")[0]["reason"] == "finished"  # its one continue is spent
+    assert len(env.ledger("continue_used", "cc1")) == 1
+    c.shutdown()
+
+
+def test_a_crash_before_continue_used_writes_it_once_at_the_resume(env, monkeypatch):
+    env.write_settings(queue={"max_continues": 1, "continue_min_left_s": 0})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("cc2", category="toyc")
+
+    def crash(*args, **kwargs):
+        raise Crash()  # right after attempt_ended (decision: continue)
+
+    monkeypatch.setattr(c, "_apply", crash)
+    with pytest.raises(Crash):
+        c._run_turn(challenge="cc2", reason="queue")
+    assert not env.ledger("continue_used", "cc2")
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume.plan[:2] == ("finish", "continue") and c._resume.continues == {"finish": 1}
+    assert len(env.ledger("continue_used", "cc2")) == 1
+    c.shutdown()
+    c = env.controller(client=DisabledClient("none", "off"))  # a second crash before the launch: nothing more
+    c._recover()
+    assert c._resume.plan[:2] == ("finish", "continue") and c._resume.continues == {"finish": 1}
+    assert len(env.ledger("continue_used", "cc2")) == 1
+    c.shutdown()
+
+
+def test_a_crash_mid_continue_resumes_on_the_same_lane_without_an_extra_continue(env):
+    env.write_settings(queue={"max_continues": 1, "continue_min_left_s": 0})
+    cont = {"action": "next", "lane": "idle-a", "attempt_reason": "continue", "why": ctl.CONTINUE_WHY,
+            "attempt_id": None}
+    lines = [("attempt_ended", {"attempt_id": "aid-cm1-0001", "challenge": "cm1", "lane": "idle-a", "agent": "claude",
+                                "end_reason": "finished", "refused": None, "decision": cont}),
+             ("continue_used", {"challenge": "cm1", "lane": "idle-a", "turn_n": 0}),
+             ("attempt_started", {"attempt_id": "aid-cm1-0002", "challenge": "cm1", "lane": "idle-a",
+                                  "agent": "claude", "instance_n": 1, "reason": "continue", "turn_n": 0})]
+    open_turn_store(env, "cm1", "aid-cm1-0001", lines=lines)
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    turn = c._resume
+    assert turn.plan[:2] == ("idle-a", "resume")  # the lane's one extra run (its retry), not another continue
+    assert turn.continues == {"idle-a": 1} and turn.retried == {"idle-a"}
+    assert len(env.ledger("continue_used", "cm1")) == 1 and len(env.ledger("retry_used", "cm1")) == 1
+    # if that resumed session ends early too, its continues are spent: the next lane
+    assert c._choose(turn, "idle-a", c._facts("cm1", make_record("finished"), None))[0][:3] == (
+        "next", "idle-b", "failover")
+    c.shutdown()
+    retried = [("retry_used", {"challenge": "cm2", "lane": "idle-a", "turn_n": 0})]
+    open_turn_store(env, "cm2", "aid-cm2-0001", lines=[(k, {**f, "challenge": "cm2",
+                                                             **({"attempt_id": f["attempt_id"].replace("cm1", "cm2")}
+                                                                if "attempt_id" in f else {})})
+                                                       for k, f in lines] + retried)
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert c._resume.challenge == "cm2" and c._resume.plan[:2] == ("idle-b", "resume")  # idle-a has no run left
+    assert len(env.ledger("continue_used", "cm2")) == 1
+    c.shutdown()
