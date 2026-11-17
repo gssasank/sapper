@@ -679,6 +679,25 @@ def test_opaque_data_naming_a_lane_or_a_model_comes_back_byte_identical(env):
     in_memory(test)
 
 
+def test_a_file_path_naming_a_model_is_quoted_byte_identical(env):
+    """A list-valued argument (``files``) is opaque at any depth: a missing file named after a model id is quoted
+    as given (its basename, as the refusal names it) in the reply and in the ``command`` event, by socket and MCP."""
+    env.settings.write_text(SCAN_SETTINGS.replace("auto_import = true", "auto_import = false"))
+    env.serve()
+    missing = str(env.root / "nowhere" / "gpt-6-sol.txt")
+    by_socket = env.call("challenge_add", id="f-sock", category="misc", files=[missing])
+    assert not by_socket["ok"] and "gpt-6-sol.txt" in by_socket["message"], by_socket
+
+    async def test(client: Client):
+        reply = await call(client, "challenge_add", id="f-mcp", category="misc", files=[missing])
+        assert not reply["ok"] and "gpt-6-sol.txt" in reply["message"], reply
+
+    in_memory(test)
+    events = [e for e in env.events("command") if e["data"]["op"] == "challenge_add"]
+    assert len(events) == 2 and all("gpt-6-sol.txt" in e["text"] for e in events), events
+    assert any(e["text"].startswith("challenge_add by mcp:") for e in events), events
+
+
 def test_public_translates_lane_fields_and_never_keys_or_opaque_values():
     from sapper.htb import control
 

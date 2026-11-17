@@ -567,8 +567,25 @@ class Controller:
 
     @staticmethod
     def _arg_strings(request) -> list:
+        """Every argument string at any depth (lists, nested objects), and each ``files`` path's basename too (a
+        file's diagnostic quotes only that)."""
+        out: list = []
+
+        def walk(value, key=None):
+            if isinstance(value, str):
+                out.append(value)
+                if key == "files":
+                    out.append(Path(value).name)
+            elif isinstance(value, dict):
+                for k, v in value.items():
+                    walk(v, k)
+            elif isinstance(value, (list, tuple)):
+                for v in value:
+                    walk(v, key)
+
         args = request.get("args") if isinstance(request, dict) and isinstance(request.get("args"), dict) else {}
-        return [v for v in args.values() if isinstance(v, str)]
+        walk(args)
+        return out
 
     def _public_keep(self, request) -> list:
         """The opaque strings a reply's text may quote: the request's argument strings and every challenge's id,
