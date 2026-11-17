@@ -214,7 +214,8 @@ def test_htb_toml_defaults_lanes_and_kits():
                                     "extend_s": 1800, "progress_window_s": 900, "max_extensions": 2,
                                     "default_difficulty": "medium",
                                     "difficulty_points": {"easy": 300, "medium": 600, "hard": 900},
-                                    "difficulty_solves": {"easy": 50, "medium": 15, "hard": 1}, "parallel_pwn": True}
+                                    "difficulty_solves": {"easy": 50, "medium": 15, "hard": 1}, "parallel_pwn": True,
+                                    "continue_min_left_s": 300, "max_continues": 2}
     assert settings.context_for("Drill") == prompt.htb_context("Drill")
     lanes = evaluate.load_lanes(config.HTB_FILE)
     assert list(lanes) == ["mythos-medium", "mythos-low", "sol-cyber-high-fast", "flash-max"]
@@ -269,6 +270,15 @@ def test_htb_toml_defaults_lanes_and_kits():
     ({"queue.max_extensions": -1}, "max_extensions"),
     ({"queue.default_difficulty": "expert"}, "default_difficulty"),
     ({"queue.parallel_pwn": "yes"}, "expected bool"),
+    ({"queue.max_continues": -1}, "must not be negative"),
+    ({"queue.continue_min_left_s": -1}, "must not be negative"),
+    ({"queue.max_continues": 1.5}, "expected int"),
+    ({"queue.max_continues": "2"}, "expected int"),
+    ({"queue.max_continues": True}, "expected int"),
+    ({"queue.continue_min_left_s": 300.0}, "expected int"),
+    ({"queue.continue_min_left_s": float("nan")}, "expected int"),
+    ({"queue.continue_min_left_s": float("inf")}, "expected int"),
+    ({"queue.max_continues": float("inf")}, "expected int"),
 ])
 def test_bad_overrides_are_refused(overrides, problem):
     with pytest.raises(config.ConfigError, match=problem):
@@ -295,13 +305,22 @@ def test_difficulty_resolution_and_box_per_difficulty():
     assert (fallback.box_for("insane"), fallback.box_for("easy"), fallback.box_for(None)) == (9000, 1234, 1234)
 
 
+def test_continue_settings_take_zero_and_change_through_overrides():
+    queue = config.load(overrides={"queue.max_continues": 0, "queue.continue_min_left_s": 0}).queue
+    assert (queue.max_continues, queue.continue_min_left_s) == (0, 0)
+    queue = config.load(overrides={"queue.max_continues": 5, "queue.continue_min_left_s": 60}).queue
+    assert (queue.max_continues, queue.continue_min_left_s) == (5, 60)
+
+
 def test_queue_keys_may_be_left_out_for_the_old_fixed_box(tmp_path):
     text = config.HTB_FILE.read_text()
-    start, end = text.index("# The base box of one turn"), text.index("parallel_pwn = true")
+    start, end = text.index("# The base box of one turn"), text.index("continue_min_left_s = ")
     path = tmp_path / "htb.toml"
     path.write_text(text[:start] + text[text.index("\n", end) + 1:])
+    assert "max_continues" not in path.read_text().split("[[lane]]")[0]
     queue = config.load(path).queue
     assert (queue.box_s, queue.max_extensions, queue.parallel_pwn, queue.default_difficulty) == ({}, 0, False, "medium")
+    assert (queue.max_continues, queue.continue_min_left_s) == (0, 300)  # absent: no continue, as before
     assert queue.box_for("insane") == queue.time_box_s == 2700
 
 

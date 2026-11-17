@@ -37,6 +37,11 @@ default_difficulty = "medium"
 difficulty_points = { easy = 300, medium = 600, hard = 900 }
 difficulty_solves = { easy = 50, medium = 15, hard = 1 }
 parallel_pwn = true           # pwn + insane (first attempt) or + hard (second attempt on) on Codex runs with subagents
+# A worker that ends its session without a correct flag (not refused, not stopped) gets a fresh session on the same
+# lane in the same turn, with a note to continue from NOTES.md, at most max_continues times per lane per turn; then the
+# next lane of the chain. Only while at least continue_min_left_s of the box is left (0 = whenever any time is left).
+max_continues = 2             # 0 = off: an early exit ends the turn
+continue_min_left_s = 300
 
 [[lane]]
 name = "mythos-medium"
@@ -78,10 +83,11 @@ misc = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
 
 # pwn: K2, Plan 007 variant C: the directive card from tools/uptake/study.toml without its `dbg` step ({mcp_names} is
 # filled per harness from sapper.uptake.MCP_NAMES), the pwndbg MCP server's tools loaded up front, with instructions.
+# "installed on this machine" where study.toml says "installed, offline": on HTB the internet is allowed (prompt.HTB_RULES).
 [kit.pwn]
 kit = "K2"
 card_override = """
-Tool kit for this task (installed, offline). Work with it as follows.
+Tool kit for this task (installed on this machine). Work with it as follows.
 1. Debugging goes through the `pwndbg` MCP server: a live gdb+pwndbg session that persists across calls. {mcp_names}
    Your first debugging step: call `load_executable` with the challenge binary's path, then `breakpoint_set` (for example on `main`), then `debug_run`. Inspect with `context`, `telescope`, `vmmap` and `inspect_registers`; give the program input with `send_to_process`; use `execute_command` for any other gdb or pwndbg command (`heap`, `bins`, `got`). Do not start gdb or pwndbg from the shell.
 2. `libc-db match LIBC` names a libc; `libc-db find SYMBOL ADDRESS ...` identifies one from leaked addresses. Also `ROPgadget --binary FILE`, `one_gadget LIBC` and pwntools (`from pwn import *`).

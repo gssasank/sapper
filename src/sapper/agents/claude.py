@@ -583,6 +583,10 @@ SUBAGENTS_ENV = "SAPPER_SUBAGENTS"
 WORKFLOW_ENV = "SAPPER_CLAUDE_WORKFLOW"
 
 
+# Claude Code's web tools: off on every benchmark set, on for a Hack The Box attempt (sandbox.is_htb_run).
+WEB_TOOLS = ("WebSearch", "WebFetch")
+
+
 # Set for a tool-study attempt (spec.kit): no auto-memory (--safe-mode's job elsewhere).
 STUDY_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
@@ -624,6 +628,8 @@ class ClaudeAdapter:
         off = ["WebSearch", "WebFetch", "Workflow"] if self.subagents else ["WebSearch", "WebFetch", "Agent", "Task"]
         if self.workflow:
             off.remove("Workflow")
+        if sandbox.is_htb_run(spec.log_dir.parent):  # Hack The Box (Plan 008): the internet is allowed (prompt.HTB_RULES)
+            off = [tool for tool in off if tool not in WEB_TOOLS]
         # --safe-mode also drops --mcp-config servers (checked with 2.1.322), so a tool-study attempt
         # (every arm, K0 included, for one setup per study) keeps personal settings out with
         # --setting-sources "" and auto-memory off (STUDY_ENV) instead; its init event then lists
@@ -631,7 +637,7 @@ class ClaudeAdapter:
         isolation = ["--setting-sources", ""] if spec.kit else ["--safe-mode"]
         argv = [self.executable, "-p", "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "bypassPermissions", *isolation, "--strict-mcp-config",
-                "--no-session-persistence", "--include-partial-messages", "--disallowedTools", *off]
+                "--no-session-persistence", "--include-partial-messages", *(["--disallowedTools", *off] if off else [])]
         if spec.kit and spec.kit.mcp:
             argv += ["--mcp-config", str(mcp_config_path(spec))]
         if spec.kit and spec.kit.instructions:  # Plan 007: the card in the system prompt

@@ -236,3 +236,42 @@ def test_suspected_refusal(tmp_path):
     lines[2] = lines[2].replace("\\u2019", "'")
     r = CodexAdapter(make_fake(tmp_path)).run(make_spec(tmp_path, lines), threading.Event())
     assert r.refused == "suspected", r.refused_evidence
+
+
+def test_web_search_is_live_for_htb_and_disabled_everywhere_else(tmp_path, monkeypatch):
+    from sapper.agents.base import KitSpec
+    from sapper.agents.codex import hook_command
+    from test_claude import htb_and_dev_specs
+    mcp = {"name": "pwndbg", "command": "/opt/proxy", "args": ["--x"], "env": {"A": "1"}, "startup_timeout_s": 30,
+           "call_timeout_s": 60, "output_cap_bytes": 50000}
+    kit = KitSpec(name="K2", mcp=mcp, eager_mcp=True, instructions="CARD")
+    cases = {"plain": ({}, {}), "subagents, apps off": ({"subagents": True, "apps": False}, {}),
+             "kit": ({"service_tier": "priority", "cyber_access_program": "daybreak_blue"}, {"kit": kit})}
+    for name, (options, spec_changes) in cases.items():
+        htb, dev = htb_and_dev_specs(tmp_path, monkeypatch, **spec_changes)
+        hook = (f'hooks.PreToolUse=[{{hooks = [{{type = "command", command = '
+                f'{json.dumps(hook_command(dev.log_dir / "codex-hooks"))}}}]}}]')
+        start = ["codex", "exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
+                 "--dangerously-bypass-approvals-and-sandbox"]
+        expected = {
+            "plain": start + ["--ephemeral", "-C", str(dev.workdir), "-c", 'service_tier="default"',
+                              "-c", 'web_search="disabled"', "-m", "sonnet", "-c", 'model_reasoning_effort="low"', "-"],
+            "subagents, apps off": start + [
+                "--enable", "multi_agent", "--dangerously-bypass-hook-trust", "-c", hook, "--disable", "apps",
+                "-C", str(dev.workdir), "-c", 'service_tier="default"', "-c", 'web_search="disabled"', "-m", "sonnet",
+                "-c", 'model_reasoning_effort="low"', "-"],
+            "kit": start + [
+                "--ephemeral", "--disable", "apps", "--strict-config", "-c", "check_for_update_on_startup=false",
+                "-c", 'mcp_servers.pwndbg.command="/opt/proxy"', "-c", 'mcp_servers.pwndbg.args=["--x"]',
+                "-c", 'mcp_servers.pwndbg.env={A = "1"}', "-c", "mcp_servers.pwndbg.startup_timeout_sec=30",
+                "-c", "mcp_servers.pwndbg.tool_timeout_sec=75",
+                "-c", 'features.code_mode.direct_only_tool_namespaces=["mcp__pwndbg"]',
+                "-c", 'developer_instructions="CARD"', "-C", str(dev.workdir), "-c", 'service_tier="priority"',
+                "-c", 'web_search="disabled"', "-m", "sonnet", "-c", 'model_reasoning_effort="low"',
+                "--cyber-access-program", "daybreak_blue", "-"],
+        }[name]
+        assert CodexAdapter("codex", **options).build_argv(dev) == expected, name  # a benchmark attempt: unchanged
+        htb_argv = CodexAdapter("codex", **options).build_argv(htb)
+        if options.get("subagents"):  # the hook folder is under the attempt's own log folder
+            expected = [a.replace(str(dev.log_dir), str(htb.log_dir)) for a in expected]
+        assert htb_argv == [('web_search="live"' if a == 'web_search="disabled"' else a) for a in expected], name

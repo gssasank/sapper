@@ -52,9 +52,19 @@ owner ``stop`` or on hold → ends ``owner_stopped`` / ``on_hold``; (3) ``rate_l
 agent cools down until its reset time (``cooldown`` in the ledger, written first) and the turn goes on on the next
 lane; (4) ``refused`` ``vendor``/``suspected`` with ``finished``/``error`` → one fresh attempt on the same lane if its
 retry in this turn is unused (``retry_used`` written first), else the next lane; (5) ``timeout`` → ends; (6) an error
-without a refusal → ends ``error`` (state ``needs_owner``; the queue still moves on); (7) ``finished`` → ends. No lane
-left → ends ``chain_exhausted``. So a lane runs at most twice per turn. With ``auto_failover = false`` rules 3 and 4
-end the turn. At a turn's end the gate has drained the last attempt, the container is stopped if one runs (a failure
+without a refusal → ends ``error`` (state ``needs_owner``; the queue still moves on); (7) ``finished`` (not refused, not
+stopped) → a **continue**: one fresh session on the same lane with a note to go on from NOTES.md, while the lane has
+used fewer than ``queue.max_continues`` in this turn (``continue_used`` written first; a ``continue`` event {from_lane,
+to_lane, reason: finished_unsolved, continues}; the attempt's reason is ``continue``), else the next lane (as after a
+second refusal); only while the challenge is not solved, not on hold, not stopped by the owner and at least
+``queue.continue_min_left_s`` (and 1 s) of the box is left; otherwise, or with ``max_continues = 0`` or no lane left,
+ends ``finished``. Before rule 7 is decided, the gate's answer to every flag the attempt handed in that is still
+queued, sending or unknown is waited for (a held flag is not; the wait ends at a solve, a hold, an owner request, the
+shutdown, the deadline or when too little box is left), so a continue never races a verdict. No lane left → ends
+``chain_exhausted`` (rule 7: ``finished``). So a lane runs at most 1 + 1 (its refusal retry, or a resume after a
+restart) + ``max_continues`` times per turn. With ``auto_failover = false`` rules 3 and 4 end the turn, and rule 7
+continues on the same lane but ends ``finished`` instead of changing lane.
+At a turn's end the gate has drained the last attempt, the container is stopped if one runs (a failure
 is logged; the queue goes on) and the work folder is kept, except when the queue would pick the same challenge next
 (nothing else waits): then its container keeps running and its next turn starts at once on the next lane of its chain
 with a fresh base box, the same container and target (``turn_ended.container_kept``, ``turn_started.container_reused``);
@@ -97,8 +107,9 @@ challenge, lane, agent, end_reason, refused, runner_error, stop, solved_by_gate,
 limited_until (a usage limit: when the vendor resets), decision: {action: end, reason, needs_owner} | {action: next,
 lane, attempt_reason, why, attempt_id} | {action: interrupted}} (written before the decision's effects, so a restart
 rebuilds the decision from it), ``reconciled`` {attempt_id, challenge, pids_killed, leftover} (only once the attempt's
-processes are gone and its candidates drained), ``retry_used`` {challenge, lane, turn_n}, ``cooldown`` {agent, until,
-challenge}, ``owner_stopped`` /
+processes are gone and its candidates drained), ``retry_used`` {challenge, lane, turn_n}, ``continue_used`` {challenge,
+lane, turn_n} (written before the continue launches; a ``next``/``continue`` decision without it is completed by the
+resume), ``cooldown`` {agent, until, challenge}, ``owner_stopped`` /
 ``owner_cleared`` {challenge}, ``container`` {challenge, action, phase: begin|end, ok, by}, ``container_observed``
 {challenge, state, target, instance_n}, ``instance`` {challenge, instance_n, target} (``Store.set_instance``),
 ``target_cleared`` {challenge}, ``queue`` {action, challenge}, ``imported`` {challenge, htb_id, has_files},
@@ -115,12 +126,13 @@ challenge's container actions wait for the owner's ``target``). Commands with no
 that reason; else, if ``auto_resume`` and the turn was not stopped by the owner (and its challenge is not solved or on
 hold), it resumes with what is left of its box, at most 3 resumes per challenge, on: the lane its last attempt decided
 (``next``; the next free lane if that one now cools down), else its interrupted lane if that lane is not cooling down
-and has a run left in the turn (the resume uses the lane's retry), else the next free lane; a container stopped at
+and has a run left in the turn (the resume uses the lane's retry; a continue decided before the crash stays the same
+continue, never an extra one), else the next free lane; a container stopped at
 shutdown is started again first (a new instance). Otherwise it is closed (``controller_restart``). Finally every
 container the ledger says the controller started (not the owner) and did not stop is stopped, except the open turn's.
-Cooldowns (``cooldown`` lines and ``attempt_ended.limited_until``), retries used, turn counts, the open turn's box
-(``box_extended``/``box_changed``: a resume continues to the extended deadline), difficulty overrides and parallel modes
-come from the ledger.
+Cooldowns (``cooldown`` lines and ``attempt_ended.limited_until``), retries and continues used, turn counts, the open
+turn's box (``box_extended``/``box_changed``: a resume continues to the extended deadline), difficulty overrides and
+parallel modes come from the ledger.
 
 **Socket protocol** (``control.call`` is the client): request ``{"id", "op", "args", "by": "cli"|"mcp"}``, reply
 ``{"id", "ok", "message", "data"}``, one JSON line each. A repeated id with the same arguments returns the stored ack
@@ -174,7 +186,11 @@ SEEN_CAP = 20000           # distinct commands remembered per turn (digests); la
 EXTEND_MAX_MIN = 240       # one owner `extend`: 1-240 minutes
 OWNER_HEADROOM_S = EXTEND_MAX_MIN * 60  # a worker's launch limit holds this much room for owner `extend`s
 NO_LAUNCH_BACKOFF_S = 30.0  # after turns that launched no worker the queue waits poll_s, doubling, at most this long
-LANE_RUNS = 2              # a lane runs at most twice per turn (a refusal retry, or a resume after a restart)
+LANE_RUNS = 2              # a lane runs at most twice per turn (a refusal retry, or a resume after a restart) ...
+#                            ... plus queue.max_continues (sessions that ended unsolved, each followed by a fresh one)
+PENDING_FLAGS = ("queued", "sending", "unknown", "not_sent")  # a verdict is still to come
+CONTINUE_WHY = ("the previous session stopped without a correct flag; continue from NOTES.md; do not stop until "
+                "sapper-submit prints correct")
 TARGET_WAIT_S = 2.0        # `target` waits this long for a container action on the challenge, then is refused
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
 MAX_LINE = 1 << 20
@@ -217,6 +233,8 @@ class Turn:
     order: list                                   # the turn's lanes, rotated so the first is chain[k mod len]
     tried: dict = field(default_factory=dict)     # lane -> attempts in this turn
     retried: set = field(default_factory=set)     # lanes whose block retry is used
+    continues: dict = field(default_factory=dict) # lane -> continues used in this turn
+    owed_continue: str | None = None              # fold: a continue decided whose ``continue_used`` is not written
     last_lane: str | None = None
     hint: str | None = None                       # the owner's latest note in this turn
     last_attempt: str | None = None               # the id of the turn's latest attempt (ledger)
@@ -396,6 +414,7 @@ class Controller:
         self.current: Turn | None = None
         self.busy: str | None = None                # the challenge whose turn is being prepared or running
         self.active: Attempt | None = None
+        self._awaiting: Attempt | None = None       # an ended attempt whose flags' verdicts are awaited (undecided)
         self.blocked: str | None = None             # why no attempt may start (recovery found survivors)
         self._pending_start: dict | None = None
         self._next: dict | None = None              # an owner hint/switch for the running challenge
@@ -583,6 +602,7 @@ class Controller:
                 if turn is not None and turn.turn_n == line.get("turn_n"):
                     turn.tried[lane] = turn.tried.get(lane, 0) + 1
                     turn.last_lane, turn.last_attempt, turn.decision = lane, line.get("attempt_id"), None
+                    turn.owed_continue = None
                 self.live[cid] = {"lane": lane, "attempt_id": line.get("attempt_id"),
                                   "attempt_started_at": line.get("at"), "attempt_deadline_at": line.get("deadline_at"),
                                   "parallel": bool(line.get("parallel"))}
@@ -602,10 +622,19 @@ class Controller:
                     turn.decision = line.get("decision") or {"action": "interrupted"}
                     if turn.decision.get("action") == "next" and turn.decision.get("attempt_reason") == "retry":
                         turn.retried.add(line.get("lane"))
+                    if turn.decision.get("action") == "next" and turn.decision.get("attempt_reason") == "continue":
+                        turn.owed_continue = turn.decision.get("lane")
             elif kind == "retry_used":
                 turn = open_turns.get(cid)
                 if turn is not None and turn.turn_n == line.get("turn_n"):
                     turn.retried.add(line.get("lane"))
+            elif kind == "continue_used":
+                turn = open_turns.get(cid)
+                if turn is not None and turn.turn_n == line.get("turn_n"):
+                    lane = line.get("lane")
+                    turn.continues[lane] = turn.continues.get(lane, 0) + 1
+                    if turn.owed_continue == lane:
+                        turn.owed_continue = None
             elif kind == "cooldown":
                 self.cooldowns[line.get("agent")] = {"until": float(line.get("until") or 0), "since": line.get("at"),
                                                      "challenge": cid}
@@ -802,6 +831,10 @@ class Controller:
         if use_retry:  # a second run of the interrupted lane is its one extra run in this turn
             self._ledger("retry_used", challenge=cid, lane=plan[0], turn_n=turn.turn_n)
             turn.retried.add(plan[0])
+        if plan[1] == "continue" and turn.owed_continue == plan[0]:  # the crash came before its continue_used line
+            self._ledger("continue_used", challenge=cid, lane=plan[0], turn_n=turn.turn_n)
+            turn.continues[plan[0]] = turn.continues.get(plan[0], 0) + 1
+        turn.owed_continue = None
         turn.plan = plan
         self.resumes[cid] = self.resumes.get(cid, 0) + 1
         self._ledger("turn_resumed", challenge=cid, turn_n=turn.turn_n, resumes=self.resumes[cid], lane=plan[0])
@@ -832,7 +865,8 @@ class Controller:
             return ((other, "failover", f"{lane} is in a vendor cooldown", None) if other else None), False
         why = "the controller restarted during the previous attempt"
         lane = turn.last_lane
-        if lane and free(lane) and turn.tried.get(lane, 0) < LANE_RUNS and lane not in turn.retried:
+        runs = LANE_RUNS + self.settings.queue.max_continues
+        if lane and free(lane) and turn.tried.get(lane, 0) < runs and lane not in turn.retried:
             return (lane, "resume", why, None), True
         other = self._next_lane(turn)
         return ((other, "resume", why, None) if other else None), False
@@ -1811,7 +1845,74 @@ class Controller:
             return ("end", "timeout", False), notes
         if end_reason in ("error", None) or facts["runner_error"]:
             return ("end", "error", True), notes
+        if end_reason == "finished" and not refused and stop is None:
+            return self._continue(turn, lane, notes)
         return ("end", "finished", False), notes
+
+    def _continue_allowed(self, turn: Turn) -> bool:
+        """Rule 7's preconditions: continues are on, the owner has not stopped the challenge and enough box is left."""
+        queue = self.settings.queue
+        return (queue.max_continues > 0 and turn.challenge not in self.owner_stopped
+                and turn.deadline - self.clock() >= max(1, queue.continue_min_left_s))
+
+    def _continue(self, turn: Turn, lane: str, notes: list) -> tuple[tuple, list]:
+        """Rule 7: a worker that ended its session without a correct flag gets a fresh session on the same lane (a
+        ``continue``) while the lane has continues left in this turn, else the next lane; else the turn ends
+        ``finished`` (an owner stop that landed after the worker ended: ``owner_stopped``)."""
+        if turn.challenge in self.owner_stopped:  # a stop that landed after the worker ended: the owner's stop wins
+            return ("end", "owner_stopped", False), notes
+        if not self._continue_allowed(turn) or self._unjudged(turn.challenge, turn.last_attempt):
+            # flags still unjudged: the wait ended for too little box (``_await_verdicts``); a box grown since (an
+            # owner `difficulty`) does not start a continue that would race their verdicts
+            return ("end", "finished", False), notes
+        used, most = turn.continues.get(lane, 0), self.settings.queue.max_continues
+        if used < most:
+            notes.append(("continue", {"text": f"{lane} stopped without a correct flag; fresh session {used + 1} of "
+                                               f"{most} on it", "from_lane": lane, "to_lane": lane,
+                                       "reason": "finished_unsolved", "continues": used + 1}))
+            return ("next", lane, "continue", CONTINUE_WHY, None), notes
+        if not self.settings.auto_failover:
+            return ("end", "finished", False), notes
+        decision, notes = self._failover(turn, lane, "finished_unsolved",
+                                         f"{lane} stopped without a correct flag {used + 1} times", notes)
+        return (("end", "finished", False) if decision[0] == "end" else decision), notes
+
+    def _unjudged(self, cid: str, attempt_id: str | None) -> bool:
+        """Whether a flag the attempt handed in still awaits its verdict (queued, sending or unknown)."""
+        return attempt_id is not None and any(r.get("attempt_id") == attempt_id and r["status"] in PENDING_FLAGS
+                                              for r in self.gate.flags(cid))
+
+    def _await_verdicts(self, turn: Turn, attempt: Attempt) -> str | None:
+        """Before rule 7 decides: wait until the gate has answered every flag this attempt handed in that is still
+        queued, sending or unknown (a held flag is not waited for). The wait ends early at a solve, a hold, an owner
+        stop, hint or switch, the shutdown, the event's end or when too little of the box is left for a continue (an
+        owner `extend` accepted before that check counts; flags left unjudged mean no continue: ``_continue``). Until
+        then the attempt is still the turn's (``_running_on``): the owner's stop, hint, switch and extend name it.
+        Returns why it stops after all (``_stop_reason``; a shutdown first), for the decision: what the wait saw."""
+        cid, attempt_id = turn.challenge, attempt.attempt_id
+        with self.lock:
+            self._awaiting = attempt
+        requested = None
+        try:
+            while True:
+                # The exit check and the wait's end are one step under the lock: an owner request (an `extend` that
+                # restores enough box) lands before the check, which sees it, or after, refused (nothing runs).
+                with self.lock:
+                    owner_next = self._next is not None and self._next["challenge"] == cid
+                    if (not self._unjudged(cid, attempt_id) or owner_next
+                            or self._stop_reason(attempt_id, cid, turn.deadline) or not self._continue_allowed(turn)):
+                        self._awaiting = None
+                        requested = self._stops.pop(attempt_id, None)
+                        break
+                self._stopping.wait(min(self.poll_s, 0.25))
+        finally:
+            with self.lock:
+                if self._awaiting is attempt:  # an error ended the wait
+                    self._awaiting = None
+                    requested = self._stops.pop(attempt_id, None)
+        if self._stopping.is_set():  # the shutdown wins over a hint or switch it cleared (as for a running worker)
+            return "shutdown"
+        return requested or self._stop_reason(attempt_id, cid, turn.deadline)
 
     def _failover(self, turn: Turn, lane: str, reason: str, why: str, notes: list,
                   skip_agent: str | None = None) -> tuple[tuple, list]:
@@ -1842,6 +1943,9 @@ class Controller:
         if decision[0] == "next" and decision[2] == "retry":
             self._ledger("retry_used", challenge=cid, lane=lane, turn_n=turn.turn_n)
             turn.retried.add(lane)
+        if decision[0] == "next" and decision[2] == "continue":
+            self._ledger("continue_used", challenge=cid, lane=lane, turn_n=turn.turn_n)
+            turn.continues[lane] = turn.continues.get(lane, 0) + 1
         for kind, data in notes:
             self._event(kind, challenge=cid, attempt_id=attempt_id, lane=lane, **data)
 
@@ -2038,6 +2142,10 @@ class Controller:
                                 text=f"drain: {type(error).__name__}: {error}")
         with self.lock:
             stop = self._stops.pop(attempt_id, None) or (record.get("stop_when") or {}).get("reason")
+        result = record.get("result") or {}
+        if (stop is None and result.get("end_reason") == "finished" and not result.get("refused")
+                and not record.get("runner_error")):
+            stop = self._await_verdicts(turn, attempt)  # a continue (rule 7) may follow: never race a verdict
         facts = self._facts(cid, record, stop)
         decision, notes = self._choose(turn, lane_name, facts)
         self._ledger("attempt_ended", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
@@ -2403,8 +2511,9 @@ class Controller:
         return True, f"starting {cid} on {first} (attempt {attempt_id})", {"attempt_id": attempt_id, "lane": first}
 
     def _running_on(self, cid: str, attempt_id) -> Attempt | None:
-        """The attempt running on ``cid`` if ``attempt_id`` names it; refuses a stale or missing id."""
-        active = self.active
+        """The attempt running on ``cid`` if ``attempt_id`` names it; refuses a stale or missing id. An attempt whose
+        worker ended counts while the controller awaits its flags' verdicts before deciding (``_await_verdicts``)."""
+        active = self.active or self._awaiting
         if active is None or active.challenge != cid:
             if attempt_id:
                 where = f"; the running attempt is {active.attempt_id} on {active.challenge}" if active else ""
@@ -2614,7 +2723,9 @@ class Controller:
     def _op_extend(self, args: dict, by: str):
         """Add minutes (1-240) to the running turn's box now; not counted against ``max_extensions``, never past
         ``ends_at`` or the worker's launch limit (``_attempt``). Refused unless ``attempt_id`` names the attempt running
-        on the challenge and it is not already stopping (a stop reason was returned or requested for it)."""
+        on the challenge and it is not already stopping (a stop reason was returned or requested for it). While the
+        verdicts of an ended attempt are awaited (``_await_verdicts``) it extends the turn's box all the same: the
+        next attempt of the turn (a continue) gets it."""
         cid = self._cid(args)
         attempt_id = self._text(args, "attempt_id", 100)
         minutes = self._int(args, "minutes")

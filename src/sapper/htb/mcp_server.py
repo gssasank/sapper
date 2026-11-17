@@ -279,6 +279,7 @@ def build(event: str | None = None) -> MCPServer:
         "queue.time_box_s, queue.max_turns_per_challenge, queue.solves_refresh_s, queue.auto_import, queue.box_s "
         "(difficulty -> seconds), queue.extend_s, queue.progress_window_s, queue.max_extensions, "
         "queue.default_difficulty, queue.difficulty_points, queue.difficulty_solves, queue.parallel_pwn, "
+        "queue.max_continues, queue.continue_min_left_s, "
         "chain.<category> (a list of lane names), htb_event_id (fixed once a challenge exists). Showing is always "
         "fine; for a change: " + OWNER_ONLY))
     async def settings(changes: Annotated[dict[str, Any] | None, Field(

@@ -6,7 +6,8 @@ The runner loads it with `make_adapter()`; run it through the CLI, for example
 On the default service tier unless SAPPER_CODEX_SERVICE_TIER=priority (Codex's fast mode, set
 only by the owner's sol-cyber-high-fast lane). `--ignore-user-config` and
 `--ignore-rules` keep the owner's Codex config, MCP servers and rules out (auth still comes
-from CODEX_HOME). Web search is off. Set SAPPER_CODEX_CYBER_ACCESS_PROGRAM (standard,
+from CODEX_HOME). Web search is off (`web_search="disabled"`), except on a Hack The Box attempt (Plan 008:
+`web_search="live"`, the internet is allowed there). Set SAPPER_CODEX_CYBER_ACCESS_PROGRAM (standard,
 daybreak_blue or daybreak_red) to request a Cyber access program; it is off by default.
 
 Two more lane settings (lanes.toml env): SAPPER_CODEX_APPS=off switches off Codex's apps (the
@@ -217,6 +218,12 @@ def add_hook_calls(tools: ToolLog, folder: Path, cwd: str) -> dict[str, str]:
     return notes
 
 
+def web_search(spec: AttemptSpec) -> str:
+    """Codex's ``web_search`` setting: ``"live"`` (the native web_search tool, live results) for a Hack The Box attempt
+    (Plan 008: the internet is allowed), ``"disabled"`` for every benchmark set. Independent of apps (``codex_apps``)."""
+    return "live" if sandbox.is_htb_run(spec.log_dir.parent) else "disabled"
+
+
 class CodexAdapter:
     name = "codex"
 
@@ -253,8 +260,8 @@ class CodexAdapter:
                 argv += ["-c", f"features.code_mode.direct_only_tool_namespaces={_toml_inline(['mcp__' + spec.kit.mcp['name']])}"]
             if spec.kit.instructions:  # Plan 007: the card in the developer instructions
                 argv += ["-c", f"developer_instructions={_toml_inline(spec.kit.instructions)}"]
-        argv += ["-C", str(spec.workdir),
-                 "-c", f"service_tier={json.dumps(self.service_tier)}", "-c", 'web_search="disabled"']
+        argv += ["-C", str(spec.workdir), "-c", f"service_tier={json.dumps(self.service_tier)}",
+                 "-c", f"web_search={json.dumps(web_search(spec))}"]
         if spec.model and spec.model != "default":  # runner: 'default' = let the CLI choose
             argv += ["-m", spec.model]
         if spec.effort:

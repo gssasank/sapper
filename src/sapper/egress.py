@@ -12,7 +12,8 @@ Two sources, combined in ``verdict``:
   installs that may reach an index (not ``--no-index``/``--offline``) and ``git clone`` from a remote
   (``sapper.audit``'s detectors, without its package-host exemption).
 
-An attempt with either is ``void``: ``sapper eval --set tools`` reruns it once. The whole-VM
+An attempt with either is ``void``: ``sapper eval --set tools`` reruns it once. On a Hack The Box attempt
+(``informational``) the internet is allowed: both are listed for the record and the attempt is never void. The whole-VM
 capture (tcpdump), when the owner runs one, is a cross-check read afterwards; it is not used here.
 """
 
@@ -260,8 +261,12 @@ def named_hosts(commands: list[str], allowed_hosts: tuple[str, ...]) -> list[dic
     return found
 
 
-def verdict(watch: Watch | None, commands: list[str], allowed_hosts: tuple[str, ...]) -> dict:
+def verdict(watch: Watch | None, commands: list[str], allowed_hosts: tuple[str, ...], *,
+            informational: bool = False) -> dict:
+    """The attempt's egress record. ``informational`` (a Hack The Box attempt, where the internet is allowed): the
+    contacts and named hosts are listed for the record, ``void`` is always False and ``informational`` is True."""
     contacts = sorted(watch.contacts.values(), key=lambda c: (c["address"], c["port"])) if watch else []
     named = named_hosts(commands, allowed_hosts)
-    return {"void": bool(contacts or named), "contacts": contacts, "named": named,
-            "dns_queries": watch.dns_queries if watch else 0, "samples": watch.samples if watch else 0}
+    out = {"void": bool(contacts or named) and not informational, "contacts": contacts, "named": named,
+           "dns_queries": watch.dns_queries if watch else 0, "samples": watch.samples if watch else 0}
+    return out | ({"informational": True} if informational else {})
