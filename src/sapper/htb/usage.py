@@ -347,7 +347,8 @@ class _Deadline:
     """One request's deadline watchdog: a timer for the time left that shuts down the request's connection, so
     whatever the request is doing then (TLS handshake, headers, chunk framing, body) fails at once.
 
-    Each TCP socket is recorded as a ``dup()`` the watchdog owns: a shutdown through any descriptor stops the whole
+    Connecting tries each resolved address with only the time left (``connect``). Each TCP socket is recorded as a
+    ``dup()`` the watchdog owns: a shutdown through any descriptor stops the whole
     connection (also after TLS has taken the socket over), and the duplicate stays open, so its number cannot be
     reused, until ``cancel()``. ``cancel()`` stops and joins the timer first and only then closes the duplicates, so
     no timer thread is left and no closed descriptor is touched. A socket recorded after the deadline is shut down at
@@ -398,17 +399,37 @@ class _Deadline:
             if self.fired:
                 self._shut(own)
 
+    def connect(self, address, timeout=None, source_address=None, **_ignored) -> socket.socket:
+        """``socket.create_connection`` under the deadline: each resolved address gets only the time left (and at
+        most ``timeout``), no address is tried once the deadline has passed, and the connected socket is recorded."""
+        host, port = address
+        error: OSError | None = None
+        for family, kind, proto, _, target in socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM):
+            left = self.deadline - time.monotonic()
+            if left <= 0:
+                break
+            sock = socket.socket(family, kind, proto)
+            try:
+                per_op = timeout if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) else None
+                sock.settimeout(min(left, per_op) if per_op is not None else left)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(target)
+                sock.settimeout(per_op)
+            except OSError as failure:
+                sock.close()
+                error = failure
+                continue
+            self._record(sock)
+            return sock
+        raise error if error is not None else TimeoutError("no connection within the deadline")
+
     def connection(self, cls):
-        """An ``http.client`` connection class for ``AbstractHTTPHandler.do_open`` whose TCP socket is recorded."""
+        """An ``http.client`` connection class for ``AbstractHTTPHandler.do_open`` that connects through
+        ``connect`` (the deadline, the recorded socket)."""
         def make(host, **kwargs):
             conn = cls(host, **kwargs)
-            create = conn._create_connection
-
-            def recorded(*args, **kw):
-                sock = create(*args, **kw)
-                self._record(sock)
-                return sock
-            conn._create_connection = recorded
+            conn._create_connection = self.connect
             return conn
         return make
 

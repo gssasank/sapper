@@ -776,7 +776,7 @@ def _gone(pid: int) -> bool:
     try:
         with open(f"/proc/{pid}/stat") as handle:
             return handle.read().rsplit(")", 1)[1].split()[0] == "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # reaped before or while /proc was read
         return True
 
 
@@ -1000,6 +1000,25 @@ def test_the_balance_probe_reads_a_normal_reply_and_refuses_a_redirect():  # Sol
     https = next(h for h in real if isinstance(h, usage._GuardedHTTPS))
     assert https._context.verify_mode == ssl.CERT_REQUIRED and https._context.check_hostname
     assert any(isinstance(h, usage._NoRedirect) for h in real)
+
+
+def test_connect_retries_across_addresses_share_one_deadline(monkeypatch):  # Sol r3 S3
+    attempts = []
+
+    class Stalling(socket.socket):
+        def connect(self, address):  # a connect that hangs for its whole timeout, then fails (no real network)
+            attempts.append(self.gettimeout())
+            time.sleep(self.gettimeout() or 5)
+            raise TimeoutError("timed out")
+    three = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)) for port in (9, 10, 11)]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: three)
+    monkeypatch.setattr(socket, "socket", Stalling)
+    began = time.monotonic()
+    with pytest.raises(usage.ProbeError, match="deadline"):
+        usage.probe_deepseek(time.monotonic() + 0.3, read_key=lambda: "k", url="http://balance.invalid/user/balance")
+    assert time.monotonic() - began < 0.5 and len(attempts) >= 1
+    assert sum(attempts) <= 0.31  # the attempts together get no more than the time left
+    assert timers_alive() == []
 
 
 def test_the_balance_probe_with_a_stubbed_key_and_network():
