@@ -2140,6 +2140,51 @@ def test_a_shutdown_or_the_events_end_during_the_verdict_wait_reaches_the_decisi
         assert end_of_first_turn(env, "ee8")["reason"] == "event_ended"
 
 
+@pytest.mark.parametrize("grow", ["extend", "difficulty"])
+def test_a_box_grown_at_the_end_of_the_verdict_wait_starts_no_continue_before_the_verdict(env, grow):  # Sol S3
+    env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, wait_s=0,
+                       queue={"max_continues": 1, "continue_min_left_s": 20, "box_s": {"hard": 600}})
+    client, entered, release = slow_submit(env)
+    env.add_htb(409, "ee9", "w1f")
+    c = env.serve(client=client)
+    replies = []
+    try:
+        first = in_the_verdict_wait(env, c, "ee9", entered)
+        turn = c.current
+        real_allowed, real_choose = c._continue_allowed, c._choose
+
+        def allowed(t):  # the wait's exit check sees too little box: an `extend` lands right then (1 s to land)
+            result = real_allowed(t)
+            if not result and grow == "extend" and not replies:
+                lander = threading.Thread(target=lambda: replies.append(
+                    env.call("extend", challenge="ee9", attempt_id=first, minutes=1)))
+                lander.start()
+                lander.join(1)
+            return result
+
+        def choose(t, lane, facts):  # between the wait and the decision, an owner `difficulty` grows the box
+            if grow == "difficulty" and not replies:
+                replies.append(env.call("difficulty", challenge="ee9", difficulty="hard"))
+            return real_choose(t, lane, facts)
+
+        c._continue_allowed, c._choose = allowed, choose
+        shift = turn.deadline - time.time() - 19.5  # the box runs down to just under continue_min_left_s
+        c.clock = lambda: time.time() + shift
+        ended = wait_for(lambda: env.ended("ee9"), 15, "the decision")[0]
+        assert [f["status"] for f in c.gate.flags("ee9")] == ["sending"]  # decided with the verdict still to come
+        assert ended["decision"] == {"action": "end", "reason": "finished", "needs_owner": False}
+        assert first_turn(env, "ee9") == [("w1f", "queue")] and not env.ledger("continue_used", "ee9")
+    finally:
+        release.set()
+    wait_for(lambda: replies, 10, "the owner's request")
+    if grow == "extend":  # it waited behind the wait's exit; the attempt was no longer awaited
+        assert not replies[0]["ok"] and not env.ledger("box_extended", "ee9")
+    else:
+        assert replies[0]["ok"] and env.ledger("box_changed", "ee9")[0]["box_s"] == 600
+    assert end_of_first_turn(env, "ee9")["reason"] == "finished"
+    assert first_turn(env, "ee9") == [("w1f", "queue")]
+
+
 def test_on_hold_gets_no_continue(env):
     env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, queue={"max_continues": 2, "continue_min_left_s": 0})
     env.add_htb(405, "ee5", "w3f")  # three wrong flags, then it ends

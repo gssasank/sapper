@@ -1861,7 +1861,9 @@ class Controller:
         ``finished`` (an owner stop that landed after the worker ended: ``owner_stopped``)."""
         if turn.challenge in self.owner_stopped:  # a stop that landed after the worker ended: the owner's stop wins
             return ("end", "owner_stopped", False), notes
-        if not self._continue_allowed(turn):
+        if not self._continue_allowed(turn) or self._unjudged(turn.challenge, turn.last_attempt):
+            # flags still unjudged: the wait ended for too little box (``_await_verdicts``); a box grown since (an
+            # owner `difficulty`) does not start a continue that would race their verdicts
             return ("end", "finished", False), notes
         used, most = turn.continues.get(lane, 0), self.settings.queue.max_continues
         if used < most:
@@ -1875,27 +1877,39 @@ class Controller:
                                          f"{lane} stopped without a correct flag {used + 1} times", notes)
         return (("end", "finished", False) if decision[0] == "end" else decision), notes
 
+    def _unjudged(self, cid: str, attempt_id: str | None) -> bool:
+        """Whether a flag the attempt handed in still awaits its verdict (queued, sending or unknown)."""
+        return attempt_id is not None and any(r.get("attempt_id") == attempt_id and r["status"] in PENDING_FLAGS
+                                              for r in self.gate.flags(cid))
+
     def _await_verdicts(self, turn: Turn, attempt: Attempt) -> str | None:
         """Before rule 7 decides: wait until the gate has answered every flag this attempt handed in that is still
         queued, sending or unknown (a held flag is not waited for). The wait ends early at a solve, a hold, an owner
-        stop, hint or switch, the shutdown, the event's end or when too little of the box is left for a continue.
-        Until then the attempt is still the turn's (``_running_on``): the owner's stop, hint, switch and extend name it.
+        stop, hint or switch, the shutdown, the event's end or when too little of the box is left for a continue (an
+        owner `extend` accepted before that check counts; flags left unjudged mean no continue: ``_continue``). Until
+        then the attempt is still the turn's (``_running_on``): the owner's stop, hint, switch and extend name it.
         Returns why it stops after all (``_stop_reason``; a shutdown first), for the decision: what the wait saw."""
         cid, attempt_id = turn.challenge, attempt.attempt_id
         with self.lock:
             self._awaiting = attempt
+        requested = None
         try:
-            while any(r.get("attempt_id") == attempt_id and r["status"] in PENDING_FLAGS
-                      for r in self.gate.flags(cid)):
+            while True:
+                # The exit check and the wait's end are one step under the lock: an owner request (an `extend` that
+                # restores enough box) lands before the check, which sees it, or after, refused (nothing runs).
                 with self.lock:
                     owner_next = self._next is not None and self._next["challenge"] == cid
-                if owner_next or self._stop_reason(attempt_id, cid, turn.deadline) or not self._continue_allowed(turn):
-                    break
+                    if (not self._unjudged(cid, attempt_id) or owner_next
+                            or self._stop_reason(attempt_id, cid, turn.deadline) or not self._continue_allowed(turn)):
+                        self._awaiting = None
+                        requested = self._stops.pop(attempt_id, None)
+                        break
                 self._stopping.wait(min(self.poll_s, 0.25))
         finally:
-            with self.lock:  # from here an owner request is refused (nothing runs): none can land after this read
-                self._awaiting = None
-                requested = self._stops.pop(attempt_id, None)
+            with self.lock:
+                if self._awaiting is attempt:  # an error ended the wait
+                    self._awaiting = None
+                    requested = self._stops.pop(attempt_id, None)
         if self._stopping.is_set():  # the shutdown wins over a hint or switch it cleared (as for a running worker)
             return "shutdown"
         return requested or self._stop_reason(attempt_id, cid, turn.deadline)
