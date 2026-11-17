@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SAPPER · HTB</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="ambient"></div>
+<div id="app">
+
+  <!-- Shared by every tab: top bar, timeline and the NEEDS YOU strip, so an alarm is never hidden. -->
+  <header id="top">
+    <div class="brand">
+      <span id="logo"></span>
+      <div><b>SAPPER</b><small id="ev"></small></div>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="lbl">Solved</div><div class="val"><span id="solved">0</span><small> / <span id="total">0</span></small></div><div class="bar" id="solvebar"></div></div>
+      <div class="stat flags"><div class="lbl">Flags</div><div class="val"><span id="fl-pend">0</span><small> pending</small><small id="fl-held" class="held"></small></div><div class="sub" id="fl-sub"></div></div>
+      <div class="stat links"><div class="lbl">Links</div>
+        <div class="ln"><i>VPN</i><span id="vpn-v"></span><small id="vpn-s"></small></div>
+        <div class="ln"><i>CTRL</i><span id="ctl-v"></span><small id="ctl-s"></small></div>
+      </div>
+      <div id="vendors"></div>
+    </div>
+    <div class="clockbox">
+      <div class="lbl">Event clock <span id="wall"></span></div>
+      <div id="clock"></div>
+      <div class="sub" id="left"></div>
+    </div>
+  </header>
+
+  <section id="timeline">
+    <div id="tl-hatch" hidden><span id="tl-hatch-t"></span></div>
+    <div id="tl-now"></div><div id="tl-marks"></div>
+    <span class="hr h0" id="tl-h0">00h</span><span class="hr h6" id="tl-h1">06h</span><span class="hr h12" id="tl-h2">12h</span><span class="hr h18" id="tl-h3">18h</span><span class="hr h24" id="tl-h4">24h</span>
+  </section>
+
+  <section id="needs" hidden>
+    <div class="need-l" id="needs-l"><b id="needs-n">0</b><span>NEEDS<br>YOU</span></div>
+    <div id="tiles"></div>
+  </section>
+
+  <!-- Tab: BOARD (home). A later tab gets its own container beside this one and its own render function. -->
+  <main id="tab-home" class="tab">
+    <section id="board" class="panel">
+      <div class="hd"><span></span><span>Challenge</span><span>State</span><span>Lane</span><span class="num">Run</span><span class="num">Quiet</span><span class="num">Try</span></div>
+      <div id="bscroll" class="scroll">
+        <div id="rows"></div>
+        <div class="grp" id="g-new" hidden><div class="gh">Not started <b id="g-new-n"></b></div><div class="chips" id="g-new-c"></div></div>
+        <div class="grp" id="g-solved" hidden><div class="gh">Solved <b id="g-solved-n"></b></div><div class="chips" id="g-solved-c"></div></div>
+      </div>
+      <div id="oldtag" hidden></div>
+    </section>
+
+    <aside id="side">
+      <section id="now" class="panel">
+        <div id="nh">
+          <div class="tag">NOW RUNNING</div>
+          <div class="nh2"><b id="n-name"></b><span id="n-state" class="plate"></span></div>
+          <div class="nh3" id="n-facts"></div>
+          <div class="nh3 nh4" id="n-box"></div>
+        </div>
+        <div id="n-body">
+          <div id="n-act"></div>
+          <div class="ph"><span id="n-scope">Live steps</span><span id="n-stepn"></span></div>
+          <div id="n-steps" class="scroll steps"></div>
+          <div class="nextline" id="n-next"></div>
+        </div>
+        <div id="n-idle" hidden>
+          <div class="idle-in">
+            <div class="lbl" id="idle-q"></div>
+            <div class="idle-big">NOTHING RUNNING</div>
+            <div class="idle-t" id="idle-t"></div>
+            <div class="sub idle-x" id="idle-x"></div>
+            <div class="nextline idle-n" id="idle-n"></div>
+          </div>
+          <div id="idle-art"></div>
+        </div>
+      </section>
+      <section id="feedp" class="panel">
+        <div class="ph"><span>Event feed</span><span id="feedn"></span></div>
+        <div id="feed" class="scroll"></div>
+      </section>
+    </aside>
+  </main>
+</div>
+
+<!-- One challenge, everything at once: steps, notes, flags, alerts. Opens on click, closes on Esc. -->
+<div id="drawer" hidden>
+  <div class="dw panel" id="dw">
+    <div id="dw-h">
+      <div class="dwt"><b id="w-name"></b><span id="w-meta"></span><span id="w-state" class="plate"></span><span id="w-load" class="sub"></span><button id="w-x" type="button">CLOSE · ESC</button></div>
+      <div id="w-facts"></div>
+    </div>
+    <div class="dwb">
+      <div class="col"><div class="ph"><span id="w-scope">Live steps</span><span id="w-stepn"></span></div><div id="w-steps" class="scroll steps"></div></div>
+      <div class="col"><div class="ph"><span>NOTES.md</span><span id="w-notesn"></span></div><pre id="w-notes" class="scroll"></pre></div>
+      <div class="col">
+        <div class="ph"><span>Flag attempts</span><span id="w-flagn"></span></div><div id="w-flags" class="scroll"></div>
+        <div class="ph"><span>Blocks · limits · alerts</span><span id="w-alertn"></span></div><div id="w-events" class="scroll"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- The page's own states: page server silent, unknown schema. -->
+<div id="pagedown" hidden><div><b>PAGE SERVER NOT ANSWERING</b><span id="pagedown-t"></span></div></div>
+<div id="schema" hidden><div><b>SCHEMA MISMATCH</b><span id="schema-t"></span></div></div>
+
+<div id="ctlbar">
+  <span id="demo-tag" hidden>DEMO</span>
+  <button id="b-set" type="button">SETTINGS</button>
+</div>
+<div id="settings" hidden>
+  <h4>SETTINGS · saved in this browser</h4>
+  <label>Size ×<input type="range" id="s-scale" min="0.8" max="1.3" step="0.02"><output id="s-scale-o"></output></label>
+  <label>Motion<input type="checkbox" id="s-motion"><span></span></label>
+  <label>Sound<input type="checkbox" id="s-sound"><span></span></label>
+  <label>Needs-you strip<input type="checkbox" id="s-strip"><span></span></label>
+  <div class="sub" id="s-note"></div>
+</div>
+
+<script src="/static/dither.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

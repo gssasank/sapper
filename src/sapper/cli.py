@@ -290,6 +290,15 @@ def _htb_mcp(args) -> int:
     return mcp_server.main(args.event)
 
 
+def _htb_page(args) -> int:
+    """The read-only monitoring page on 127.0.0.1 until Ctrl-C, SIGTERM or SIGHUP (Plan 009)."""
+    from .htb import page
+
+    return page.main(event=args.event, port=args.port, bind=args.bind, vpn_iface=args.vpn_iface,
+                     vpn_required=args.vpn_required, quiet_alert_s=args.quiet_alert_s, no_usage=args.no_usage,
+                     demo=args.demo)
+
+
 def _htb_print(op: str, data: dict) -> None:
     """Short plain text for the replies that carry rows."""
     import time
@@ -633,6 +642,16 @@ def main(argv: list[str] | None = None) -> int:
     p = htb_sub.add_parser("mcp", help="the Sapper MCP server on stdio, for a chat thread (stateless; no token)")
     p.add_argument("--event", default=None, help="the event (default: the last controller started here)")
     p.set_defaults(func=_htb_mcp)
+    p = htb_sub.add_parser("page", help="the read-only monitoring page on http://localhost:<port> (127.0.0.1 only)")
+    p.add_argument("--event", default=None, help="the event (default: the one current.json names at start)")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--bind", default="127.0.0.1", help="only 127.0.0.1 is accepted")
+    p.add_argument("--vpn-iface", default="tun0", help="the VPN interface shown in the top bar (default tun0)")
+    p.add_argument("--vpn-required", action="store_true", help="a missing or down VPN interface is an alarm")
+    p.add_argument("--quiet-alert-s", type=float, default=300.0, help="STUCK? after this long without activity")
+    p.add_argument("--no-usage", action="store_true", help="no usage probes (claude, codex, DeepSeek balance)")
+    p.add_argument("--demo", action="store_true", help="the page plays its demo script; no files read, no probes")
+    p.set_defaults(func=_htb_page)
     p = htb_sub.add_parser("view-check", help="run one harmless command in the real HTB worker view and check what it hides")
     p.add_argument("--event", default=None, help="also check this event's control socket path")
     p.set_defaults(func=_htb_view_check)
