@@ -15,6 +15,7 @@ wrong_cap = 3                 # wrong flags per challenge before it goes on hold
 wrong_ceiling = 5             # no owner approval at or above this many wrong flags for a challenge
 candidates_per_attempt = 10   # candidates past the checks per attempt; more are held (candidate_cap)
 scoreboard_refresh_s = 180    # the event folder's scoreboard.json for the monitoring page: 120-300 s, or 0 = off
+keep_session = true           # HTB client: reuse one MCP session for every call but submit (false = a fresh session per call)
 
 # The statement before and after the prompt ({event} = the event's name).
 context = """Context: this challenge is part of the {event} Hack The Box CTF. The organisers set the event to AI Native, \

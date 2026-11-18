@@ -47,12 +47,13 @@ def _never_htb(monkeypatch):
 class Stub:
     """An MCPServer with the given tools behind an ASGI wrapper that records requests and injects HTTP faults."""
 
-    def __init__(self, tools: dict, descriptions: dict | None = None):
+    def __init__(self, tools: dict, descriptions: dict | None = None, stateless: bool = True):
         server = MCPServer("htb-stub")
         for name, fn in tools.items():
             server.tool(name=name, description=(descriptions or {}).get(name, f"stub {name}"))(fn)
-        app = server.streamable_http_app(streamable_http_path=MCP_PATH, json_response=True, stateless_http=True)
-        self.fault = None      # None | 500 | 429 | "slow" | "reject" (401 on everything)
+        app = server.streamable_http_app(streamable_http_path=MCP_PATH, json_response=True, stateless_http=stateless)
+        self.fault = None      # None | 500 | 429 | "slow" | "reject" (401 on everything) | "forget" (next call only)
+        self.inits = 0         # initialize requests: one per MCP session
         self.retry_header = b"7"  # the Retry-After header a 429 fault sends
         self.auth, self.calls = [], []
         stub = self
@@ -75,6 +76,11 @@ class Stub:
             is_call = isinstance(rpc, dict) and rpc.get("method") == "tools/call"
             if is_call:
                 stub.calls.append(rpc["params"])
+            stub.inits += isinstance(rpc, dict) and rpc.get("method") == "initialize"
+            if is_call and stub.fault == "forget":  # the server no longer knows this call's session (once)
+                stub.fault = None
+                scope = {**scope, "headers": [(k, b"forgotten") if k == b"mcp-session-id" else (k, v)
+                                              for k, v in scope["headers"]]}
             if stub.fault == "reject":
                 return await _plain(send, 401, b"unauthorised")
             if is_call and stub.fault in (500, 429):
@@ -1732,3 +1738,69 @@ def test_preflight_fails_challenge_solves_without_a_count(stubs):
     event_id = recorded("details")["id"]
     checks = {c.method: c for c in preflight.run(real(stub.url, event_id=event_id), event_id)}
     assert (checks["challenge_solves"].ok, checks["challenge_solves"].detail) == (False, "no list of solves in the reply")
+
+
+# --- the kept session (keep_session) ---
+
+def _reads(client):
+    return (client.events(), client.details(9999), client.team_solves(9999), client.scores(9999), client.my_teams(),
+            client.container_status(20001), client.challenge_solves(20001))
+
+
+def test_kept_session_serves_every_call_but_submit(stubs):
+    stub = stubs(default_tools())
+    kept, fresh = real(stub.url, event_id=9999), real(stub.url, event_id=9999, keep_session=False)
+    kept.tools()
+    before = stub.inits
+    results = _reads(kept)
+    assert stub.inits - before == 1 and kept.reconnects == 0  # seven calls, one session
+    assert [e.id for e in results[0]] == [9001, 9002, 9999] and results[2] == {20001}
+    assert results[5] == hc.ContainerStatus("ready", "203.0.113.70:31540")
+    for _ in range(2):
+        assert kept.submit(20001, "HTB{right}").outcome == "correct"
+    assert stub.inits - before == 3  # each submit still opens (and initializes) its own session
+    kept.events()
+    assert stub.inits - before == 3 and kept.reconnects == 0  # back on the kept session
+    fresh.tools()
+    before = stub.inits
+    assert _reads(fresh) == results  # switch off: the same parsed results ...
+    assert stub.inits - before == 7 and fresh.reconnects == 0 and fresh._loop is None  # ... one session per call
+
+
+def test_dropped_kept_session_falls_back_once(stubs):
+    stub = stubs(default_tools(), stateless=False)  # a server that issues session ids, so it can forget one
+    client = real(stub.url, event_id=9999)
+    client.tools()
+    assert client.my_teams() == [hc.Team(100001, "[AI] ai-agent-of-our-team")]
+    before, calls = stub.inits, len(stub.calls)
+    stub.fault = "forget"
+    assert client.details(9999).name == "Example CTF"  # the kept call fails (404), the fresh session answers
+    assert stub.fault is None and client.reconnects == 1 and len(stub.calls) - calls == 2
+    assert stub.inits - before == 1  # only the fresh session's
+    assert client.my_teams() == [hc.Team(100001, "[AI] ai-agent-of-our-team")]
+    assert client.events()
+    assert stub.inits - before == 2 and client.reconnects == 1  # one new kept session for both
+    stub.fault = 500  # failing on the fresh session too: that call's error, after one drop
+    with pytest.raises(hc.HTBError, match="HTTP 500"):
+        client.events()
+    assert client.reconnects == 2
+
+
+def test_kept_session_from_two_threads(stubs):
+    stub = stubs(default_tools())
+    client = real(stub.url, event_id=9999)
+    client.tools()
+    before, results, start = stub.inits, {}, threading.Barrier(2)
+
+    def run(name, method):
+        start.wait()
+        results[name] = method()
+    threads = [threading.Thread(target=run, args=("events", client.events)),
+               threading.Thread(target=run, args=("teams", client.my_teams))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+    assert [e.id for e in results["events"]] == [9001, 9002, 9999]
+    assert results["teams"] == [hc.Team(100001, "[AI] ai-agent-of-our-team")]
+    assert stub.inits - before == 1 and client.reconnects == 0
