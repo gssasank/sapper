@@ -537,6 +537,22 @@ class Replies:
     def _parse_team_solves(self, payload) -> TeamSolves:
         row = self.mapping.rows["team_solves"]
         ids, named = set(), {}
+        parts = row.get("list", "").split("[].")
+
+        def walk(value, path: str, rest: list) -> None:  # every level a list of objects, nothing dropped silently
+            if not isinstance(value, list):
+                raise self._mismatch("team_solves", path, "a list", value)
+            for i, entry in enumerate(value):
+                if not isinstance(entry, dict):
+                    raise self._mismatch("team_solves", f"{path}[{i}]", "an object", entry)
+                if rest:
+                    walk(_lookup(entry, rest[0]), f"{path}[{i}].{rest[0]}", rest[1:])
+
+        try:
+            walk(_lookup(payload, parts[0]) if parts[0] else payload, parts[0], parts[1:])
+        except ReplyMismatch as error:
+            self._reply_seen("team_solves", str(error))
+            raise
         items = self._list("team_solves", payload)
         for i, item in enumerate(items):  # the flag gate reconciles unknown results through these: strictly
             for ours, kind, good in (("htb_id", "an id", _usable_id),

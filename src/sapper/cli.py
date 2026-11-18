@@ -323,8 +323,11 @@ def _htb_preflight(args) -> int:
         overrides = json.loads((root / config.OVERRIDES_FILE).read_text()) if (root / config.OVERRIDES_FILE).is_file() else {}
         queue = config.load(None, overrides).queue
         print(f"spawn {args.spawn}: start, wait until ready (at most {queue.container_ready_s}s), connect, stop")
-        result = preflight.spawn(client, htb_id, ready_s=queue.container_ready_s, poll_s=queue.container_poll_s,
-                                 report=lambda check: print(check.line(), flush=True))
+        try:
+            result = preflight.spawn(client, htb_id, ready_s=queue.container_ready_s, poll_s=queue.container_poll_s,
+                                     report=lambda check: print(check.line(), flush=True))
+        except KeyboardInterrupt:  # it left before saying whether the stop completed: assume it did not
+            result = {"passed": False, "stopped": False, "interrupted": True}
         print("spawn: ok" if result["passed"] else "spawn: FAILED")
         if result["stopped"] is False:
             print(f"WARNING: the container of {args.spawn} may be left running: stop it with "

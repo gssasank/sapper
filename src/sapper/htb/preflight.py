@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import mapping as mapping_mod
-from .client import HTBError, ReplyMismatch
+from .client import HTBError, ReplyMismatch, Unavailable
 
 # A failure of one of these keeps the controller's queue paused (the queue needs them to pick and run a challenge).
 HOLD = ("details", "team_solves", "my_teams", "container_status")
@@ -75,16 +75,31 @@ def _failure(client, error: BaseException) -> str:
     return client.redactor.capped(f"{type(error).__name__}: {error}")
 
 
-def run(client, event_id) -> list[Check]:
-    """The read-only check, one call per method (module docstring)."""
+def run(client, event_id, stop=None) -> list[Check]:
+    """The read-only check, one call per method (module docstring). Once ``stop()`` is true no further call is made
+    (the rest: not checked); when the first call (``tools``) finds HTB not answering at all (``Unavailable``, or the
+    client went down), the others are not made either and fail as "not checked: HTB did not answer"."""
     checks: list[Check] = []
+    halted: list[str] = []
+
+    def skipped() -> tuple | None:
+        """``(ok, detail)`` when no call may be made now, else None."""
+        if stop is not None and stop():
+            return None, "not checked: stopped"
+        return (False, halted[0]) if halted else None
 
     def call(method: str, function, judge):
-        """``function()``'s value (None when it raised); ``judge(value)`` → ``(problem | None, detail)``."""
+        """``function()``'s value (None when it raised or was not made); ``judge(value)`` → ``(problem | None,
+        detail)``."""
+        if (why := skipped()) is not None:
+            checks.append(Check(method, why[0], why[1], _verified(client, method)))
+            return None
         try:
             value = function()
         except Exception as error:  # noqa: BLE001 - every failure is a FAIL line, never a crash
             checks.append(Check(method, False, _failure(client, error), _verified(client, method)))
+            if method == "tools" and (isinstance(error, Unavailable) or getattr(client, "state", None) == "down"):
+                halted.append("not checked: HTB did not answer")
             return None
         problem, detail = judge(value)
         checks.append(Check(method, problem is None, problem or detail, _verified(client, method)))
@@ -113,10 +128,14 @@ def run(client, event_id) -> list[Check]:
     call("all_solves", lambda: client.all_solves(event_id), lambda s: (None, f"{len(s)} solve(s)"))
     challenges = details.challenges if details is not None else None
     for method, pick, ask, judge in (
-            ("challenge_solves", lambda c: True, client.challenge_solves, lambda n: (None, f"{n} solve(s)")),
+            ("challenge_solves", lambda c: True, client.challenge_solves, lambda n: (
+                (None, f"{n} solve(s)") if n is not None else ("no list of solves in the reply", ""))),
             ("container_status", lambda c: c.has_container is True, client.container_status, lambda s: (
                 None, "ready" if s.target else "not running" if (s.state or "") == "stopped" else
                 f"status {s.state}"))):
+        if (why := skipped()) is not None:
+            checks.append(Check(method, why[0], why[1], _verified(client, method)))
+            continue
         if challenges is None:
             checks.append(Check(method, False, "not checked: details failed", _verified(client, method)))
             continue
@@ -196,11 +215,19 @@ def spawn(client, htb_id, *, ready_s: float, poll_s: float, report, clock=time.m
         report(Check("container_start", False, str(error), _verified(client, "container_start")))
     finally:
         if sent:  # whatever happened after the start was sent (a failure, Ctrl-C): stop what may run
-            try:
-                client.container_stop(htb_id)
-                stopped = True
-                report(Check("container_stop", True, "stopped", _verified(client, "container_stop")))
-            except Exception as error:  # noqa: BLE001 - reported; the caller says a container may be left running
-                stopped = False
-                report(Check("container_stop", False, _failure(client, error), _verified(client, "container_stop")))
+            stopped = False
+            for last_try in (False, True):  # a Ctrl-C during the stop: the stop is tried once more
+                try:
+                    client.container_stop(htb_id)
+                    stopped = True
+                    report(Check("container_stop", True, "stopped", _verified(client, "container_stop")))
+                    break
+                except KeyboardInterrupt:
+                    interrupted = True
+                    if last_try:
+                        report(Check("container_stop", False, "interrupted (Ctrl-C) twice",
+                                     _verified(client, "container_stop")))
+                except Exception as error:  # noqa: BLE001 - reported; the caller says a container may be left running
+                    report(Check("container_stop", False, _failure(client, error), _verified(client, "container_stop")))
+                    break
     return {"passed": passed and stopped is True, "stopped": stopped, "interrupted": interrupted}

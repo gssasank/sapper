@@ -3414,12 +3414,15 @@ def test_a_failed_start_up_check_holds_the_queue_until_resume_passes(env):
     tile = next(t for t in alarms(c) if t["key"] == "attempts_blocked")
     assert "team_solves" in tile["reason"]
     assert "BLOCKED: the start-up check of HTB's replies failed (team_solves)" in env.call("status")["message"]
-    refused = env.call("queue", action="resume")
-    assert not refused["ok"] and refused["message"].startswith("not resumed: the start-up check")
+    asked = len(fake.calls(env.fake_path, "team_solves"))
+    resumed = env.call("queue", action="resume")  # the driver checks again at once; it still fails: still held
+    assert resumed["ok"] and "running again now" in resumed["message"]
+    wait_for(lambda: len(fake.calls(env.fake_path, "team_solves")) > asked, 20, "the driver's check")
+    time.sleep(0.5)
+    assert c._preflight_hold and not env.ledger("turn_started")
     fake.set_reply(env.fake_path, "team_solves", None)
-    resumed = env.call("queue", action="resume")
-    assert resumed["ok"] and "passed" in resumed["message"]
-    wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the queue to run once the check passed")
+    assert env.call("queue", action="resume")["ok"]
+    wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the queue to run once the driver's check passed")
     assert not snapshot(c)["controller"]["blocked"]
 
 
@@ -3438,7 +3441,7 @@ def test_a_failed_scores_check_alerts_but_does_not_hold(env, monkeypatch):
     c = env.controller()
     checks_ = [preflight.Check("details", True, "1 challenge(s)", True),
                preflight.Check("scores", False, "scores: HTB upstream error 500", True)]
-    monkeypatch.setattr(ctl.preflight_mod, "run", lambda client, event_id: checks_)
+    monkeypatch.setattr(ctl.preflight_mod, "run", lambda client, event_id, stop=None: checks_)
     assert c._preflight_check() is None and c._preflight_hold is None
     assert env.events("htb_error")[-1]["text"] == "preflight: scores: scores: HTB upstream error 500"
     assert env.events("preflight")[-1]["data"] == {"ok": False, "failed": "scores", "held": False}
@@ -3548,3 +3551,65 @@ def test_the_start_up_hold_lifts_by_itself_and_a_repeated_failure_is_logged_once
     assert len(checks_) == 2 and checks_[-1]["data"]["ok"] and "the queue hold is lifted" in checks_[-1]["text"]
     assert not snapshot(c)["controller"]["blocked"]
     assert not (env.event_dir / "commands.jsonl").exists()  # no owner command was needed
+
+
+def _bare_controller(env, monkeypatch):
+    short_reach(monkeypatch)
+    launched = []
+    monkeypatch.setattr(ctl, "run_attempt", lambda **kwargs: launched.append(kwargs) or {})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("sample-challenge", category="web", htb_id=20001, has_container=True, source="htb")
+    turn = Turn("sample-challenge", 0, time.time(), 60, ["solve"])
+    c.current = turn
+    return c, turn, launched
+
+
+def test_a_target_cleared_after_its_check_launches_no_worker(env, monkeypatch):
+    c, turn, launched = _bare_controller(env, monkeypatch)
+    c._new_instance("sample-challenge", f"127.0.0.1:{env.listener.port}", "owner")
+    checked = c._launch_target
+
+    def check_then_owner_stop(cid):  # an owner `container stop` lands right after the connection test passed
+        why = checked(cid)
+        c._clear_target(cid)
+        return why
+
+    c._launch_target = check_then_owner_stop
+    assert c._attempt(turn, "solve", "queue", None, None) == ("end", "no_target", False)
+    assert launched == [] and "cleared or changed after the connection test" in env.events("htb_error")[-1]["text"]
+
+
+def test_a_stop_at_the_first_look_is_final_and_never_skips_the_check(env, monkeypatch):
+    c, turn, launched = _bare_controller(env, monkeypatch)  # no target at all
+    looks = iter(["timeout"])  # the first look says the box is over; an owner extend lands before the second
+
+    def stop_reason(attempt_id, cid, deadline=None, turn=None):
+        return next(looks, None)
+
+    c._stop_reason = stop_reason
+    assert c._attempt(turn, "solve", "queue", None, None) == ("end", "timeout", False)
+    assert launched == []
+
+
+def test_queue_resume_never_waits_for_the_check(env, monkeypatch):
+    env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
+    fake.set_reply(env.fake_path, "team_solves", {"challenge_categories": [
+        {"id": 2, "name": "Web", "solved_challenges": [{"isOwned": True}]}]})
+    c = env.serve()
+    wait_for(lambda: c._preflight_hold, 20, "the hold")
+    entered, release, real_run = threading.Event(), threading.Event(), ctl.preflight_mod.run
+
+    def slow(client, event_id, stop=None):  # HTB is slow: the check takes as long as the test wants
+        entered.set()
+        release.wait(30)
+        return real_run(client, event_id, stop=stop)
+
+    monkeypatch.setattr(ctl.preflight_mod, "run", slow)
+    began = time.monotonic()
+    reply = env.call("queue", action="resume")
+    assert reply["ok"] and "running again now" in reply["message"] and time.monotonic() - began < 5
+    assert entered.wait(10)  # the driver checks at once
+    assert env.call("status")["ok"]  # other commands answer meanwhile
+    fake.set_reply(env.fake_path, "team_solves", None)
+    release.set()
+    wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the queue to run once the driver's check passed")

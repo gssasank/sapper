@@ -1651,3 +1651,84 @@ def test_preflight_read_only_part_never_calls_an_effect_on_the_fake(spawn_env, c
     methods = {c["method"] for c in fake.calls(spawn_env["state"])}
     assert not methods & {"container_start", "container_stop", "submit", "download"}
     print(capsys.readouterr().out, file=sys.stderr)  # the example output for the report
+
+
+def test_team_solves_structure_is_checked_before_flattening():
+    """A category whose solved list is missing, null or not a list, or an entry that is not an object, is a mismatch
+    naming the path, never "nothing solved" (the flag gate reconciles unknown submissions through this reply)."""
+    p = parser()
+    cases = [(lambda r: r["challenge_categories"][0].pop("solved_challenges"),
+              "challenge_categories[0].solved_challenges: expected a list, got missing"),
+             (lambda r: r["challenge_categories"][0].__setitem__("solved_challenges", None),
+              "challenge_categories[0].solved_challenges: expected a list, got null"),
+             (lambda r: r["challenge_categories"][0].__setitem__("solved_challenges", {"id": 1}),
+              "challenge_categories[0].solved_challenges: expected a list, got object"),
+             (lambda r: r["challenge_categories"][0]["solved_challenges"].append(7),
+              "challenge_categories[0].solved_challenges[{n}]: expected an object, got int"),
+             (lambda r: r["challenge_categories"].append("x"), "challenge_categories[{m}]: expected an object, got string"),
+             (lambda r: r.__setitem__("challenge_categories", None), "challenge_categories: expected a list, got null")]
+    for change, tail in cases:
+        payload = copy.deepcopy(recorded("team_solves"))
+        n, m = len(payload["challenge_categories"][0]["solved_challenges"]), len(payload["challenge_categories"])
+        change(payload)
+        with pytest.raises(hc.ReplyMismatch) as caught:
+            p._parse_team_solves(payload)
+        assert str(caught.value).endswith(tail.format(n=n, m=m)), str(caught.value)
+
+
+def test_preflight_run_stops_early(spawn_env):
+    client = fake.FakeClient(spawn_env["state"])
+    asked = iter([False] + [True] * 50)  # the shutdown begins after the first call
+    checks = preflight.run(client, 9999, stop=lambda: next(asked))
+    assert [c.method for c in checks if c.ok is True] == ["tools"]
+    assert all((c.ok, c.detail) == (None, "not checked: stopped") for c in checks[1:-1])
+    assert [c["method"] for c in fake.calls(spawn_env["state"])] == ["tools"]
+    fake.set_knob(spawn_env["state"], "down", 1)  # HTB does not answer the first call (only that one would fail)
+    before = len(fake.calls(spawn_env["state"]))
+    checks = preflight.run(fake.FakeClient(spawn_env["state"]), 9999)
+    assert checks[0].ok is False and "HTB unreachable" in checks[0].detail
+    assert all((c.ok, c.detail) == (False, "not checked: HTB did not answer") for c in checks[1:-1])
+    assert len(fake.calls(spawn_env["state"])) == before  # one failed call, not nine
+
+
+def test_preflight_spawn_retries_the_stop_after_a_ctrl_c(spawn_env, monkeypatch, capsys):
+    real_stop, tries = fake.FakeClient.container_stop, []
+
+    def stop_interrupted_once(self, htb_id):
+        tries.append(htb_id)
+        if len(tries) == 1:
+            raise KeyboardInterrupt
+        return real_stop(self, htb_id)
+
+    monkeypatch.setattr(fake.FakeClient, "container_stop", stop_interrupted_once)
+    seen = []
+    result = preflight.spawn(fake.FakeClient(spawn_env["state"]), 20001, ready_s=5, poll_s=0.05, report=seen.append)
+    assert result == {"passed": True, "stopped": True, "interrupted": True} and len(tries) == 2
+    assert json.loads(spawn_env["state"].read_text())["containers"] == {}
+
+    def always_interrupted(self, htb_id):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(fake.FakeClient, "container_stop", always_interrupted)
+    seen = []
+    result = preflight.spawn(fake.FakeClient(spawn_env["state"]), 20001, ready_s=5, poll_s=0.05, report=seen.append)
+    assert result["stopped"] is False and (seen[-1].method, seen[-1].detail) == ("container_stop",
+                                                                                  "interrupted (Ctrl-C) twice")
+
+    def interrupted_spawn(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(preflight, "spawn", interrupted_spawn)
+    assert cli.main(["htb", "preflight", "--event", "example", "--spawn", "sample-challenge"]) == 130
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("WARNING: the container of sample-challenge may be left running")
+
+
+def test_preflight_fails_challenge_solves_without_a_count(stubs):
+    def retrieve_ctf_solves_for_challenge(challenge_id: int):
+        return json.dumps({"message": "no list here"})
+
+    stub = stubs(default_tools(extra={"retrieve_ctf_solves_for_challenge": retrieve_ctf_solves_for_challenge}))
+    event_id = recorded("details")["id"]
+    checks = {c.method: c for c in preflight.run(real(stub.url, event_id=event_id), event_id)}
+    assert (checks["challenge_solves"].ok, checks["challenge_solves"].detail) == (False, "no list of solves in the reply")
