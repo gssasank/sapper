@@ -221,6 +221,7 @@ HEARTBEAT_S = 2.0
 MAX_RESUMES = 3
 PREP_BACKOFF_S = 120.0     # a failed download or container start: the challenge waits this long
 DETAILS_EVERY_S = 30.0     # HTB's event details (imports) at most this often
+DETAILS_IDLE_S = 5.0       # ... and this often while no turn runs
 CLIENT_RETRY_S = 60.0      # a client that went down is tried again this often
 CONN_TIMEOUT_S = 10.0
 TURN_GRACE_S = 2.0         # a check given only a deadline (no turn) calls the box over this long after it
@@ -441,7 +442,7 @@ class Controller:
                 raise ControllerError(str(error)) from None
             self.client = client if client is not None else self._make_client()
             self._check_client()
-            self.gate = Gate(self.store, self.client, redactor=self.redactor, on_solved=self._on_gate,
+            self.gate = Gate(self.store, self.client, redactor=self.redactor, on_solved=self._on_solved,
                              on_hold=self._on_gate, clock=clock, **(gate_options or {}))
         except BaseException:
             self._release_lock()
@@ -641,6 +642,10 @@ class Controller:
     def _on_gate(self, _challenge: str) -> None:
         self._dirty.set()
         self._wake.set()
+
+    def _on_solved(self, challenge: str) -> None:
+        self._last_details = float("-inf")  # a solve may unlock challenges: the next tick re-reads details
+        self._on_gate(challenge)
 
     def _public_text(self, text, cid: str | None):
         """``text`` (None stays None) as ``state.json`` may hold it: ``Settings.public_text`` (redacted first, then
@@ -1479,7 +1484,7 @@ class Controller:
     def _refresh_from_htb(self, now: float) -> None:
         if self.store.event.get("htb_event_id") is None or not self._can("details"):
             return
-        if now - self._last_details < DETAILS_EVERY_S:
+        if now - self._last_details < (DETAILS_IDLE_S if self.current is None else DETAILS_EVERY_S):
             return
         self._last_details = now
         refresh = now - self._last_solves >= self.settings.queue.solves_refresh_s
