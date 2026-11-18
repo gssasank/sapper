@@ -484,6 +484,7 @@ class Controller:
         self._preflight_last: tuple | None = None   # the last check's failures (method, detail): logged on a change
         self._preflight_at = float("-inf")          # when the last check ran (monotonic)
         self._mismatch_logged: dict[str, str] = {}  # method -> the reply mismatch text already logged
+        self._reconnects_seen = 0  # the client's reconnects counter at the last htb_reconnected event
         self.current: Turn | None = None
         self.busy: str | None = None                # the challenge whose turn is being prepared or running
         self.active: Attempt | None = None
@@ -557,7 +558,8 @@ class Controller:
 
     def _make_client(self):
         kind = os.environ.get("SAPPER_HTB_CLIENT") or "real"
-        options = {"redactor": self.redactor, "event_id": self.store.event.get("htb_event_id")}
+        options = {"redactor": self.redactor, "event_id": self.store.event.get("htb_event_id"),
+                   "keep_session": self.settings.keep_session}
         if kind == "fake" and os.environ.get("SAPPER_HTB_TOKEN_FILE"):
             try:  # a drill's canary token, so the fake's reflect_secrets proves it never leaks
                 options["token"] = read_token()
@@ -1215,6 +1217,11 @@ class Controller:
         for method in [m for m in self._mismatch_logged if m not in current]:
             del self._mismatch_logged[method]
             self._event("htb_client", text=f"{method}: HTB's reply fits the mapping again", method=method)
+        reconnects = getattr(self.client, "reconnects", 0)
+        if reconnects > self._reconnects_seen:
+            self._reconnects_seen = reconnects
+            self._event("htb_reconnected", text=f"HTB session dropped after an error; call retried on a fresh one "
+                        f"({reconnects} so far)", reconnects=reconnects)
 
     def _heartbeat(self) -> None:
         last, seen = float("-inf"), -1

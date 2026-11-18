@@ -3554,6 +3554,15 @@ def test_a_reply_mismatch_ends_a_container_start_at_once(env):
     assert len([e for e in env.events("htb_error") if e["data"].get("reply_mismatch")]) == 1
 
 
+
+def test_a_grown_reconnect_count_is_one_event(env):
+    c = env.controller()
+    for count in (0, 2, 2, 2):
+        c.client.reconnects = count
+        c._note_reply_mismatches()
+    events = env.events("htb_reconnected")
+    assert len(events) == 1 and events[0]["data"]["reconnects"] == 2
+
 def test_a_reply_mismatch_at_restart_never_clears_a_target(env):
     env.add_htb(20001, "Sample Challenge", "web", container=True, files=False)
     store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
