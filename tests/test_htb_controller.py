@@ -50,7 +50,10 @@ CHAINS = {"web": ["solve"], "wrong": ["wrong3"], "idle": ["idle-a", "idle-b"], "
 BASE = {"submit_mode": "auto", "auto_failover": True, "auto_resume": True, "spacing_s": 0, "wait_s": 5,
         "wrong_cap": 3, "wrong_ceiling": 5, "candidates_per_attempt": 10}
 QUEUE = {"enabled": True, "time_box_s": 30, "max_turns_per_challenge": 1, "solves_refresh_s": 600,
-         "auto_import": True}
+         "auto_import": True,
+         # the start-up check of HTB's replies makes its own client calls, which would interleave with tests that
+         # count, order or hold calls: off here (every write_settings merges over this), on in the tests about it
+         "preflight": False}
 
 
 def toml(value) -> str:
@@ -2309,6 +2312,8 @@ def test_adapter_and_runner_errors_reach_events_and_state_without_internal_names
     c = env.serve(load_adapter=broken)
     assert env.call("challenge_add", id="boom", category="misc")["ok"]
     wait_for(lambda: env.ended("boom"), 30, "the attempt to end")
+    assert env.call("queue", action="pause")["ok"]  # no retry overwrites the note below
+    wait_for(lambda: c.busy is None, 30, "a turn the queue started before the pause to end")
     ended = [e for e in env.events("attempt_ended") if e["challenge"] == "boom"][0]
     assert ended["text"].startswith("attempt on boom (sol-high-fast) ended: error")
     assert ended["text"].endswith("RuntimeError: sol failed to start on sol-high-fast")
@@ -3400,6 +3405,7 @@ def test_an_owner_target_that_refuses_gets_no_turn_from_the_queue_or_start(env, 
 
 
 def test_a_failed_start_up_check_holds_the_queue_until_resume_passes(env):
+    env.write_settings(queue={"preflight": True})  # the start-up check is what this test is about
     env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
     fake.set_reply(env.fake_path, "team_solves", {"challenge_categories": [
         {"id": 2, "name": "Web", "solved_challenges": [{"isOwned": True}]}]})  # a solved item without an id
@@ -3427,6 +3433,7 @@ def test_a_failed_start_up_check_holds_the_queue_until_resume_passes(env):
 
 
 def test_the_owner_override_resumes_a_held_queue_without_the_check(env):
+    env.write_settings(queue={"preflight": True})  # the start-up check is what this test is about
     env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
     fake.set_reply(env.fake_path, "my_teams", [{"name": "example-team"}])  # a team without an id
     c = env.serve()
@@ -3535,6 +3542,7 @@ def test_a_reply_mismatch_at_restart_never_clears_a_target(env):
 
 
 def test_the_start_up_hold_lifts_by_itself_and_a_repeated_failure_is_logged_once(env, monkeypatch):
+    env.write_settings(queue={"preflight": True})  # the start-up check is what this test is about
     monkeypatch.setattr(ctl, "PREFLIGHT_RETRY_S", 0.2)
     env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
     fake.set_reply(env.fake_path, "team_solves", {"challenge_categories": [
@@ -3591,6 +3599,7 @@ def test_a_stop_at_the_first_look_is_final_and_never_skips_the_check(env, monkey
 
 
 def test_queue_resume_never_waits_for_the_check(env, monkeypatch):
+    env.write_settings(queue={"preflight": True})  # the start-up check is what this test is about
     env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
     fake.set_reply(env.fake_path, "team_solves", {"challenge_categories": [
         {"id": 2, "name": "Web", "solved_challenges": [{"isOwned": True}]}]})
