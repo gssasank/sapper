@@ -6,7 +6,9 @@ MCP disabled: every method raises ``Unavailable``). Each client has ``state`` (`
 
 The real adapter uses the ``mcp`` SDK (2.3.0) over Streamable HTTP only, with ``Authorization: Bearer <token>``, a fresh
 session per call (one ``asyncio.run`` each: the controller is threaded), connect 30 s, read 60 s and an overall
-deadline. It calls only the tools named in ``mapping.toml`` (never Join CTF Event) and checks the mapping against
+deadline. With ``keep_session`` (default) every call but ``submit`` and ``tools`` goes, one at a time, through one kept
+session on a background thread's event loop (``_kept``); any error drops it and that call is made once on a fresh
+session. It calls only the tools named in ``mapping.toml`` (never Join CTF Event) and checks the mapping against
 ``tools/list`` before its first call. Every text it raises or returns passes through its ``Redactor``.
 
 ``submit`` never raises: it returns ``SubmitResult`` with ``outcome`` ``correct`` | ``incorrect`` (only on an
@@ -37,6 +39,7 @@ last ``details`` of the event named (``participating_team``), else Get My Teams'
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import http
 import json
 import math
@@ -796,7 +799,8 @@ class RealClient(Replies):
 
     def __init__(self, token: Secret, *, url: str | None = None, mapping: mapping_mod.Mapping | None = None,
                  event_id=None, team_id=None, redactor: Redactor | None = None, connect_s: float = CONNECT_S,
-                 read_s: float = READ_S, deadline_s: float = DEADLINE_S, download_cap: int = DOWNLOAD_CAP):
+                 read_s: float = READ_S, deadline_s: float = DEADLINE_S, download_cap: int = DOWNLOAD_CAP,
+                 keep_session: bool = True):
         self._token = token
         self.url = url or os.environ.get("SAPPER_HTB_MCP_URL") or HTB_MCP_URL
         self.mapping = mapping or mapping_mod.load()
@@ -808,6 +812,8 @@ class RealClient(Replies):
         install_redaction(self.redactor)  # before any transport activity: SDK log records carry tokens and flags
         self.connect_s, self.read_s, self.deadline_s, self.download_cap = connect_s, read_s, deadline_s, download_cap
         self._lock = threading.Lock()
+        self.keep_session, self.reconnects = keep_session, 0   # reconnects: kept sessions dropped on an error
+        self._kept_lock, self._loop, self._keeper = threading.Lock(), None, None
         self._tools: list[dict] | None = None
         self.checks: dict[str, str | None] = dict(self.mapping.disabled)
         self.reply_mismatches: dict[str, str] = {}  # method -> its latest reply's mismatch (Replies._reply_seen)
@@ -827,7 +833,7 @@ class RealClient(Replies):
     # -- transport --
 
     async def _session(self, tool: str | None, arguments: dict | None, phase: dict, responses: list,
-                       prelist: bool = False):
+                       prelist: bool = False, hold=None):
         import httpx2
         from mcp import ClientSession, types
         from mcp.client.streamable_http import streamable_http_client
@@ -858,6 +864,8 @@ class RealClient(Replies):
             async with streamable_http_client(self.url, http_client=http) as (read, write):
                 async with ClientSession(read, write, read_timeout_seconds=self.read_s) as session:
                     await session.initialize()
+                    if hold is not None:  # the kept session: lent to _kept until its task is cancelled
+                        return await hold(session)
                     if tool is None:
                         return await list_all(session)
                     if prelist:  # call_tool lists tools after the reply to check output schemas; do it before send
@@ -866,6 +874,33 @@ class RealClient(Replies):
 
     def _run(self, tool, arguments, phase, responses, prelist: bool = False):
         return asyncio.run(asyncio.wait_for(self._session(tool, arguments, phase, responses, prelist), self.deadline_s))
+
+    def _kept(self, tool, arguments, responses):
+        """The call on the kept session (opened on first use); on any error the session is dropped (its task
+        cancelled), ``reconnects`` grows and the call is made once on a fresh session."""
+        with self._kept_lock:
+            try:
+                if self._loop is None:
+                    self._loop = asyncio.new_event_loop()
+                    threading.Thread(target=self._loop.run_forever, name="htb-session", daemon=True).start()
+                if self._keeper is None:
+                    ready = concurrent.futures.Future()
+
+                    async def hold(session):
+                        ready.set_result(session)
+                        await asyncio.Event().wait()
+                    opened = self._session(None, None, {}, [], hold=hold)
+                    self._keeper = asyncio.run_coroutine_threadsafe(opened, self._loop)
+                    self._keeper.add_done_callback(lambda _done: ready.cancel())  # failed to open (or dropped)
+                    self._session_kept = ready.result(self.deadline_s)
+                call = asyncio.wait_for(self._session_kept.call_tool(tool, arguments), self.deadline_s)
+                return asyncio.run_coroutine_threadsafe(call, self._loop).result()
+            except (Exception, asyncio.CancelledError):
+                if self._keeper is not None:
+                    self._keeper.cancel()
+                self._keeper = None
+                self.reconnects += 1
+        return self._run(tool, arguments, {}, responses)
 
     def _describe(self, error: BaseException, responses: list) -> str:
         leaves, stack = [], [error]
@@ -1007,7 +1042,10 @@ class RealClient(Replies):
         arguments = self._arguments(method, values)
         responses: list = []
         try:
-            result = self._run(row["tool"], arguments, {}, responses)
+            if self.keep_session:
+                result = self._kept(row["tool"], arguments, responses)
+            else:
+                result = self._run(row["tool"], arguments, {}, responses)
         except (Exception, asyncio.CancelledError) as error:
             retry = next((retry_after_seconds(r) for _m, s, r in reversed(responses) if r), None)
             raise HTBError(self._describe(error, responses), retry) from None

@@ -57,9 +57,9 @@ KIT_OPTION_KEYS = ("eager_mcp", "mcp_instructions", "instructions", "record_prog
 # Top-level keys and their types; every one but `context` may be overridden.
 SCALARS = {"submit_mode": str, "auto_failover": bool, "auto_resume": bool, "flag_regex": str, "spacing_s": float,
            "wait_s": float, "wrong_cap": int, "wrong_ceiling": int, "candidates_per_attempt": int,
-           "starts_at": float, "ends_at": float, "scoreboard_refresh_s": int}
+           "starts_at": float, "ends_at": float, "scoreboard_refresh_s": int, "keep_session": bool}
 OPTIONAL = ("starts_at", "ends_at")  # may be null
-DEFAULTS = {"scoreboard_refresh_s": 180}  # used when the file leaves the key out
+DEFAULTS = {"scoreboard_refresh_s": 180, "keep_session": True}  # used when the file leaves the key out
 SCOREBOARD_REFRESH = (120, 300)  # scoreboard_refresh_s: seconds in this range, or 0 = no scoreboard file
 QUEUE = {"enabled": bool, "time_box_s": int, "max_turns_per_challenge": int, "solves_refresh_s": int,
          "auto_import": bool, "box_s": dict, "extend_s": int, "progress_window_s": int, "max_extensions": int,
@@ -214,6 +214,7 @@ class Settings:
     starts_at: float | None
     ends_at: float | None
     scoreboard_refresh_s: int
+    keep_session: bool                     # the HTB client keeps one MCP session for calls but submit (client.py)
     context: str
     queue: Queue
     lanes: dict[str, dict]                 # lane name -> evaluate.load_lanes's definition
