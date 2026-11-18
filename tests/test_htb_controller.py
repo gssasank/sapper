@@ -1862,6 +1862,185 @@ def test_a_kept_container_is_stopped_when_the_queue_then_picks_something_else(en
     c.shutdown()
 
 
+# ---------------------------------------------------------------- preparing the next challenge (queue.prepare_next)
+
+
+def held_adapter(release: threading.Event, challenge: str):
+    """The fake adapter, but a worker on ``challenge`` waits for ``release`` first (its turn runs until the test lets
+    it solve), so the next challenge's preparation happens during that turn."""
+    class Held(FakeAdapter):
+        def run(self, spec, stop):
+            if f"-{challenge}-" in spec.attempt_id:
+                release.wait(30)
+            return super().run(spec, stop)
+    return lambda _agent: Held()
+
+
+def two_boxes(env, prepare_next=True, many=True):
+    env.write_settings(queue={"prepare_next": prepare_next})
+    env.add_htb(801, "Alpha", "web", solves=90, container=True, files=False)
+    env.add_htb(802, "Beta", "web", solves=10, container=True, files=False)
+    if many:
+        data = json.loads(env.fake_path.read_text())
+        env.fake_path.write_text(json.dumps({**data, "many_containers": True}))
+
+
+def prepare_events(env, action=None, challenge=None):
+    return [e for e in env.events("prepare") if (action is None or e["data"].get("action") == action)
+            and (challenge is None or e["challenge"] == challenge)]
+
+
+def starts(env, htb_id=None):
+    return [x for x in fake.calls(env.fake_path, "container_start") if htb_id is None or x["args"]["htb_id"] == htb_id]
+
+
+def test_the_next_challenge_is_prepared_during_a_turn_and_used_at_once(env):
+    two_boxes(env)
+    release = threading.Event()
+    c = env.serve(load_adapter=held_adapter(release, "alpha"))
+    wait_for(lambda: prepare_events(env, "prepared", "beta"), 30, "beta prepared")
+    assert not env.ledger("turn_ended") and env.ledger("turn_started", "alpha")  # during alpha's turn
+    assert [x["args"]["htb_id"] for x in starts(env)] == [801, 802] and c.container_running["beta"]
+    release.set()
+    wait_for(lambda: c.gate.is_solved("beta"), 60, "beta solved")
+    assert len(starts(env)) == 2  # beta's turn started no container of its own
+    assert prepare_events(env, "used", "beta") and not prepare_events(env, "discarded")
+    ended, started = env.ledger("turn_ended", "alpha")[0], env.ledger("turn_started", "beta")[0]
+    assert ended["reason"] == "solved" and started["container_reused"] and started["at"] - ended["at"] < 2
+    wait_for(lambda: [x for x in fake.calls(env.fake_path, "container_stop") if x["args"]["htb_id"] == 801], 10,
+             "alpha's container stopped")
+    wait_for(lambda: not c.container_running.get("alpha"), 10, "alpha's container recorded as stopped")
+    c.shutdown()
+
+
+def test_a_challenge_released_during_a_turn_is_imported_and_prepared_in_it(env, monkeypatch):
+    monkeypatch.setattr(ctl, "DETAILS_EVERY_S", 0.5)
+    env.write_settings(queue={"prepare_next": True})
+    env.add_htb(801, "Alpha", "web", solves=90, container=True, files=False)
+    data = json.loads(env.fake_path.read_text())
+    env.fake_path.write_text(json.dumps({**data, "many_containers": True}))
+    release = threading.Event()
+    c = env.serve(load_adapter=held_adapter(release, "alpha"))
+    wait_for(lambda: c.active is not None and c.active.challenge == "alpha", 30, "alpha's attempt")
+    env.add_htb(803, "Gamma", "web", solves=5, container=True, files=False)  # HTB releases it now
+    wait_for(lambda: prepare_events(env, "prepared", "gamma"), 30, "gamma imported and prepared")
+    assert c.store.challenge("gamma") and not env.ledger("turn_ended")
+    assert [x["args"]["htb_id"] for x in starts(env)] == [801, 803]
+    release.set()
+    c.shutdown()
+
+
+def test_the_turn_after_a_solve_waits_for_a_details_read_in_flight_and_reads_again(env, monkeypatch):
+    monkeypatch.setattr(ctl, "DETAILS_EVERY_S", 0.5)
+    two_boxes(env)
+    release, armed, entered, came, go = (threading.Event() for _ in range(5))
+    c = env.serve(load_adapter=held_adapter(release, "alpha"))
+    wait_for(lambda: prepare_events(env, "prepared", "beta"), 30, "beta prepared")
+    original, lock = c._import, c._refresh_lock
+
+    def held_import(*args, **kwargs):  # the prepare thread's read returns, then stays in flight until `go`
+        result = original(*args, **kwargs)
+        if armed.is_set() and threading.current_thread().name == "htb-prepare-next" and not entered.is_set():
+            entered.set()
+            go.wait(30)
+        return result
+
+    class Spy:  # the driver's call for the lock is seen while that read is in flight
+        def acquire(self, blocking=True):
+            if entered.is_set() and threading.current_thread().name != "htb-prepare-next":
+                came.set()
+            return lock.acquire(blocking=blocking)
+
+        def release(self):
+            lock.release()
+    monkeypatch.setattr(c, "_import", held_import)
+    monkeypatch.setattr(c, "_refresh_lock", Spy())
+    armed.set()
+    wait_for(entered.is_set, 30, "a details read in flight on the prepare thread")
+    env.add_htb(803, "Gamma", "web", solves=50, container=True, files=False)  # alpha's solve unlocks it
+    release.set()
+    wait_for(came.is_set, 30, "the driver's refresh after alpha's solve")
+    go.set()
+    wait_for(lambda: len(env.ledger("turn_started")) >= 2, 60, "the next turn")
+    assert env.ledger("turn_started")[1]["challenge"] == "gamma"
+    c.shutdown()
+
+
+def test_a_refused_preparation_turns_preparing_off_and_the_next_turn_sets_up_as_before(env):
+    two_boxes(env, many=False)  # the fake runs one container at a time: beta's start is refused
+    release = threading.Event()
+    c = env.serve(load_adapter=held_adapter(release, "alpha"))
+    wait_for(lambda: prepare_events(env, "discarded", "beta"), 30, "the refused preparation")
+    assert c._prepare_off and c._prepared is None and ("target", "beta") not in c._backoff
+    assert not c.container_running.get("beta") and len(starts(env, 802)) == 1
+    release.set()
+    wait_for(lambda: c.gate.is_solved("beta"), 60, "beta solved")
+    assert len(starts(env, 802)) == 2 and not env.ledger("turn_started", "beta")[0]["container_reused"]
+    assert len(prepare_events(env)) == 1  # one event; nothing prepared in beta's turn
+    stop_alpha = next(x for x in fake.calls(env.fake_path, "container_stop") if x["args"]["htb_id"] == 801)
+    assert stop_alpha["at"] <= starts(env, 802)[1]["at"]  # alpha stopped before beta's own start, as before
+    c.shutdown()
+
+
+@pytest.mark.parametrize("how", ["pause", "pin"])
+def test_a_prepared_challenge_the_queue_does_not_pick_is_stopped(env, how):
+    two_boxes(env)
+    release = threading.Event()
+    c = env.serve(load_adapter=held_adapter(release, "alpha"))
+    wait_for(lambda: prepare_events(env, "prepared", "beta"), 30, "beta prepared")
+    if how == "pin":
+        assert env.call("challenge_add", id="third", category="web")["ok"]
+        assert env.call("queue", action="pin", challenge="third")["ok"]
+    else:
+        assert env.call("queue", action="pause")["ok"]
+    release.set()
+    discarded = wait_for(lambda: prepare_events(env, "discarded", "beta"), 30, "beta discarded")
+    assert ("the queue picked third" if how == "pin" else "the queue picked nothing") in discarded[0]["text"]
+    assert [x for x in fake.calls(env.fake_path, "container_stop") if x["args"]["htb_id"] == 802]
+    assert not prepare_events(env, "used")
+    if how == "pin":  # (during its turn beta may be prepared again: a new container)
+        wait_for(lambda: env.ledger("turn_started", "third"), 30, "the pinned challenge's turn")
+    else:
+        assert not c.container_running.get("beta") and not env.ledger("turn_started", "beta")
+    c.shutdown()
+
+
+def test_a_prepared_target_that_stops_answering_is_discarded_and_set_up_again(env, monkeypatch):
+    monkeypatch.setattr(ctl, "REACH_WAIT_S", 0.5)
+    two_boxes(env)
+    release = threading.Event()
+    c = env.serve(load_adapter=held_adapter(release, "alpha"))
+    wait_for(lambda: prepare_events(env, "prepared", "beta"), 30, "beta prepared")
+    fresh = Listener()  # beta's next container answers here; the prepared one's port closes
+    try:
+        data = json.loads(env.fake_path.read_text())
+        env.fake_path.write_text(json.dumps({**data, "target_port": fresh.port}))
+        env.listener.close()
+        release.set()
+        discarded = wait_for(lambda: prepare_events(env, "discarded", "beta"), 30, "beta discarded")
+        assert "accepted no TCP connection" in discarded[0]["text"]
+        wait_for(lambda: c.gate.is_solved("beta"), 60, "beta solved on a new container")
+        assert len(starts(env, 802)) == 2 and not env.ledger("turn_started", "beta")[0]["container_reused"]
+        assert c.targets.get("beta") is None or c.targets["beta"].endswith(f":{fresh.port}")
+        c.shutdown()
+    finally:
+        fresh.close()
+
+
+def test_with_prepare_next_off_no_second_container_starts_during_a_turn(env):
+    two_boxes(env, prepare_next=False)
+    release = threading.Event()
+    c = env.serve(load_adapter=held_adapter(release, "alpha"))
+    wait_for(lambda: c.active is not None and c.active.challenge == "alpha", 30, "alpha's attempt")
+    time.sleep(1.5)  # an absence: the preparation would have started by now (it begins as the turn starts)
+    assert [x["args"]["htb_id"] for x in starts(env)] == [801] and not prepare_events(env)
+    release.set()
+    wait_for(lambda: c.gate.is_solved("beta"), 60, "beta solved")
+    stop_alpha = next(x for x in fake.calls(env.fake_path, "container_stop") if x["args"]["htb_id"] == 801)
+    assert stop_alpha["at"] <= starts(env, 802)[0]["at"] and not prepare_events(env)
+    c.shutdown()
+
+
 def test_owner_difficulty_and_extend_move_the_running_box(env):
     env.write_settings(queue={"time_box_s": 30, "box_s": {"hard": 600}})
     c = env.serve()

@@ -25,7 +25,7 @@ team solves list every category or only those with a solve. A challenge in ``sol
 The event may carry ``ai_usage_policy`` (default ``agentic_ai``), ``status``, ``starts_at`` and ``ends_at``. ``all_solves`` lists every team's solves
 (``team_id``, ``team_name``, ``challenge_id``, ``challenge_name``, ``at``);
 a correct submit adds our team's (the client's ``team_id``, else the first of ``teams``). ``files`` is a folder (relative to the state file) whose regular files a download copies. One container runs at a
-time; its target is ``target_host`` (default 127.0.0.1) and ``target_port`` when set (a test's listener), else a
+time (``many_containers: true``: any number); its target is ``target_host`` (default 127.0.0.1) and ``target_port`` when set (a test's listener), else a
 made-up port. ``replies`` ({method: raw payload}) makes ``details``, ``team_solves``, ``my_teams`` or
 ``container_status`` answer that payload as it is (``set_reply``), for replies HTB might send. ``calls`` records every
 call HTB "received" (method, arguments; a flag only as its SHA-256). Every string a method returns passes through the
@@ -381,7 +381,7 @@ class FakeClient(Replies):
             if not challenge.get("has_container"):
                 raise HTBError(f"challenge {htb_id} has no container (fake)")
             others = [k for k, v in state["containers"].items() if k != str(htb_id) and v.get("state") == "running"]
-            if others:
+            if others and not state.get("many_containers"):
                 raise HTBError(f"another container is running (challenge {others[0]}); stop it first (fake)")
             port = state.get("target_port") or 30000 + len(state["calls"]) % 30000
             state["containers"][str(htb_id)] = {"state": "running", "polls": 0,

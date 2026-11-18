@@ -49,6 +49,9 @@ helpers_off = []
 # next lane of the chain. Only while at least continue_min_left_s of the box is left (0 = whenever any time is left).
 max_continues = 2             # 0 = off: an early exit ends the turn
 continue_min_left_s = 300
+# While a turn runs, the queue's next challenge gets its files and container, so its turn starts at once (false: each
+# challenge is set up when its turn comes; a failed preparation also turns it off for the rest of the controller's run).
+prepare_next = true
 
 [[lane]]
 name = "mythos-medium"
