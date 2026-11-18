@@ -83,8 +83,19 @@ details are imported (``auto_import``; solves and points refreshed at most every
 files are downloaded and the container is started (a new instance: ``TARGET`` rewritten, queued flags of the old one
 held ``stale_instance``). HTB's start names no target: the status is asked until ``ready`` (``_start_container``,
 ``queue.container_poll_s`` / ``container_ready_s``), a container already running is adopted, and one never ready is
-stopped again (the preparation failed: ``PREP_BACKOFF_S``, not a used turn). A container or files flag HTB's details
-leave unknown keeps the challenge out (``no_target`` / ``no_files``, an ``htb_unknown`` event). A challenge's category
+stopped again (the preparation failed: ``PREP_BACKOFF_S``, not a used turn). A ready container whose target accepts
+no TCP connection (first port, every ``REACH_EVERY_S`` for at most ``REACH_WAIT_S``) is stopped the same way. **No blind
+worker**: a challenge HTB says has an instance (or leaves that unknown) gets no worker session unless its target is
+non-empty and accepted a TCP connection just before the launch (``_launch_target``, checked before a new turn and in
+``_attempt``, the one place every worker start goes through); else an ``htb_error``, the challenge shows
+``skip_reason`` ``no_target`` until a start or launch works again (``_no_target``) and the queue moves on. A container or
+files flag HTB's details leave unknown keeps the challenge out (``no_target`` / ``no_files``, an ``htb_unknown`` and an
+``htb_error`` event). A reply that does not fit what the controller relies on (``client.ReplyMismatch``) gives one
+``htb_error`` per distinct text and shows the client as ``mapping_mismatch`` until a later reply of that method passes;
+in a container start it fails the start at once. **Start-up check**: before the first queue turn the driver runs
+``preflight.run`` (unless ``queue.preflight`` is false); a failure of ``details``, ``team_solves``, ``my_teams`` or
+``container_status`` holds the queue (``blocked`` in the state): the driver runs the check again every
+``PREFLIGHT_RETRY_S``, and at once after ``queue resume``, and lifts the hold when it passes). A challenge's category
 is the owner's ``category``, else a name HTB's team solves or all solves gave (``categories.json``), else
 mapping.toml's fallback for its category id, else misc (``_category``); a turn keeps the category it started with. When only cooldowns block, the queue waits for the earliest reset (``queue_waiting``) and
 goes on by itself; when nothing is eligible it is ``idle`` (``queue_idle``); it starts nothing at or after
@@ -196,7 +207,8 @@ from .. import agents, evaluate, paths, procs, prompt
 from ..agents.claude import SUBAGENTS_ENV
 from ..runner import HtbAttempt, new_attempt_id, run_attempt
 from . import checks, config, control, mapping as mapping_mod, scoreboard
-from .client import DEADLINE_S, DisabledClient, HTBError, make_client
+from . import preflight as preflight_mod
+from .client import DEADLINE_S, DisabledClient, HTBError, ReplyMismatch, make_client
 from .gate import Attempt, Gate, Refused
 from .redact import Redactor, install as install_redaction
 from .state import ID_RE, Store, append_jsonl, check_id, read_jsonl, write_in_dir, write_json_private, write_target
@@ -227,6 +239,9 @@ CONTINUE_WHY = ("the previous session stopped without a correct flag; continue f
 PARALLEL_WHY = "restarted with helpers {} at the owner's request; continue from NOTES.md"
 READY_TICK_S = 0.05        # the wait for `ready` looks at a stop, the shutdown and its deadline this often
 TARGET_WAIT_S = 2.0        # `target` waits this long for a container action on the challenge, then is refused
+REACH_EVERY_S = 2.0        # a target's first port is tried this often (a TCP connect) ...
+REACH_WAIT_S = 30.0        # ... for at most this long, after the container is ready and before each worker launch
+PREFLIGHT_RETRY_S = 60.0   # while the start-up check holds the queue, the driver runs it again at most this often
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
 MAX_LINE = 1 << 20
 NOTE_CAP, TARGET_CAP = 2000, 200
@@ -462,6 +477,12 @@ class Controller:
         self._polling: set[str] = set()             # challenges whose container start waits for `ready`
         self._abort_ready: set[str] = set()         # ... and whose wait an owner container stop ends
         self._start_why: dict[str, str] = {}        # why the last container start of a challenge failed
+        self._no_target: dict[str, str] = {}        # why its last start or launch had no reachable target (an alert)
+        self._preflight_hold: str | None = None     # the start-up check failed: the queue is held (an alert)
+        self._preflight_lock = threading.Lock()     # one check at a time
+        self._preflight_last: tuple | None = None   # the last check's failures (method, detail): logged on a change
+        self._preflight_at = float("-inf")          # when the last check ran (monotonic)
+        self._mismatch_logged: dict[str, str] = {}  # method -> the reply mismatch text already logged
         self.current: Turn | None = None
         self.busy: str | None = None                # the challenge whose turn is being prepared or running
         self.active: Attempt | None = None
@@ -1178,9 +1199,25 @@ class Controller:
             attempt = self.active
         return [attempt] if attempt is not None and attempt.run_dir.is_dir() else []
 
+    def _note_reply_mismatches(self) -> None:
+        """One ``htb_error`` per distinct reply mismatch text (whichever thread's call met it); an ``htb_client``
+        event when a method's replies fit again."""
+        current = dict(getattr(self.client, "reply_mismatches", None) or {})
+        for method, text in current.items():
+            if self._mismatch_logged.get(method) != text:
+                self._mismatch_logged[method] = text
+                self._event("htb_error", text=text, method=method, reply_mismatch=True)
+        for method in [m for m in self._mismatch_logged if m not in current]:
+            del self._mismatch_logged[method]
+            self._event("htb_client", text=f"{method}: HTB's reply fits the mapping again", method=method)
+
     def _heartbeat(self) -> None:
         last, seen = float("-inf"), -1
         while not self._halt.wait(min(0.25, self.heartbeat_s)):
+            try:
+                self._note_reply_mismatches()
+            except Exception as error:  # noqa: BLE001 - the state file still gets written
+                sys.stderr.write(self.redactor.capped(f"reply mismatches: {type(error).__name__}: {error}") + "\n")
             seq = self.store._seq
             if seq != seen or self._dirty.is_set() or time.monotonic() - last >= self.heartbeat_s:
                 self._dirty.clear()
@@ -1279,6 +1316,10 @@ class Controller:
     # ------------------------------------------------------------ the driver
 
     def _drive(self) -> None:
+        try:
+            self._startup_preflight()
+        except Exception as error:  # noqa: BLE001 - logged; the hold then rests on what was set
+            self._event("controller_error", text=f"start-up check: {type(error).__name__}: {error}")
         if self._resume is not None:
             turn, self._resume = self._resume, None
             self._guarded_turn({"challenge": turn.challenge, "reason": "resume", "resume": turn})
@@ -1303,6 +1344,41 @@ class Controller:
                 idle = min(NO_LAUNCH_BACKOFF_S, max(self.poll_s, idle * 2))
                 self._wake.wait(idle)  # an owner request, a state change or the shutdown ends it at once
         self._settle_kept(None)
+
+    def _startup_preflight(self) -> None:
+        """The read-only check of HTB's replies once before the queue starts anything (``_preflight_check``); not
+        with client ``none`` or without an HTB event id, and skipped (an event says so) when ``queue.preflight`` is
+        false."""
+        if getattr(self.client, "kind", "none") == "none" or self.store.event.get("htb_event_id") is None:
+            return
+        if not self.settings.queue.preflight:
+            self._event("preflight", text="start-up check skipped: queue.preflight is false", ok=None)
+            return
+        self._preflight_check()
+
+    def _preflight_check(self) -> str | None:
+        """``preflight.run``: the queue held (the returned text, also ``blocked`` in the state) while a method in
+        ``preflight.HOLD`` fails. Its ``htb_error`` per failed method and its ``preflight`` event are written only when
+        the result differs from the previous check's (the first failure, a change, the pass), so a retry that fails the
+        same way logs nothing."""
+        with self._preflight_lock:
+            self._preflight_at = time.monotonic()
+            results = preflight_mod.run(self.client, self.store.event.get("htb_event_id"), stop=self._stopping.is_set)
+            failed = [r for r in results if r.ok is False]
+            holding = [r.method for r in failed if r.method in preflight_mod.HOLD]
+            hold = (f"the start-up check of HTB's replies failed ({', '.join(holding)}); the queue is held: run "
+                    f"`sapper htb preflight --event {self.slug}`, then `sapper htb queue resume`") if holding else None
+            with self.lock:
+                lifted, self._preflight_hold = self._preflight_hold is not None and hold is None, hold
+            result = tuple((r.method, r.detail) for r in failed)
+            changed, self._preflight_last = result != self._preflight_last, result
+        if changed:
+            for r in failed:
+                self._event("htb_error", text=f"preflight: {r.method}: {r.detail}", method=r.method)
+            self._event("preflight", text=preflight_mod.summary(results) + (f"; {hold}" if hold else "")
+                        + ("; the queue hold is lifted" if lifted else ""), ok=not failed, held=bool(hold),
+                        **({"failed": ":".join(r.method for r in failed)} if failed else {}))
+        return hold
 
     def _settle_kept(self, job: dict | None) -> None:
         """A container kept at its turn's end (``_end_turn``) is used by the next turn only if the queue picked that
@@ -1353,7 +1429,10 @@ class Controller:
                 self.busy = job["challenge"]
                 return job
         settings = self.settings
-        if not settings.queue.enabled or self.paused:
+        if (self._preflight_hold and settings.queue.preflight
+                and time.monotonic() - self._preflight_at >= PREFLIGHT_RETRY_S):
+            self._preflight_check()  # held by the start-up check: try again; a pass lifts the hold by itself
+        if not settings.queue.enabled or self.paused or self._preflight_hold:
             self._queue_mode("paused")
             return None
         if settings.ends_at is not None and now >= settings.ends_at:
@@ -1368,7 +1447,7 @@ class Controller:
                 job, self._pending_start = self._pending_start, None
                 self.busy = job["challenge"]
                 return job
-            if self.paused or not self.settings.queue.enabled:  # paused during the HTB refresh
+            if self.paused or not self.settings.queue.enabled or self._preflight_hold:  # paused during the refresh
                 return None
             if not order:
                 waits = [r["retry_after"] for r in rows.values() if r["skip_reason"] == "cooldown"]
@@ -1409,7 +1488,8 @@ class Controller:
             if refresh:
                 self._last_solves = now
         except (HTBError, Refused) as error:
-            self._event("htb_error", text=f"event details: {error}", method="details")
+            if not isinstance(error, ReplyMismatch):  # a mismatch is logged once per text (_note_reply_mismatches)
+                self._event("htb_error", text=f"event details: {error}", method="details")
 
     def _skip(self, cid: str, item: dict, now: float, turn_limit: bool = True) -> tuple[str | None, float | None]:
         """Why the queue would not pick the challenge now (``None`` = eligible), and ``retry_after`` for cooldowns.
@@ -1428,6 +1508,9 @@ class Controller:
             return "no_files", None  # HTB did not say whether it has files (a warning event names the field)
         if "has_container" in unknown and not self.targets.get(cid):
             return "no_target", None  # nor whether it has a container
+        if ((item.get("has_container") or "has_container" in unknown) and self.targets.get(cid)
+                and self._backoff.get(("target", cid), 0) > now):
+            return "no_target", None  # its target accepted no connection at the last launch (_no_target_alert)
         if self.imported.get(cid, {}).get("has_files") and not item.get("files") and cid not in self.downloaded:
             if not self._can("download") or self._backoff.get(("files", cid), 0) > now:
                 return "no_files", None
@@ -1556,7 +1639,12 @@ class Controller:
                 self._polling.add(cid)
                 self._abort_ready.discard(cid)
             try:
-                return self._start_container_locked(cid, by)
+                started = self._start_container_locked(cid, by)
+                why = self._start_why.get(cid)
+                if not started and why and why != "the owner stopped it":
+                    with self.lock:
+                        self._no_target[cid] = why  # the alert stays while its last start failed
+                return started
             finally:
                 with self.lock:
                     self._polling.discard(cid)
@@ -1577,6 +1665,9 @@ class Controller:
                 if value != "the owner stopped it":
                     self._event("htb_error", challenge=cid, text=f"container status before the start: {value}; not "
                                 "started", method="container_status")
+                return False
+            if kind == "error" and isinstance(value, ReplyMismatch):  # cannot tell: start nothing
+                self._start_why[cid] = f"could not tell whether a container already runs ({value}); not started"
                 return False
             if kind == "error":  # HTB answered with an error: start it (HTB answers if one already runs)
                 self._event("htb_error", challenge=cid, text=f"container status before the start: {value}",
@@ -1608,6 +1699,8 @@ class Controller:
             target, why = existing.target, None
         else:
             target, why = self._await_ready(cid, item["htb_id"], deadline)
+        if target and (unreachable := self._reach(target, lambda: self._start_ended(cid, float("inf"), ""))):
+            target, why = None, unreachable  # ready, but nothing answers: stopped again like a never-ready one
         if self._stopping.is_set():
             self._abandon_start(cid, by, adopted, release="shutdown")
             raise Refused(f"the controller began stopping while the container of {cid} was starting; it was "
@@ -1702,6 +1795,8 @@ class Controller:
             if kind == "gave_up":
                 last = "a status request still unanswered"
                 continue  # ended() says why
+            if kind == "error" and isinstance(value, ReplyMismatch):
+                return None, str(value)  # a reply that does not fit ends the wait at once: a failed start
             if kind == "error":
                 last = f"error: {value}"
             else:
@@ -1780,6 +1875,7 @@ class Controller:
             with self.lock:
                 self.instances[cid], self.targets[cid] = n, target
                 self.probe[cid] = {"ok": None, "checked_at": None, "fails": 0}
+                self._no_target.pop(cid, None)  # a new target: the next launch checks it
                 active = self.active if self.active is not None and self.active.challenge == cid else None
             if active is not None:  # the attempt goes on: what it wrote so far is the old instance's, the rest ours
                 try:
@@ -1921,10 +2017,11 @@ class Controller:
         if fields:
             self.store.update_challenge(cid, **fields)
         for name in unknown:
-            if name not in before:
-                self._event("htb_unknown", challenge=cid, field=name,
-                            text=f"{cid}: HTB's event details give no usable {self._htb_field(name)}; it is unknown, "
-                                 f"not \"no\", so {cid} stays out of the queue until HTB says (or set its target)")
+            if name not in before:  # once per challenge and field (the record keeps the unknown fields)
+                text = (f"{cid}: HTB's event details give no usable {self._htb_field(name)}; it is unknown, not \"no\", "
+                        f"so {cid} stays out of the queue until HTB says (or set its target)")
+                self._event("htb_unknown", challenge=cid, field=name, text=text)
+                self._event("htb_error", challenge=cid, field=name, text=text, method="details")
         changed = [k for k in ("has_container",) if k in fields] + (["htb_unknown"] if "htb_unknown" in fields else [])
         if changed and not new:
             self._event("challenge_updated", challenge=cid, text=f"{cid}: HTB's details changed {', '.join(changed)}"
@@ -1970,7 +2067,8 @@ class Controller:
         try:
             solved = self.client.team_solves(event_id)
         except HTBError as error:
-            self._event("htb_error", text=f"team solves (category names): {error}", method="team_solves")
+            if not isinstance(error, ReplyMismatch):  # a mismatch is logged once per text (_note_reply_mismatches)
+                self._event("htb_error", text=f"team solves (category names): {error}", method="team_solves")
             return
         ids = dict(getattr(solved, "categories", {}) or {})
         challenges = {}
@@ -2134,13 +2232,66 @@ class Controller:
         if self.gate.wrong_count(cid) >= settings.wrong_cap:
             return "it is on hold"
         if reason in ("queue", "pin"):
-            if self.paused or not settings.queue.enabled:
+            if self.paused or not settings.queue.enabled or self._preflight_hold:
                 return "the queue is paused"
             row = self._rows(now).get(cid)
             skip = row["skip_reason"] if row is not None else "the challenge is gone"
             if skip:
                 return f"it is no longer eligible ({skip})"
         return None
+
+    def _reach(self, target: str | None, ended=None) -> str | None:
+        """None once the target's first port accepts a TCP connection (``_connect``), tried every ``REACH_EVERY_S``
+        for at most ``REACH_WAIT_S``; else why not. ``ended()`` may give a reason to stop trying early."""
+        if not (target or "").strip():
+            return "TARGET is empty"
+        endpoint = host_port(target)
+        if endpoint is None:
+            return "TARGET names no TCP endpoint (host:port)"
+        deadline = time.monotonic() + REACH_WAIT_S
+        while not _connect(endpoint, self.probe_timeout_s):
+            if why := (ended() if ended is not None else None) or (
+                    "the controller is stopping" if self._stopping.is_set() else None):
+                return why
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return f"{endpoint[0]}:{endpoint[1]} accepted no TCP connection within {REACH_WAIT_S:g}s"
+            self._stopping.wait(min(REACH_EVERY_S, left))
+        return None
+
+    def _launch_target(self, cid: str) -> str | None:
+        """Why no worker may start on ``cid`` now for want of a target (None = go on): a challenge HTB says has an
+        instance (or leaves that unknown) needs a non-empty target that accepts a TCP connection (``_reach``), whoever
+        set it (a container start or the owner's ``target``)."""
+        if not self._needs_target(cid):
+            return None
+        return self._reach(self.targets.get(cid))
+
+    def _target_file(self, cid: str) -> str | None:
+        """The work folder's ``TARGET``, stripped (as ``write_target`` writes it); None when it cannot be read (no
+        link is followed: the folder is worker-writable)."""
+        try:
+            fd = os.open(paths.htb_work_dir(self.slug, cid) / "TARGET", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                return os.read(fd, 4096).decode().strip()
+            finally:
+                os.close(fd)
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    def _needs_target(self, cid: str) -> bool:
+        """HTB says the challenge has an instance, or leaves that unknown."""
+        item = self.store.challenge(cid) or {}
+        return bool(item.get("has_container")) or "has_container" in (item.get("htb_unknown") or [])
+
+    def _no_target_alert(self, cid: str, why: str) -> None:
+        """No worker for want of a reachable target: the alert (``skip_reason`` ``no_target`` while it lasts and an
+        ``htb_error``), and the preparation backoff, so the queue moves on to the next challenge."""
+        with self.lock:
+            self._no_target[cid] = why
+        self._backoff[("target", cid)] = self.clock() + PREP_BACKOFF_S
+        self._event("htb_error", challenge=cid, text=f"{cid}: no worker started: {why}; the queue moves on",
+                    method="target")
 
     def _skipped(self, cid: str, reason: str, problem: str) -> None:
         self._event("turn_skipped", challenge=cid, text=f"{cid} not started ({reason}): {problem}", reason=reason)
@@ -2169,6 +2320,13 @@ class Controller:
                 if not had_container:
                     self._release_container(cid, "queue")
                 self._skipped(cid, reason, problem)
+                return
+            if why := self._launch_target(cid):  # no blind worker: before the turn starts (not a used turn)
+                self._no_target_alert(cid, why)
+                with self.lock:
+                    owners = self.container_by.get(cid) == "owner"
+                if not owners:
+                    self._release_container(cid, "queue")
                 return
             difficulty, difficulty_source = self._refresh_difficulty(cid) or (self.settings.queue.default_difficulty,
                                                                               "default")
@@ -2289,6 +2447,8 @@ class Controller:
             return ("end", "timeout", False), notes
         if stop == "callback_error":
             return ("end", "error", True), notes
+        if stop == "no_target":  # no worker ran: no reachable target (alerted in _attempt); the queue moves on
+            return ("end", "no_target", False), notes
         if end_reason == "rate_limited":
             if not settings.auto_failover:
                 return ("end", "rate_limited", False), notes
@@ -2576,25 +2736,44 @@ class Controller:
                              parallel=prompt.HTB_HELPERS[agent] if parallel else None)
             with _ENV_LOCK, evaluate.lane_environment(lane):
                 adapter = self.load_adapter(agent)
-            # right before the worker starts: shutdown, solve, hold, deadline, and what is left of the box now
-            stop = self._stop_reason(attempt_id, cid, turn.deadline)
+            # right before the worker starts: shutdown, solve, hold, deadline, a reachable target (every launch path
+            # comes through here), and what is left of the box now. A stop from the first look is final for this pass;
+            # otherwise no worker starts unless the target check completed in this pass.
+            stop, checked, needs = self._stop_reason(attempt_id, cid, turn.deadline), None, self._needs_target(cid)
+            if stop is None:
+                with self.lock:  # the target (and instance) the check below is about
+                    checked = (self.targets.get(cid), self.instances.get(cid))
+                unreachable = self._launch_target(cid)
+                stop = self._stop_reason(attempt_id, cid, turn.deadline)
+                if stop is None and unreachable:
+                    stop = "no_target"
+                    self._no_target_alert(cid, unreachable)
             left = int(turn.deadline - self.clock())
             if stop is None and left < 1:
                 stop = "timeout"
-            if stop is not None:
-                record = {"attempt_id": attempt_id, "not_launched": stop}
-                with self.lock:
-                    self._stops.setdefault(attempt_id, stop)
-            else:
+            if stop is None:
                 # The adapter's own timer is only a backstop: the stop callback ends the worker at the turn's current
                 # (possibly extended) box deadline, so it is launched with all the time the turn could reach.
                 queue = settings.queue
                 time_limit = left + max(0, queue.max_extensions - turn.extensions) * queue.extend_s + OWNER_HEADROOM_S
                 if settings.ends_at is not None:
                     time_limit = max(1, min(time_limit, int(settings.ends_at - self.clock())))
+                with self.lock:  # the commit point: the target checked is still the challenge's target, in memory
+                    moved = needs and (not self.targets.get(cid)  # and in the TARGET file the worker reads
+                                       or (self.targets.get(cid), self.instances.get(cid)) != checked
+                                       or self._target_file(cid) != str(checked[0]).strip())
+                    if not moved:
+                        self._worker_until[attempt_id] = self.clock() + time_limit
+                        self._launches += 1
+                        self._no_target.pop(cid, None)
+                if moved:
+                    stop = "no_target"
+                    self._no_target_alert(cid, "its target was cleared or changed after the connection test")
+            if stop is not None:
+                record = {"attempt_id": attempt_id, "not_launched": stop}
                 with self.lock:
-                    self._worker_until[attempt_id] = self.clock() + time_limit
-                    self._launches += 1
+                    self._stops.setdefault(attempt_id, stop)
+            else:
                 record = run_attempt(challenge=cid, agent=agent, model=lane["model"], effort=lane.get("effort"),
                                      set_name="htb", adapter=adapter, runs_root=self.root / "attempts",
                                      attempt_id=attempt_id, agent_env=dict(lane.get("env") or {}),
@@ -2664,6 +2843,10 @@ class Controller:
             for cid, row in rows.items():
                 live = self.live.get(cid, {})
                 running = self.busy == cid
+                if not running and row["skip_reason"] is None and cid in self._no_target:
+                    # its last start or launch had no reachable target: shown as not eligible (an owner alert) while
+                    # that lasts, even after the backoff lets the queue try it again
+                    row = {**row, "eligible": False, "skip_reason": "no_target"}
                 if running:
                     state = "running"
                 elif row["skip_reason"] == "cooldown":
@@ -2708,7 +2891,7 @@ class Controller:
                 vendors.setdefault(agent, {"health": "blocked", "limited_until": None, "since": block["since"],
                                            "challenge": block["challenge"]})
             settings = self.settings
-            if self.paused or not settings.queue.enabled:
+            if self.paused or not settings.queue.enabled or self._preflight_hold:
                 queue_state = "paused"
             elif self.busy is None and self._queue_note == "idle":
                 queue_state = "idle"
@@ -2717,10 +2900,15 @@ class Controller:
             queue = {"state": queue_state, "pinned": self.pinned, "current": self.busy,
                      "box_deadline_at": self.current.deadline if self.current else None,
                      "next": [cid for cid in order if cid != self.busy][:5]}
+            client_state, client_reason = getattr(self.client, "state", "down"), getattr(self.client, "reason", None)
+            mismatches = list((getattr(self.client, "reply_mismatches", None) or {}).values())
+            if mismatches:  # a reply that does not fit: shown until a later reply of that method passes
+                client_state = "mapping_mismatch" if client_state == "ok" else client_state
+                client_reason = "; ".join([client_reason, *mismatches] if client_reason else mismatches)
             controller = {"pid": self.pid, "started_at": self.started_at, "heartbeat_at": now,
                           "version": self.version, "htb_client": getattr(self.client, "kind", "none"),
-                          "htb_client_state": getattr(self.client, "state", "down"),
-                          "htb_client_reason": getattr(self.client, "reason", None), "blocked": self.blocked}
+                          "htb_client_state": client_state, "htb_client_reason": client_reason,
+                          "blocked": self.blocked or self._preflight_hold}
         return {"controller": controller, "vendors": vendors, "queue": queue, "challenges": challenges}
 
     def _write_state(self) -> dict:
@@ -2855,8 +3043,10 @@ class Controller:
         message = (f"{self.slug}: queue {queue['state']}; "
                    + (f"running {active['challenge']} on {active['lane_display']}" if active else
                       f"preparing {queue['current']}" if queue["current"] else "nothing running")
-                   + f"; HTB client {ctl['htb_client']} {ctl['htb_client_state']}; {held} held flag(s)"
-                   + (f"; BLOCKED: {self.blocked}" if self.blocked else ""))
+                   + f"; HTB client {ctl['htb_client']} {ctl['htb_client_state']}"
+                   + (f" ({ctl['htb_client_reason']})" if ctl["htb_client_state"] != "ok" and ctl["htb_client_reason"]
+                      else "") + f"; {held} held flag(s)"
+                   + (f"; BLOCKED: {ctl['blocked']}" if ctl["blocked"] else ""))
         return True, message, {"controller": ctl, "event": snap["event"], "queue": queue, "vendors": snap["vendors"],
                                "active": active, "challenges": snap["challenges"], "held_flags": held,
                                "lanes": snap["lanes"]}
@@ -3145,11 +3335,18 @@ class Controller:
         action = args.get("action")
         if action not in ("pause", "resume", "pin", "unpin"):
             raise Refused("action must be pause, resume, pin or unpin")
-        cid, cleared = None, False
+        cid, cleared, checking = None, False, False
         if action == "pin":
             cid = self._cid(args)
             if self.gate.is_solved(cid):
                 raise Refused(f"{cid} is solved")
+        if action == "resume" and self._preflight_hold:  # held by the start-up check
+            if self.settings.queue.preflight:  # the driver checks again now (never here: HTB may be slow)
+                self._preflight_at = float("-inf")  # no lock: a check in progress must not block this command
+                checking = True
+            else:  # the owner's override: queue.preflight = false
+                with self.lock:
+                    self._preflight_hold = None
         with self.lock:
             if action in ("pause", "resume"):
                 self.paused = action == "pause"
@@ -3163,8 +3360,9 @@ class Controller:
         if cleared:
             self._ledger("owner_cleared", challenge=cid)
         message = {"pause": "queue paused: the current turn finishes, nothing new starts",
-                   "resume": "queue running" + ("" if self.settings.queue.enabled else
-                                                " (but queue.enabled is false in settings)"),
+                   "resume": ("queue resumes once the check of HTB's replies, running again now, passes (`status` "
+                              "shows the result)" if checking else "queue running")
+                             + ("" if self.settings.queue.enabled else " (but queue.enabled is false in settings)"),
                    "pin": f"{cid} runs next", "unpin": "no challenge pinned"}[action]
         return True, message, {"queue": action, "pinned": self.pinned}
 

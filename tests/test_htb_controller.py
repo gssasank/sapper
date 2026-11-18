@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,7 @@ import pytest
 from sapper import cli, paths, procs, sandbox
 from sapper import prompt as prompts
 from sapper.agents.fake import FakeAdapter
-from sapper.htb import checks, config, control, controller as ctl, fake, state
+from sapper.htb import checks, config, control, controller as ctl, fake, preflight, state, view
 from sapper.htb.client import DisabledClient, HTBError
 from sapper.htb.controller import Controller, ControllerError, Turn, host_port
 from sapper.htb.fake import FakeClient
@@ -49,7 +50,10 @@ CHAINS = {"web": ["solve"], "wrong": ["wrong3"], "idle": ["idle-a", "idle-b"], "
 BASE = {"submit_mode": "auto", "auto_failover": True, "auto_resume": True, "spacing_s": 0, "wait_s": 5,
         "wrong_cap": 3, "wrong_ceiling": 5, "candidates_per_attempt": 10}
 QUEUE = {"enabled": True, "time_box_s": 30, "max_turns_per_challenge": 1, "solves_refresh_s": 600,
-         "auto_import": True}
+         "auto_import": True,
+         # the start-up check of HTB's replies makes its own client calls, which would interleave with tests that
+         # count, order or hold calls: off here (every write_settings merges over this), on in the tests about it
+         "preflight": False}
 
 
 def toml(value) -> str:
@@ -72,6 +76,40 @@ def any_fake(_agent):
     return FakeAdapter()
 
 
+class Listener:
+    """A loopback TCP port that accepts and closes every connection: the fake's containers' target, so a worker is
+    launched only when its target really answers (the controller's reachability check)."""
+
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(64)
+        self.port = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            conn.close()
+
+    def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # wakes the accepting thread, so the port really closes
+        except OSError:
+            pass
+        self.sock.close()
+
+
+def closed_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 class Env:
     def __init__(self, root: Path, monkeypatch):
         self.root, self.mp = root, monkeypatch
@@ -83,9 +121,10 @@ class Env:
                            "SAPPER_HTB_FAKE": root / "fake.json", "SAPPER_HTB_TOKEN_FILE": token_dir / "token",
                            "SAPPER_FAKE_FLAG": FLAG}.items():
             monkeypatch.setenv(key, str(value))
+        self.listener = Listener()
         self.fake_path = fake.write_state(root / "fake.json", {
             "event": {"id": 1, "name": "Drill", "flag_format": "HTB{...}"}, "teams": [{"id": 7, "name": "sapper"}],
-            "challenges": []})
+            "challenges": [], "target_port": self.listener.port})
         self.settings = root / "htb.toml"
         self.write_settings()
         self.controllers: list[Controller] = []
@@ -163,6 +202,7 @@ def env(monkeypatch):
             c.shutdown()
         for line in e.ledger("attempt_started"):
             procs.kill_marked(line["attempt_id"])
+        e.listener.close()
         shutil.rmtree(root, ignore_errors=True)
 
 
@@ -2272,6 +2312,8 @@ def test_adapter_and_runner_errors_reach_events_and_state_without_internal_names
     c = env.serve(load_adapter=broken)
     assert env.call("challenge_add", id="boom", category="misc")["ok"]
     wait_for(lambda: env.ended("boom"), 30, "the attempt to end")
+    assert env.call("queue", action="pause")["ok"]  # no retry overwrites the note below
+    wait_for(lambda: c.busy is None, 30, "a turn the queue started before the pause to end")
     ended = [e for e in env.events("attempt_ended") if e["challenge"] == "boom"][0]
     assert ended["text"].startswith("attempt on boom (sol-high-fast) ended: error")
     assert ended["text"].endswith("RuntimeError: sol failed to start on sol-high-fast")
@@ -2837,13 +2879,14 @@ def test_a_turn_starts_the_container_and_waits_until_ready(env):
 def test_a_running_container_is_adopted_not_started_again(env):
     real_shape_fake(env)
     add_real(env, 731, "Adopt", 2, files=None)
+    running = f"127.0.0.1:{env.listener.port}"  # an adopted target is checked like a started one: it must answer
     fake.write_state(env.fake_path, {**json.loads(env.fake_path.read_text()),
-                                     "containers": {"731": {"state": "running", "target": "10.0.0.7:31731"}}})
+                                     "containers": {"731": {"state": "running", "target": running}}})
     c = env.controller()
     c.store.add_challenge("adopt", category="web", htb_id=731, has_container=True, source="htb")
     assert c._start_container("adopt", "queue")
     assert fake.calls(env.fake_path, "container_start") == []
-    assert c.targets["adopt"] == "10.0.0.7:31731" and env.ledger("container", "adopt")[-1]["adopted"]
+    assert c.targets["adopt"] == running and env.ledger("container", "adopt")[-1]["adopted"]
     assert env.events("container")[-1]["data"]["action"] == "adopted"
 
 
@@ -3253,3 +3296,349 @@ def test_an_abandoned_start_stays_pending_until_its_stop_is_owed(env):  # Sol PR
     assert kinds[:4] == [("container", "begin"), ("container_stop_owed", None), ("container_observed", None),
                          ("container", "end")]
     c.shutdown()
+
+
+# ---------------------------------------------------------------- guardrails: no blind worker, strict replies, preflight
+
+
+def alarms(c: Controller, real_client: bool = False) -> list[dict]:
+    """The NEEDS YOU strip's alarm tiles, from the monitoring page's own view function over the controller's state.
+    ``real_client``: the page raises client alarms only for the real client, so the fake's state is shown as one."""
+    st = snapshot(c)
+    if real_client:
+        st = {**st, "controller": {**st["controller"], "htb_client": "real"}}
+    return [t for t in view.build_view(view.Model(now=time.time(), state=st))["strip"] if t["kind"] == "alarm"]
+
+
+def short_reach(monkeypatch):
+    monkeypatch.setattr(ctl, "REACH_WAIT_S", 0.5)
+    monkeypatch.setattr(ctl, "REACH_EVERY_S", 0.1)
+
+
+def test_a_container_never_ready_is_stopped_alerted_and_the_next_challenge_runs(env):
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 1})
+    env.add_htb(20001, "Sample Challenge", "web", solves=90, container=True, files=False)
+    env.add_htb(20002, "Second Sample", "web", solves=10, files=False)
+    fake.set_knob(env.fake_path, "ready_after", 10 ** 6)
+    c = env.serve()
+    wait_for(lambda: c.gate.is_solved("second-sample"), 60, "the next challenge to be solved")
+    assert not env.ledger("turn_started", "sample-challenge") and not env.ledger("attempt_started", "sample-challenge")
+    assert fake.calls(env.fake_path, "container_stop") and not c.container_running["sample-challenge"]
+    assert any("never became ready" in e["text"] for e in env.events("htb_error") if e["challenge"] == "sample-challenge")
+    assert env.call("queue", action="pause")["ok"]
+    c._backoff.clear()  # the backoff is over (the queue may try again), but the last start failed: still alerted
+    r = row(c, "sample-challenge")
+    assert (r["eligible"], r["skip_reason"]) == (False, "no_target")
+    assert [t["state"] for t in alarms(c) if t["challenge"] == "sample-challenge"] == ["WON'T RUN"]
+
+
+def test_a_ready_container_whose_port_refuses_is_stopped_and_the_next_challenge_runs(env, monkeypatch):
+    short_reach(monkeypatch)
+    env.add_htb(20001, "Sample Challenge", "web", solves=90, container=True, files=False)
+    env.add_htb(20002, "Second Sample", "web", solves=10, files=False)
+    data = json.loads(env.fake_path.read_text())
+    env.fake_path.write_text(json.dumps({**data, "target_port": closed_port()}))  # ready, nothing listens
+    c = env.serve()
+    wait_for(lambda: c.gate.is_solved("second-sample"), 60, "the next challenge to be solved")
+    assert len(fake.calls(env.fake_path, "container_start")) == 1 and len(fake.calls(env.fake_path, "container_stop")) == 1
+    assert not env.ledger("attempt_started", "sample-challenge") and not env.ledger("turn_started", "sample-challenge")
+    error = next(e for e in env.events("htb_error") if e["challenge"] == "sample-challenge")
+    assert "accepted no TCP connection within 0.5s" in error["text"]
+    assert c.targets.get("sample-challenge") is None and not env.ledger("instance", "sample-challenge")
+    assert row(c, "sample-challenge")["skip_reason"] == "no_target"
+
+
+def test_a_target_that_answers_gets_a_worker_with_target_set(env, monkeypatch):
+    env.add_htb(20001, "Sample Challenge", "web", container=True, files=False)
+    seen, real_run = [], ctl.run_attempt
+
+    def spy(**kwargs):
+        seen.append((kwargs["htb"].workdir / "TARGET").read_text().strip())
+        return real_run(**kwargs)
+
+    monkeypatch.setattr(ctl, "run_attempt", spy)
+    c = env.serve()
+    wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the solve")
+    assert seen == [f"127.0.0.1:{env.listener.port}"]
+    assert not [e for e in env.events("htb_error") if e["challenge"] == "sample-challenge"]
+
+
+@pytest.mark.parametrize("reason", ["queue", "start", "resume", "continue", "failover", "retry", "hint", "switch"])
+@pytest.mark.parametrize("target", ["empty", "refused"])
+def test_no_worker_without_a_reachable_target_on_any_launch_path(env, monkeypatch, reason, target):
+    """``_attempt`` is where every worker start goes through (a queue or pinned turn, the owner's start, a resume after
+    a restart, a continue, a failover, a refusal retry, a hint or switch restart): no target, or one that refuses
+    (an owner-set target is checked the same way), launches nothing; a target that answers does."""
+    short_reach(monkeypatch)
+    launched = []
+    monkeypatch.setattr(ctl, "run_attempt", lambda **kwargs: launched.append(kwargs) or {})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("sample-challenge", category="web", htb_id=20001, has_container=True, source="htb")
+    if target == "refused":
+        c._new_instance("sample-challenge", f"127.0.0.1:{closed_port()}", "owner")
+    turn = Turn("sample-challenge", 0, time.time(), 60, ["solve"])
+    c.current = turn
+    assert c._attempt(turn, "solve", reason, None, None) == ("end", "no_target", False)
+    assert launched == [] and env.ended("sample-challenge")[-1]["stop"] == "no_target"
+    assert "no worker started" in env.events("htb_error")[-1]["text"]
+    assert row(c, "sample-challenge")["skip_reason"] == "no_target"
+    c._new_instance("sample-challenge", f"127.0.0.1:{env.listener.port}", "owner")
+    c._attempt(turn, "solve", reason, None, None)
+    assert len(launched) == 1 and "sample-challenge" not in c._no_target
+
+
+def test_an_owner_target_that_refuses_gets_no_turn_from_the_queue_or_start(env, monkeypatch):
+    short_reach(monkeypatch)
+    c = env.serve(client=DisabledClient("none", "off"))
+    refused = f"127.0.0.1:{closed_port()}"
+    assert env.call("challenge_add", id="sample-challenge", category="web", has_container=True, target=refused)["ok"]
+    wait_for(lambda: [e for e in env.events("htb_error") if e["challenge"] == "sample-challenge"], 20, "the alert")
+    wait_for(lambda: c.busy is None, 10, "the queue's refused turn to be over")
+    assert env.call("start", challenge="sample-challenge")["ok"]
+    wait_for(lambda: len([e for e in env.events("htb_error") if e["challenge"] == "sample-challenge"]) >= 2, 20,
+             "the owner start refused at launch")
+    assert not env.ledger("turn_started") and not env.ledger("attempt_started")  # no used turn
+    assert env.call("target", challenge="sample-challenge", target=f"127.0.0.1:{env.listener.port}",
+                    expect_instance=1)["ok"]
+    assert env.call("start", challenge="sample-challenge")["ok"]
+    wait_for(lambda: env.ledger("attempt_started", "sample-challenge"), 20, "the worker once the target answers")
+
+
+def test_a_failed_start_up_check_holds_the_queue_until_resume_passes(env):
+    env.write_settings(queue={"preflight": True})  # the start-up check is what this test is about
+    env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
+    fake.set_reply(env.fake_path, "team_solves", {"challenge_categories": [
+        {"id": 2, "name": "Web", "solved_challenges": [{"isOwned": True}]}]})  # a solved item without an id
+    c = env.serve()
+    wait_for(lambda: env.events("preflight"), 20, "the start-up check")
+    check = env.events("preflight")[0]
+    assert check["data"]["held"] and check["data"]["failed"] == "team_solves"
+    time.sleep(1.0)
+    assert not env.ledger("turn_started")  # the queue started nothing
+    snap = snapshot(c)
+    assert snap["queue"]["state"] == "paused" and "`sapper htb preflight --event ev`" in snap["controller"]["blocked"]
+    tile = next(t for t in alarms(c) if t["key"] == "attempts_blocked")
+    assert "team_solves" in tile["reason"]
+    assert "BLOCKED: the start-up check of HTB's replies failed (team_solves)" in env.call("status")["message"]
+    asked = len(fake.calls(env.fake_path, "team_solves"))
+    resumed = env.call("queue", action="resume")  # the driver checks again at once; it still fails: still held
+    assert resumed["ok"] and "running again now" in resumed["message"]
+    wait_for(lambda: len(fake.calls(env.fake_path, "team_solves")) > asked, 20, "the driver's check")
+    time.sleep(0.5)
+    assert c._preflight_hold and not env.ledger("turn_started")
+    fake.set_reply(env.fake_path, "team_solves", None)
+    assert env.call("queue", action="resume")["ok"]
+    wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the queue to run once the driver's check passed")
+    assert not snapshot(c)["controller"]["blocked"]
+
+
+def test_the_owner_override_resumes_a_held_queue_without_the_check(env):
+    env.write_settings(queue={"preflight": True})  # the start-up check is what this test is about
+    env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
+    fake.set_reply(env.fake_path, "my_teams", [{"name": "example-team"}])  # a team without an id
+    c = env.serve()
+    wait_for(lambda: env.events("preflight"), 20, "the start-up check")
+    assert c._preflight_hold and "my_teams" in c._preflight_hold
+    assert env.call("settings", changes={"queue.preflight": False})["ok"]
+    assert env.call("queue", action="resume")["ok"]
+    wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the queue to run after the override")
+
+
+def test_a_failed_scores_check_alerts_but_does_not_hold(env, monkeypatch):
+    c = env.controller()
+    checks_ = [preflight.Check("details", True, "1 challenge(s)", True),
+               preflight.Check("scores", False, "scores: HTB upstream error 500", True)]
+    monkeypatch.setattr(ctl.preflight_mod, "run", lambda client, event_id, stop=None: checks_)
+    assert c._preflight_check() is None and c._preflight_hold is None
+    assert env.events("htb_error")[-1]["text"] == "preflight: scores: scores: HTB upstream error 500"
+    assert env.events("preflight")[-1]["data"] == {"ok": False, "failed": "scores", "held": False}
+
+
+def test_one_challenge_without_a_name_is_left_out_alerted_and_cleared(env):
+    env.write_settings(queue={"enabled": False})
+    env.add_htb(20001, "Sample Challenge", "web", files=False)
+    env.add_htb(20002, None, "web", files=False)  # HTB sends "name": null for it
+    c = env.serve()
+    for _ in range(2):  # the same reply twice: one alert event, not one per reply
+        assert env.call("challenge_import", download=False)["ok"]
+        wait_for(lambda: env.events("operation"), 20, "the import")
+    wait_for(lambda: len(env.events("operation")) >= 2, 20, "both imports")
+    assert [x["id"] for x in c.store.challenges()] == ["sample-challenge"]  # the other one is imported anyway
+    mismatch = wait_for(lambda: [e for e in env.events("htb_error") if e["data"].get("reply_mismatch")], 10, "alert")
+    assert len(mismatch) == 1
+    assert mismatch[0]["text"] == "reply mismatch: details → retrieve_ctf: challenges[1].name: expected a non-empty " \
+                                  "string, got null"
+    ctl_state = snapshot(c)["controller"]
+    assert ctl_state["htb_client_state"] == "mapping_mismatch" and "challenges[1].name" in ctl_state["htb_client_reason"]
+    assert [t["title"] for t in alarms(c, real_client=True) if t["key"] == "client_down"] == ["MAPPING MISMATCH"]
+    assert "mapping_mismatch (reply mismatch: details" in env.call("status")["message"]
+    with fake._locked(env.fake_path) as data:  # the controller's fake uses the file meanwhile: the fake's own writer
+        data["challenges"][1]["name"] = "Second Sample"
+    assert env.call("challenge_import", download=False)["ok"]
+    wait_for(lambda: c.store.challenge("second-sample"), 20, "the fixed challenge to be imported")
+    wait_for(lambda: snapshot(c)["controller"]["htb_client_state"] == "ok", 10, "the alert to clear")
+    wait_for(lambda: [e for e in env.events("htb_client") if "fits the mapping again" in e["text"]], 10, "the event")
+    assert not [t for t in alarms(c, real_client=True) if t["key"] == "client_down"]
+
+
+def test_the_incident_old_guessed_keys_start_no_worker_and_alert(env):
+    """The first live contact: a details reply read with the keys the mapping once guessed (has_docker, has_download,
+    category). With the real keys missing, both flags are unknown, never "no": no worker, an alert."""
+    data = json.loads(env.fake_path.read_text())
+    data.update(event={"id": 9999, "name": "Example CTF"}, teams=[{"id": 100001, "name": "example-team"}])
+    env.fake_path.write_text(json.dumps(data))
+    fake.set_reply(env.fake_path, "details", {
+        "id": 9999, "name": "Example CTF", "org_name": "Example Org", "status": "Ongoing",
+        "ai_usage_policy": "agentic_ai", "participating_team": {"id": 100001, "name": "example-team"},
+        "challenges": [{"id": 20001, "name": "Sample Challenge", "category": "Web", "has_docker": True,
+                        "has_download": False, "points": 100, "solves": 0, "difficulty": "Easy",
+                        "description": "placeholder"}]})
+    c = env.serve(htb_event_id=9999)
+    wait_for(lambda: c.store.challenge("sample-challenge"), 20, "the import")
+    wait_for(lambda: snapshot(c)["queue"]["state"] == "idle", 20, "the queue to go idle")
+    assert c.store.challenge("sample-challenge")["htb_unknown"] == ["has_container", "has_files"]
+    assert not env.ledger("attempt_started") and not fake.calls(env.fake_path, "container_start")
+    errors = {e["data"]["field"] for e in env.events("htb_error") if e["challenge"] == "sample-challenge"}
+    assert errors == {"has_container", "has_files"}
+    assert [t["state"] for t in alarms(c) if t["challenge"] == "sample-challenge"] == ["WON'T RUN"]
+
+
+def test_a_reply_mismatch_ends_a_container_start_at_once(env):
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 30})
+    env.add_htb(20001, "Sample Challenge", "web", container=True, files=False)
+    c = env.controller()
+    c.store.add_challenge("sample-challenge", category="web", htb_id=20001, has_container=True, source="htb")
+    real_status, asked = c.client.container_status, []
+
+    def status(htb_id):
+        asked.append(htb_id)
+        if len(asked) == 1:  # "is one already running?": HTB's not-running answer
+            return real_status(htb_id)
+        return c.client._parse_container("container_status", {"status": "ready", "hostname": "203.0.113.5"})
+
+    c.client.container_status = status
+    began = time.monotonic()
+    assert c._start_container("sample-challenge", "queue") is False
+    assert time.monotonic() - began < 10 and len(asked) == 2  # not polled until the 30 s budget
+    assert len(fake.calls(env.fake_path, "container_stop")) == 1 and not c.container_running["sample-challenge"]
+    assert c._no_target["sample-challenge"].startswith("reply mismatch: container_status → container_status: ports")
+    for _ in range(3):
+        c._note_reply_mismatches()
+    assert len([e for e in env.events("htb_error") if e["data"].get("reply_mismatch")]) == 1
+
+
+def test_a_reply_mismatch_at_restart_never_clears_a_target(env):
+    env.add_htb(20001, "Sample Challenge", "web", container=True, files=False)
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("sample-challenge", category="web", htb_id=20001, has_container=True, source="htb")
+    target = f"127.0.0.1:{env.listener.port}"
+    store.set_instance("sample-challenge", 2, target)
+    store.append_ledger("container", challenge="sample-challenge", action="stop", phase="begin", by="owner")
+    fake.set_reply(env.fake_path, "container_status", {"status": "ready", "hostname": "203.0.113.5"})
+    c = env.controller()
+    c._recover()
+    assert c.targets["sample-challenge"] == target and "sample-challenge" in c.container_blocked
+    assert not env.ledger("target_cleared")
+
+
+def test_the_start_up_hold_lifts_by_itself_and_a_repeated_failure_is_logged_once(env, monkeypatch):
+    env.write_settings(queue={"preflight": True})  # the start-up check is what this test is about
+    monkeypatch.setattr(ctl, "PREFLIGHT_RETRY_S", 0.2)
+    env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
+    fake.set_reply(env.fake_path, "team_solves", {"challenge_categories": [
+        {"id": 2, "name": "Web", "solved_challenges": [{"isOwned": True}]}]})  # a solved item without an id
+    c = env.serve()
+    wait_for(lambda: len(fake.calls(env.fake_path, "team_solves")) >= 3, 60, "several retries of the check")
+    assert c._preflight_hold and not env.ledger("turn_started")
+    failures = [e for e in env.events("htb_error") if e["text"].startswith("preflight: team_solves")]
+    assert len(failures) == 1 and len(env.events("preflight")) == 1  # the same failure, logged once
+    fake.set_reply(env.fake_path, "team_solves", None)
+    wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the queue to run with no owner command")
+    checks_ = env.events("preflight")
+    assert len(checks_) == 2 and checks_[-1]["data"]["ok"] and "the queue hold is lifted" in checks_[-1]["text"]
+    assert not snapshot(c)["controller"]["blocked"]
+    assert not (env.event_dir / "commands.jsonl").exists()  # no owner command was needed
+
+
+def _bare_controller(env, monkeypatch):
+    short_reach(monkeypatch)
+    launched = []
+    monkeypatch.setattr(ctl, "run_attempt", lambda **kwargs: launched.append(kwargs) or {})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("sample-challenge", category="web", htb_id=20001, has_container=True, source="htb")
+    turn = Turn("sample-challenge", 0, time.time(), 60, ["solve"])
+    c.current = turn
+    return c, turn, launched
+
+
+def test_a_target_cleared_after_its_check_launches_no_worker(env, monkeypatch):
+    c, turn, launched = _bare_controller(env, monkeypatch)
+    c._new_instance("sample-challenge", f"127.0.0.1:{env.listener.port}", "owner")
+    checked = c._launch_target
+
+    def check_then_owner_stop(cid):  # an owner `container stop` lands right after the connection test passed
+        why = checked(cid)
+        c._clear_target(cid)
+        return why
+
+    c._launch_target = check_then_owner_stop
+    assert c._attempt(turn, "solve", "queue", None, None) == ("end", "no_target", False)
+    assert launched == [] and "cleared or changed after the connection test" in env.events("htb_error")[-1]["text"]
+
+
+def test_a_stop_at_the_first_look_is_final_and_never_skips_the_check(env, monkeypatch):
+    c, turn, launched = _bare_controller(env, monkeypatch)  # no target at all
+    looks = iter(["timeout"])  # the first look says the box is over; an owner extend lands before the second
+
+    def stop_reason(attempt_id, cid, deadline=None, turn=None):
+        return next(looks, None)
+
+    c._stop_reason = stop_reason
+    assert c._attempt(turn, "solve", "queue", None, None) == ("end", "timeout", False)
+    assert launched == []
+
+
+def test_queue_resume_never_waits_for_the_check(env, monkeypatch):
+    env.write_settings(queue={"preflight": True})  # the start-up check is what this test is about
+    env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
+    fake.set_reply(env.fake_path, "team_solves", {"challenge_categories": [
+        {"id": 2, "name": "Web", "solved_challenges": [{"isOwned": True}]}]})
+    c = env.serve()
+    wait_for(lambda: c._preflight_hold, 20, "the hold")
+    entered, release, real_run = threading.Event(), threading.Event(), ctl.preflight_mod.run
+
+    def slow(client, event_id, stop=None):  # HTB is slow: the check takes as long as the test wants
+        entered.set()
+        release.wait(30)
+        return real_run(client, event_id, stop=stop)
+
+    monkeypatch.setattr(ctl.preflight_mod, "run", slow)
+    began = time.monotonic()
+    reply = env.call("queue", action="resume")
+    assert reply["ok"] and "running again now" in reply["message"] and time.monotonic() - began < 10
+    assert entered.wait(10)  # the driver checks at once
+    assert env.call("status")["ok"]  # other commands answer meanwhile
+    fake.set_reply(env.fake_path, "team_solves", None)
+    release.set()
+    wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the queue to run once the driver's check passed")
+
+
+def test_no_worker_when_the_target_file_does_not_hold_the_checked_target(env, monkeypatch):
+    """The worker reads TARGET from its folder: memory and the connection test agreeing is not enough if the file is
+    empty or holds another target (a failed write, a write not done yet)."""
+    c, turn, launched = _bare_controller(env, monkeypatch)
+    good = f"127.0.0.1:{env.listener.port}"
+    c._new_instance("sample-challenge", good, "owner")
+    checked, workdir = c._launch_target, paths.htb_work_dir(EVENT, "sample-challenge")
+    for content in ("", "203.0.113.7:31000"):
+        def check_then_rewrite(cid, content=content):  # the file differs from memory after the check passed
+            why = checked(cid)
+            state.write_target(workdir, content)
+            return why
+
+        c._launch_target = check_then_rewrite
+        assert c._attempt(turn, "solve", "queue", None, None) == ("end", "no_target", False)
+        assert launched == [] and "cleared or changed after the connection test" in env.events("htb_error")[-1]["text"]
+    c._launch_target = checked  # the file matches (written from memory when the work folder is prepared)
+    c._attempt(turn, "solve", "queue", None, None)
+    assert len(launched) == 1 and (workdir / "TARGET").read_text().strip() == good

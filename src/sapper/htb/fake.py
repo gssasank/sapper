@@ -7,8 +7,8 @@ client's own parsing (``client.Replies``), so the controller's tests exercise th
 and challenge solves are bare lists; a container start says only ``{"message": "Container starting."}``, its status is
 ``ready`` with ``hostname`` and ``ports`` once ready, and HTB's 404 error object when none runs.
 
-``SAPPER_HTB_FAKE=<path>`` (or ``FakeClient(path)``) names the file; it is read and written under a lock on every call,
-so a controller and a test can share it. It holds::
+``SAPPER_HTB_FAKE=<path>`` (or ``FakeClient(path)``) names the file; it is read and written under a lock (``<path>.lock``)
+on every call and replaced atomically, so a controller and a test can share it and a reader never sees half of it. It holds::
 
     {"event": {"id": 1, "name": "Drill", "flag_format": "HTB{...}"},
      "teams": [{"id": 7, "name": "sapper"}], "scores": [{"team": "sapper", "points": 0, "rank": 1}],
@@ -25,8 +25,11 @@ team solves list every category or only those with a solve. A challenge in ``sol
 The event may carry ``ai_usage_policy`` (default ``agentic_ai``), ``status``, ``starts_at`` and ``ends_at``. ``all_solves`` lists every team's solves
 (``team_id``, ``team_name``, ``challenge_id``, ``challenge_name``, ``at``);
 a correct submit adds our team's (the client's ``team_id``, else the first of ``teams``). ``files`` is a folder (relative to the state file) whose regular files a download copies. One container runs at a
-time. ``calls`` records every call HTB "received" (method, arguments; a flag only as its SHA-256). Every string a
-method returns passes through the redactor, as with the real client.
+time; its target is ``target_host`` (default 127.0.0.1) and ``target_port`` when set (a test's listener), else a
+made-up port. ``replies`` ({method: raw payload}) makes ``details``, ``team_solves``, ``my_teams`` or
+``container_status`` answer that payload as it is (``set_reply``), for replies HTB might send. ``calls`` records every
+call HTB "received" (method, arguments; a flag only as its SHA-256). Every string a method returns passes through the
+redactor, as with the real client.
 
 Knobs (``knobs`` in the file, or ``set_knob``): ``true`` (always), a count of calls, or a dict with ``times`` and
 options. ``down`` (every call fails; submit → not_sent), ``fail_before_send`` (submit → not_sent, not received),
@@ -61,27 +64,46 @@ KNOBS = ("down", "fail_before_send", "timeout_after_send", "unparsed_reply", "re
 
 
 @contextmanager
+def _exclusive(path: Path):
+    """The writers' lock: a lock file beside the state file (the state file itself is replaced on every write)."""
+    with open(path.with_name(path.name + ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _replace(path: Path, state: dict) -> None:
+    """Write the state to a temp file in the same folder and rename it over the file: readers see all or nothing."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as out:
+            json.dump(state, out, indent=1)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+@contextmanager
 def _locked(path: Path):
     """The state, loaded under an exclusive lock and written back when the block ends (also on an error, so a knob
     that fired is counted)."""
-    with open(path, "r+") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        state = json.load(handle)
+    with _exclusive(path):
+        state = json.loads(path.read_text())
         for key, empty in (("knobs", {}), ("calls", []), ("solved", []), ("all_solves", []), ("containers", {})):
             state.setdefault(key, empty)
         try:
             yield state
         finally:
-            handle.seek(0)
-            handle.truncate()
-            json.dump(state, handle, indent=1)
-            handle.flush()
-            os.fsync(handle.fileno())
+            _replace(path, state)
 
 
 def write_state(path, state: dict) -> Path:
     path = Path(path)
-    path.write_text(json.dumps(state, indent=1))
+    with _exclusive(path):
+        _replace(path, state)
     return path
 
 
@@ -93,6 +115,20 @@ def set_knob(path, name: str, value=True) -> None:
             state["knobs"].pop(name, None)
         else:
             state["knobs"][name] = value
+
+
+def set_reply(path, method: str, payload=None) -> None:
+    """Answer ``method`` with this raw payload from now on (None: build the reply again)."""
+    with _locked(Path(path)) as state:
+        replies = state.setdefault("replies", {})
+        if payload is None:
+            replies.pop(method, None)
+        else:
+            replies[method] = payload
+
+
+def _reply(state: dict, method: str, payload):
+    return (state.get("replies") or {}).get(method, payload)
 
 
 def calls(path, method: str | None = None) -> list[dict]:
@@ -161,6 +197,7 @@ class FakeClient(Replies):
         self.event_id, self.team_id = event_id, team_id
         self._event_team: dict = {}
         self.checks = dict(self.mapping.disabled)
+        self.reply_mismatches: dict[str, str] = {}
         self.state, self.reason = "ok", None
 
     def __repr__(self) -> str:
@@ -246,6 +283,7 @@ class FakeClient(Replies):
                            "participating_team": ({"id": team.get("id"), "name": team.get("name"), "rank": 1}
                                                   if team else None),
                            "challenges": challenges}
+            payload = _reply(state, "details", payload)
         return self._parse_details(event_id, self._checked("details", payload))
 
     def challenge_solves(self, htb_id) -> int | None:
@@ -269,7 +307,8 @@ class FakeClient(Replies):
                 group["solved_challenges"].append({"id": c.get("htb_id"), "category_id": cid, "category": name,
                                                    "isOwned": True, "name": c.get("name"), "flags_info": {}})
             payload = {"team_name": self._team(state).get("name"), "challenge_categories": list(groups.values())}
-        return self._parse_team_solves(payload)
+            payload = _reply(state, "team_solves", payload)
+        return self._parse_team_solves(self._checked("team_solves", payload))
 
     def _echo(self, state: dict) -> str:
         """With ``reflect_secrets``, text that echoes the token and every solved challenge's flag (a read reply)."""
@@ -313,7 +352,8 @@ class FakeClient(Replies):
             echo = self._echo(state)
             payload = [{"id": t.get("id"), "name": f"{t.get('name')}{echo}" if echo else t.get("name"),
                         "isCaptain": True} for t in state.get("teams", [])]
-        return self._parse_my_teams(payload)
+            payload = _reply(state, "my_teams", payload)
+        return self._parse_my_teams(self._checked("my_teams", payload))
 
     def download(self, htb_id, dest_dir) -> list[str]:
         with self._call("download", htb_id=htb_id) as state:
@@ -343,7 +383,7 @@ class FakeClient(Replies):
             others = [k for k, v in state["containers"].items() if k != str(htb_id) and v.get("state") == "running"]
             if others:
                 raise HTBError(f"another container is running (challenge {others[0]}); stop it first (fake)")
-            port = 30000 + len(state["calls"]) % 30000
+            port = state.get("target_port") or 30000 + len(state["calls"]) % 30000
             state["containers"][str(htb_id)] = {"state": "running", "polls": 0,
                                                 "target": f"{state.get('target_host', '127.0.0.1')}:{port}"}
             payload = {"message": "Container starting."}
@@ -379,6 +419,7 @@ class FakeClient(Replies):
                     host, _, port = str(box.get("target")).rpartition(":")
                     payload = {"status": "ready", "hostname": host or box.get("target"),
                                "ports": [int(port)] if port.isdigit() else []}
+            payload = _reply(state, "container_status", payload)
         try:
             return self._parse_container("container_status", self._checked("container_status", payload))
         except ErrorReply as error:
