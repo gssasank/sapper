@@ -11,13 +11,25 @@ removes an override), validates the result and writes it through the store.
 The time box (``[queue]``): ``box_s`` gives the base box per difficulty (``easy``/``medium``/``hard``/``insane``;
 a difficulty without an entry uses ``time_box_s``); ``extend_s``, ``progress_window_s`` and ``max_extensions`` the
 extensions at expiry; ``default_difficulty`` and the ``difficulty_points`` (upper bounds) and ``difficulty_solves``
-(lower bounds) tables how a challenge's difficulty is guessed (``resolve_difficulty``); ``parallel_pwn`` switches the
-parallel rule for hard pwn; ``max_continues`` and ``continue_min_left_s`` the fresh sessions on the same lane after a
-worker ends its turn without a solve (the controller's ``continue``); ``container_poll_s`` (above 0, at most 60) and
-``container_ready_s`` (at least 1) how often and how long a started container's status is asked until it is ready.
-These keys may be left out of the file: then
-there is no table (every box is ``time_box_s``), no extension, no parallel rule and no continue, as before. Unknown
-difficulty names, negative or non-finite numbers and unordered bound tables are a ``ConfigError``.
+(lower bounds) tables how a challenge's difficulty is guessed (``resolve_difficulty``); ``helpers`` (default false) and
+``helpers_off`` (a list of categories, default empty) the helper rule: every attempt on a Codex lane runs with Codex's
+subagents, except in the categories listed (the owner's per-challenge ``parallel`` on/off overrides it);
+``max_continues`` and ``continue_min_left_s`` the fresh sessions on the same lane after a worker ends its turn without a
+solve (the controller's ``continue``); ``container_poll_s`` (above 0, at most 60) and ``container_ready_s`` (at least 1)
+how often and how long a started container's status is asked until it is ready. These keys may be left out of the
+file: then there is no table (every box is ``time_box_s``), no extension, no helper rule and no continue, as before.
+Unknown difficulty names, negative or non-finite numbers and unordered bound tables are a ``ConfigError``. The old key ``parallel_pwn`` (the pwn-only rule
+it replaced) is still read without error, from the file or an event's overrides: ``parallel_pwn = false`` means
+``helpers = false`` unless ``queue.helpers`` itself is overridden; ``parallel_pwn = true`` changes nothing.
+
+Display names (the owner's rule: the monitoring page and the chat never show internal lane names or model ids): every
+lane has one, its ``display`` field in the file, else one derived by ``derive_display`` (Mythos models ``cc1-<effort>``,
+Opus models ``cc2-<effort>``, Sol on the priority tier ``sol-<effort>-fast``, on another tier ``sol-<effort>-normal``,
+DeepSeek flash ``flash-<effort>``, any other the lane name without the words in ``FORBIDDEN_WORDS``). Display names are
+unique (ignoring case), 1-40 of ``A-Z a-z 0-9 . _ -`` and never contain a word of ``FORBIDDEN_WORDS`` (ignoring case);
+anything else is a ``ConfigError``. ``Settings.display(lane)`` gives a lane's display name,
+``Settings.resolve_lane(name)`` the lane an id or a display name names, ``Settings.public_names()`` the table that turns internal names into display
+names in text meant for the chat (``control.public``).
 """
 
 from __future__ import annotations
@@ -29,6 +41,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import evaluate, kits
+from . import control
+from .redact import cap
 
 HTB_FILE = Path(__file__).resolve().parents[3] / "htb.toml"
 OVERRIDES_FILE = "settings.json"
@@ -45,18 +59,23 @@ DEFAULTS = {"scoreboard_refresh_s": 180}  # used when the file leaves the key ou
 SCOREBOARD_REFRESH = (120, 300)  # scoreboard_refresh_s: seconds in this range, or 0 = no scoreboard file
 QUEUE = {"enabled": bool, "time_box_s": int, "max_turns_per_challenge": int, "solves_refresh_s": int,
          "auto_import": bool, "box_s": dict, "extend_s": int, "progress_window_s": int, "max_extensions": int,
-         "default_difficulty": str, "difficulty_points": dict, "difficulty_solves": dict, "parallel_pwn": bool,
-         "continue_min_left_s": int, "max_continues": int, "container_poll_s": float, "container_ready_s": int}
+         "default_difficulty": str, "difficulty_points": dict, "difficulty_solves": dict, "helpers": bool,
+         "helpers_off": list, "continue_min_left_s": int, "max_continues": int, "container_poll_s": float,
+         "container_ready_s": int}
+LEGACY_QUEUE = {"parallel_pwn": bool}  # read without error (old event overrides); see the module docstring
 QUEUE_REQUIRED = ("enabled", "time_box_s", "max_turns_per_challenge", "solves_refresh_s", "auto_import")
-# [queue] keys a file may leave out: the old behaviour (one fixed box, no extension, no parallel rule, no continue)
+# [queue] keys a file may leave out: the old behaviour (one fixed box, no extension, no helper rule, no continue)
 QUEUE_DEFAULTS = {"box_s": {}, "extend_s": 1800, "progress_window_s": 900, "max_extensions": 0,
                   "default_difficulty": "medium", "difficulty_points": {}, "difficulty_solves": {},
-                  "parallel_pwn": False, "continue_min_left_s": 300, "max_continues": 0, "container_poll_s": 3.0,
-                  "container_ready_s": 120}
+                  "helpers": False, "helpers_off": [], "continue_min_left_s": 300, "max_continues": 0,
+                  "container_poll_s": 3.0, "container_ready_s": 120}
 DIFFICULTIES = ("easy", "medium", "hard", "insane")
 DIFFICULTY_WORDS = {"very easy": "easy", "easy": "easy", "medium": "medium", "normal": "medium", "hard": "hard",
                     "insane": "insane"}
 FILE_KEYS = {*SCALARS, "context", "queue", "lane", "chain", "kit"}
+FORBIDDEN_WORDS = ("cyber", "mythos", "opus", "claude", "gpt")  # never in a display name (ignoring case)
+DISPLAY_RE = re.compile(r"[A-Za-z0-9._-]{1,40}")
+VENDOR_MODEL_RE = re.compile(r"(claude|gpt|deepseek)-", re.IGNORECASE)  # model ids public_names() hides
 
 
 class ConfigError(ValueError):
@@ -77,7 +96,8 @@ class Queue:
     default_difficulty: str = "medium"
     difficulty_points: dict = field(default_factory=dict)  # difficulty -> upper bound on points
     difficulty_solves: dict = field(default_factory=dict)  # difficulty -> lower bound on solves
-    parallel_pwn: bool = False
+    helpers: bool = False                                  # every Codex attempt runs with subagents ...
+    helpers_off: tuple = ()                                # ... except in these categories
     continue_min_left_s: int = 300                         # a continue needs this much of the box left (0: any)
     max_continues: int = 0                                 # continues per lane per turn (0: off)
     container_poll_s: float = 3.0                          # a started container's status is asked this often ...
@@ -112,6 +132,67 @@ def resolve_difficulty(queue: Queue, htb, points, solves) -> tuple[str, str]:
     return queue.default_difficulty, "default"
 
 
+def scrub_name(name: str) -> str:
+    """A lane name without the parts that hold a word of ``FORBIDDEN_WORDS`` (``-``/``_`` separated); ``lane`` when
+    nothing is left."""
+    parts = [p for p in re.split(r"[-_\s]+", str(name)) if p and not any(w in p.lower() for w in FORBIDDEN_WORDS)]
+    return "-".join(parts)[:40] or "lane"
+
+
+def derive_display(name: str, lane: dict) -> str:
+    """A lane's display name when its ``display`` field is absent (the scheme in the module docstring; the model id's
+    ``-``/``.``/``_`` separated words decide)."""
+    words, agent = _model_words(lane.get("model")), lane.get("agent")
+    effort = str(lane.get("effort") or "default")
+    if "mythos" in words:
+        return f"cc1-{effort}"
+    if "opus" in words:
+        return f"cc2-{effort}"
+    if agent == "codex" and "sol" in words:
+        return f"sol-{effort}-" + ("fast" if evaluate.service_tier(lane) == "priority" else "normal")
+    if agent == "deepseek" and "flash" in words:
+        return f"flash-{effort}"
+    return scrub_name(name)
+
+
+def _model_words(model) -> set[str]:
+    return set(re.split(r"[-._\s]+", str(model or "").lower()))
+
+
+def model_family(model: str) -> str:
+    """What ``public_names`` shows instead of a vendor model id."""
+    words = _model_words(model)
+    return next((family for word, family in (("mythos", "cc1"), ("opus", "cc2"), ("sol", "sol"), ("flash", "flash"))
+                 if word in words), "model")
+
+
+def _displays(lanes: dict[str, dict]) -> dict[str, str]:
+    """Each lane's display name. Ignoring case, no two lane ids are the same, no two display names are, and no
+    display name is another lane's id (a lane's display may be its own id), so a name always means one lane."""
+    displays, seen, ids = {}, {}, {}
+    for name in lanes:
+        if name.lower() in ids:
+            raise ConfigError(f"lanes {ids[name.lower()]!r} and {name!r} differ only in case; rename one")
+        ids[name.lower()] = name
+    for name, lane in lanes.items():
+        value = lane.get("display")
+        if value is None:
+            value = derive_display(name, lane)
+        if not isinstance(value, str) or not DISPLAY_RE.fullmatch(value):
+            raise ConfigError(f"lane {name!r}: display must be 1-40 of A-Z, a-z, 0-9, '.', '_', '-' (got {value!r})")
+        if any(word in value.lower() for word in FORBIDDEN_WORDS):
+            raise ConfigError(f"lane {name!r}: display {value!r} must not contain {', '.join(FORBIDDEN_WORDS)}")
+        if value.lower() in seen:
+            raise ConfigError(f"lanes {seen[value.lower()]!r} and {name!r} have the same display name {value!r}; give "
+                              "one a `display`")
+        if ids.get(value.lower(), name) != name:
+            raise ConfigError(f"lane {name!r}: display {value!r} is the id of lane {ids[value.lower()]!r}; give it "
+                              "another `display`")
+        seen[value.lower()] = name
+        displays[name] = value
+    return displays
+
+
 @dataclass(frozen=True)
 class Settings:
     submit_mode: str
@@ -131,6 +212,7 @@ class Settings:
     lanes: dict[str, dict]                 # lane name -> evaluate.load_lanes's definition
     chain: dict[str, tuple[str, ...]]      # category -> lane names, in order
     kits: dict[str, dict]                  # category -> setup; per-agent overrides under "agents"
+    displays: dict[str, str] = field(default_factory=dict)  # lane name -> display name
     overrides: dict = field(default_factory=dict)
     source: Path = HTB_FILE
 
@@ -140,8 +222,53 @@ class Settings:
 
     def lane(self, name: str) -> dict:
         if name not in self.lanes:
-            raise ConfigError(f"no lane {name!r} in {self.source.name}")
+            raise ConfigError(f"no lane {self.display(name)!r} in {self.source.name}")
         return self.lanes[name]
+
+    def display(self, lane: str | None) -> str | None:
+        """The lane's display name (a lane no longer in the file: its scrubbed name); None for None."""
+        if lane is None:
+            return None
+        return self.displays.get(lane) or scrub_name(lane)
+
+    def display_names(self) -> str:
+        return ", ".join(self.display(name) for name in self.lanes)
+
+    def resolve_lane(self, name) -> str:
+        """The lane ``name`` names: its id or its display name (ignoring case and surrounding spaces). An unknown
+        name, or one that is one lane's id and another's display name, is a ``ConfigError`` listing the display
+        names."""
+        key = name.strip().lower() if isinstance(name, str) else None
+        hits = {lane for lane in self.lanes if key and key in (lane.lower(), self.display(lane).lower())}
+        if len(hits) == 1:
+            return hits.pop()
+        if hits:
+            raise ConfigError(f"lane {name!r} is ambiguous; name it by its display name: {self.display_names()}")
+        raise ConfigError(f"no lane {name!r}; lanes: {self.display_names()}")
+
+    def public_names(self) -> dict[str, str]:
+        """Internal name -> what text for the chat shows instead: every lane id whose display name differs, and every
+        vendor model id of a lane (``claude-*``, ``gpt-*``, ``deepseek-*``) as its family (``model_family``)."""
+        names = {lane: display for lane, display in self.displays.items() if lane != display}
+        for lane in self.lanes.values():
+            model = str(lane.get("model") or "")
+            if VENDOR_MODEL_RE.match(model):
+                names.setdefault(model, model_family(model))
+        return names
+
+    def public_text(self, text, keep=(), redactor=None, limit: int | None = None) -> str:
+        """Controller- or adapter-written text as a person may read it (before it is persisted to ``events.jsonl`` or
+        ``state.json``), in this order, the one rule wherever names and secrets meet: (1) ``redactor`` masks every
+        registered secret in the ORIGINAL text (a name replacement inside a flag would otherwise hide it from the
+        redactor); (2) every lane id and vendor model id of ``public_names`` replaced as a whole token, except inside
+        a string of ``keep`` quoted in it (the challenge's id, name and target: ``control.replace_tokens``); (3)
+        redacted once more (a replacement cannot complete a secret either); (4) capped at ``limit`` characters."""
+        if redactor is not None:
+            text = redactor.redact(text)
+        text = control.replace_tokens(text, self.public_names(), keep)
+        if redactor is not None:
+            text = redactor.redact(text)
+        return cap(text, limit) if limit is not None else text
 
     def kit_for(self, category: str, agent: str) -> dict:
         """``run_attempt``'s ``kit``, ``card_only``, ``card_override`` and ``kit_options`` for a category on an agent
@@ -163,11 +290,14 @@ class Settings:
         return self.context.replace("{event}", event_name).strip()
 
     def as_dict(self) -> dict:
-        """The settings a ``settings`` ack shows (no secrets exist here)."""
+        """The settings a ``settings`` ack shows (no secrets exist here); lanes and chains by display name."""
         return {**{k: getattr(self, k) for k in SCALARS}, "queue": {k: (dict(v) if isinstance(v, dict) else v)
                                                                      for k, v in vars(self.queue).items()},
-                "chain": {k: list(v) for k, v in self.chain.items()}, "lanes": list(self.lanes),
-                "overrides": dict(self.overrides)}
+                "chain": {k: [self.display(x) for x in v] for k, v in self.chain.items()},
+                "lanes": [self.display(x) for x in self.lanes],
+                "overrides": {k: ([self.display(x) if isinstance(x, str) else x for x in v]
+                                  if k.startswith("chain.") and isinstance(v, list) else v)
+                              for k, v in self.overrides.items()}}
 
 
 def _typed(value, kind, where: str, optional: bool = False):
@@ -189,7 +319,7 @@ def _apply(data: dict, overrides: dict) -> dict:
     for key, value in overrides.items():
         if key in SCALARS:
             data[key] = value
-        elif key.startswith("queue.") and key[6:] in QUEUE:
+        elif key.startswith("queue.") and (key[6:] in QUEUE or key[6:] in LEGACY_QUEUE):
             data["queue"][key[6:]] = value
         elif key.startswith("chain.") and key[6:]:
             data["chain"][key[6:]] = value
@@ -278,14 +408,20 @@ def load(path: Path | str | None = None, overrides: dict | None = None) -> Setti
     low, high = SCOREBOARD_REFRESH
     if values["scoreboard_refresh_s"] != 0 and not low <= values["scoreboard_refresh_s"] <= high:
         raise ConfigError(f"scoreboard_refresh_s must be 0 (off) or {low} to {high} seconds")
-    queue = _queue(data.get("queue") or {})
+    displays = _displays(lanes)
+    raw_queue = dict(data.get("queue") or {})
+    legacy = raw_queue.pop("parallel_pwn", None)
+    if legacy is not None and _typed(legacy, bool, "queue.parallel_pwn") is False and "queue.helpers" not in overrides:
+        raw_queue["helpers"] = False  # the old pwn-only rule switched off: no helper rule either
+    queue = _queue(raw_queue)
     chain = {}
     for category, names in (data.get("chain") or {}).items():
         if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
             raise ConfigError(f"chain.{category}: expected a non-empty list of lane names")
         missing = [n for n in names if n not in lanes]
         if missing:
-            raise ConfigError(f"chain.{category}: unknown lanes {missing} (lanes: {list(lanes)})")
+            raise ConfigError(f"chain.{category}: unknown lanes {missing} (lanes: "
+                              f"{', '.join(displays[n] for n in lanes)})")
         chain[category] = tuple(names)
     kit_table = data.get("kit") or {}
     setups = {category: _kit_setup(category, raw) for category, raw in kit_table.items()}
@@ -293,7 +429,7 @@ def load(path: Path | str | None = None, overrides: dict | None = None) -> Setti
     if not isinstance(context, str) or not context.strip():
         raise ConfigError(f"{source.name}: context (the HTB context statement) is missing")
     return Settings(**values, context=context, queue=queue, lanes=lanes, chain=chain, kits=setups,
-                    overrides=overrides, source=source)
+                    displays=displays, overrides=overrides, source=source)
 
 
 def _difficulty_table(raw, key: str) -> dict:
@@ -319,6 +455,10 @@ def _queue(raw: dict) -> Queue:
         value = raw.get(key, QUEUE_DEFAULTS.get(key))
         if kind is dict:
             values[key] = _difficulty_table(value, key)
+        elif kind is list:
+            if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+                raise ConfigError(f"queue.{key}: expected a list of category names")
+            values[key] = tuple(dict.fromkeys(v.strip().lower() for v in value))
         else:
             values[key] = _typed(value, kind, f"queue.{key}")
     queue = Queue(**values)

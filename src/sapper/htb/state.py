@@ -6,7 +6,8 @@ The event folder ``paths.htb_dir(event)`` (0700, every file 0600) is the control
     settings.json              overrides of htb.toml (written only by ``config.update_overrides``)
     ledger.jsonl               attempt/turn lifecycle (B2); ``instance`` lines {challenge, instance_n, target}
     flags.jsonl                the only authority for flags: one full record per transition (``fold_flags``)
-    events.jsonl               the read model's log: {seq, at, type, challenge, attempt_id, lane, text, data}
+    events.jsonl               the read model's log: {seq, at, type, challenge, attempt_id, lane, lane_display, text,
+                               data} (``lane`` is the internal lane id; ``lane_display`` its display name)
     state.json                 the read model snapshot (``write_snapshot``)
     intake.json                the gate's candidate read offsets per attempt (a cache: re-reading is harmless)
     challenges/<id>/challenge.json, files/   metadata and the pristine player files
@@ -481,13 +482,20 @@ class Store:
         return out
 
     def log_event(self, type: str, *, challenge: str | None = None, attempt_id: str | None = None,
-                  lane: str | None = None, text: str = "", data: dict | None = None) -> dict:
-        """One ``events.jsonl`` line: ``seq`` continues after a restart, ``text`` is redacted and capped at 300
-        characters, ``data`` keeps only numbers, booleans and id-like strings."""
+                  lane: str | None = None, text: str = "", data: dict | None = None, keep=()) -> dict:
+        """One ``events.jsonl`` line: ``seq`` continues after a restart, ``text`` has every lane id and vendor model
+        id replaced, redacted and capped at 300 characters (``config.Settings.public_text``: secrets are masked in
+        the original text before any name is replaced; the challenge id, the attempt id and ``keep`` are never
+        changed where quoted), ``data`` keeps only numbers, booleans and id-like strings. ``lane_display`` is the
+        lane's display name (``config.Settings.display``; null without a lane)."""
+        text = self.settings.public_text(str(text), lambda: (challenge, attempt_id,
+                                                             *(keep() if callable(keep) else keep)),
+                                         redactor=self.redactor, limit=TEXT_CAP)
         with self.lock:
             self._seq += 1
             line = {"seq": self._seq, "at": self.clock(), "type": str(type), "challenge": challenge,
-                    "attempt_id": attempt_id, "lane": lane, "text": self.redactor.capped(text, TEXT_CAP),
+                    "attempt_id": attempt_id, "lane": lane, "lane_display": self.settings.display(lane),
+                    "text": text,
                     "data": self._clean_data(data)}
             self._log_bytes = append_jsonl(self.root / "events.jsonl", line)
             return line
@@ -508,7 +516,8 @@ class Store:
         attempt_deadline_at, last_activity_at, retry_after, target, last_note, last_end, eligible, skip_reason,
         target_ok, target_checked_at, difficulty, difficulty_source, box_extensions, parallel}}. Without them a row's
         difficulty is the challenge record's (else ``default_difficulty``, source ``default``), ``box_extensions`` 0
-        and ``parallel`` false."""
+        and ``parallel`` false. Each row's ``lane`` (the internal id) has its display name in ``lane_display``, and the
+        top-level ``lanes`` lists every lane of the settings as {id, display, agent} (no model id)."""
         runtime = runtime or {}
         fold = fold or self.fold_flags()
         settings = self.settings
@@ -545,7 +554,8 @@ class Store:
             hold = ("wrong_cap" if wrong >= settings.wrong_cap else "manual_mode" if settings.submit_mode == "manual"
                     else None if client_ok else "client_unavailable")
             row = {"id": cid, "name": str(item.get("name") or cid), "category": str(item.get("category") or ""),
-                   "state": state, "lane": live.get("lane"), "attempt_id": live.get("attempt_id"),
+                   "state": state, "lane": live.get("lane"), "lane_display": settings.display(live.get("lane")),
+                   "attempt_id": live.get("attempt_id"),
                    "attempt_n": int(live.get("attempt_n") or 0),
                    "instance_n": int(live.get("instance_n") or self.current_instance(cid)),
                    "wrong_flags": wrong, "held_flags": held.get(cid, 0), "resumes": int(live.get("resumes") or 0),
@@ -590,7 +600,8 @@ class Store:
                           "flag_pattern_confirmed": "flag_regex" in settings.overrides,
                           "flag_regex": settings.flag_regex},
                 "controller": controller, "vendors": vendors, "queue": queue, "challenges": challenges,
-                "flags": flags}
+                "flags": flags, "lanes": [{"id": name, "display": settings.display(name), "agent": lane["agent"]}
+                                          for name, lane in settings.lanes.items()]}
 
     def write_snapshot(self, runtime: dict | None = None, fold: FlagFold | None = None) -> dict:
         """Build the snapshot (``snapshot``) and write ``state.json`` atomically (0600)."""

@@ -17,6 +17,12 @@ received, naming its command id (look in ``events``/``status``).
 ``wrong_ceiling`` is CLI-only: it is removed from every reply this server returns (the controller also refuses a
 change to it from here).
 
+Names: the controller answers ``by: mcp`` with display names (``control.public``, by field: lane-id fields become
+display names and controller text loses internal names, while flag values, ids, names, targets, HTB's data and keys are
+never changed), so the challenge filter below still matches ids; the stale ``state.json`` of a down controller is
+translated here the same way (its ``lanes`` list). Lane arguments take the
+display names those replies show.
+
 This module never imports ``sapper.htb.token``, ``sapper.htb.client`` or the controller: only ``sapper.htb.control``.
 Not exposed, ever: joining an event, raw HTB tool calls, the token, signed URLs, ``wrong_ceiling``.
 """
@@ -58,6 +64,7 @@ OUTWARD = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_worl
 Challenge = Annotated[str, Field(description="a challenge id, as `status` lists it (a-z, 0-9, '-')")]
 OptChallenge = Annotated[str | None, Field(description="only this challenge id (default: all)")]
 Note = Annotated[str, Field(description="the owner's note for the worker (at most 2000 characters)")]
+LANE = "a lane's name as `status` and `settings` show it (for example cc1-medium or sol-high-fast)"
 
 # Seconds per socket attempt (control.call tries twice) and for the whole exchange. The controller answers ordinary
 # ops at once; two attempts would outlast the deadline, so a silent controller always ends on the deadline.
@@ -142,6 +149,7 @@ def _status_down(error: Exception, challenge: str | None, event: str | None) -> 
     age = round(time.time() - beat) if isinstance(beat, (int, float)) else None
     if challenge:
         state = dict(state, challenges=[r for r in state.get("challenges") or [] if r.get("id") == challenge])
+    state = control.public(state, control.state_names(state))
     head = last["message"] if not last["running"] else f"controller not running on its socket ({error})"
     return _dump({"ok": False,
                   "message": f"{head}; last known state from state.json, stale"
@@ -231,7 +239,7 @@ def build(event: str | None = None) -> MCPServer:
     @tool(annotations=ACTION, description=(
         "Start a turn on a challenge now. Refused while another challenge runs (the queue normally starts the next "
         "one by itself; use `queue` pin to run one next). lane is optional (default: the challenge's chain)."))
-    async def start(challenge: Challenge, lane: Annotated[str | None, Field(description="a lane name from settings")] = None,
+    async def start(challenge: Challenge, lane: Annotated[str | None, Field(description=LANE)] = None,
               note: Annotated[str | None, Field(description="a note for the worker")] = None) -> str:
         return await call("start", challenge=challenge, lane=lane, note=note)
 
@@ -251,7 +259,7 @@ def build(event: str | None = None) -> MCPServer:
     @tool(annotations=ACTION, description=(
         "Restart the running attempt on another lane (same time box); with nothing running, starts the challenge on "
         "that lane. " + ATTEMPT_ID + " attempt_id is required while the challenge runs."))
-    async def switch(challenge: Challenge, lane: Annotated[str, Field(description="a lane name from settings")],
+    async def switch(challenge: Challenge, lane: Annotated[str, Field(description=LANE)],
                attempt_id: Annotated[str | None, Field(
                    description="the running attempt's id (required while the challenge runs)")] = None,
                note: Annotated[str | None, Field(description="a note for the worker")] = None) -> str:
@@ -278,9 +286,11 @@ def build(event: str | None = None) -> MCPServer:
         "wait_s, wrong_cap, candidates_per_attempt, starts_at, ends_at (Unix times), queue.enabled, "
         "queue.time_box_s, queue.max_turns_per_challenge, queue.solves_refresh_s, queue.auto_import, queue.box_s "
         "(difficulty -> seconds), queue.extend_s, queue.progress_window_s, queue.max_extensions, "
-        "queue.default_difficulty, queue.difficulty_points, queue.difficulty_solves, queue.parallel_pwn, "
+        "queue.default_difficulty, queue.difficulty_points, queue.difficulty_solves, queue.helpers (every sol session "
+        "may start helpers), queue.helpers_off (categories where it does not), "
         "queue.max_continues, queue.continue_min_left_s, queue.container_poll_s, queue.container_ready_s, "
-        "chain.<category> (a list of lane names), htb_event_id (fixed once a challenge exists). Showing is always "
+        "chain.<category> (a list of lane names as `settings` shows them), htb_event_id (fixed once a challenge "
+        "exists). Showing is always "
         "fine; for a change: " + OWNER_ONLY))
     async def settings(changes: Annotated[dict[str, Any] | None, Field(
                      description="setting name -> new value (null removes an override); omit to show")] = None) -> str:
@@ -317,11 +327,15 @@ def build(event: str | None = None) -> MCPServer:
         return await call("extend", challenge=challenge, minutes=minutes, attempt_id=attempt_id)
 
     @tool(annotations=ACTION, description=(
-        "Parallel mode for a challenge (Codex lanes only: the worker may start subagents): on, off, or auto (the "
-        "rule: pwn + insane from the first attempt, pwn + hard from the second). Applies from its next attempt. "
-        + OWNER_ONLY))
-    async def parallel(challenge: Challenge, mode: Literal["on", "off", "auto"]) -> str:
-        return await call("parallel", challenge=challenge, mode=mode)
+        "Helpers for a challenge (sol lanes only: the worker may start subagents): on, off, or auto (the rule: every "
+        "sol session has helpers, except in the categories of queue.helpers_off). A running sol session whose helpers "
+        "change is restarted at once on the same lane (same time box, folder and NOTES.md); otherwise it applies to "
+        "the challenge's next sol session. The reply says which happened; calling it again with the same mode changes "
+        "nothing. attempt_id is optional (refused if stale). " + OWNER_ONLY))
+    async def parallel(challenge: Challenge, mode: Literal["on", "off", "auto"],
+                       attempt_id: Annotated[str | None, Field(
+                           description="optional: the running attempt's id; refused if it is not")] = None) -> str:
+        return await call("parallel", challenge=challenge, mode=mode, attempt_id=attempt_id)
 
     @tool(annotations=ACTION, description=(
         "Record the owner's own verdict on a held, unknown or rejected flag (ok solves the challenge, bad counts it "

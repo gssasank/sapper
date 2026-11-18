@@ -1,7 +1,9 @@
 # The Hack The Box event's settings (Plan 008): lanes, chains, tool setups and the flag gate's numbers.
 # No secrets. Read by src/sapper/htb/config.py; every value outside [[lane]], [kit] and `context` can be changed per
 # event through the controller's `settings` command, which writes the event folder's settings.json (overrides only).
-# The [[lane]] entries use lanes.toml's format, so `sapper.evaluate.load_lanes("htb.toml")` reads them.
+# The [[lane]] entries use lanes.toml's format, so `sapper.evaluate.load_lanes("htb.toml")` reads them. `display` is the
+# name the monitoring page and the chat show (never "cyber", "mythos", "opus", "claude" or "gpt"); a lane without one
+# gets a derived name (config.derive_display). `start --lane`, `switch` and `settings chain.*` accept either name.
 
 submit_mode = "auto"          # auto: candidates that pass the checks are sent; manual: every candidate is held for approval
 auto_failover = true
@@ -36,7 +38,11 @@ max_extensions = 2            # per turn; the owner's `extend` does not count
 default_difficulty = "medium"
 difficulty_points = { easy = 300, medium = 600, hard = 900 }
 difficulty_solves = { easy = 50, medium = 15, hard = 1 }
-parallel_pwn = true           # pwn + insane (first attempt) or + hard (second attempt on) on Codex runs with subagents
+# Helpers: every attempt on a Codex lane runs with Codex's subagents (and a short paragraph saying when to use them),
+# for every category and difficulty, except the categories in helpers_off. The owner's `parallel <challenge> on|off`
+# overrides this per challenge (auto = this rule).
+helpers = true
+helpers_off = []
 # A worker that ends its session without a correct flag (not refused, not stopped) gets a fresh session on the same
 # lane in the same turn, with a note to continue from NOTES.md, at most max_continues times per lane per turn; then the
 # next lane of the chain. Only while at least continue_min_left_s of the box is left (0 = whenever any time is left).
@@ -45,18 +51,21 @@ continue_min_left_s = 300
 
 [[lane]]
 name = "mythos-medium"
+display = "cc1-medium"
 agent = "claude"
 model = "claude-mythos-5-2"
 effort = "medium"
 
 [[lane]]
 name = "mythos-low"           # used only if the owner switches a chain to it (Claude quota running short)
+display = "cc1-low"
 agent = "claude"
 model = "claude-mythos-5-2"
 effort = "low"
 
 [[lane]]
 name = "sol-cyber-high-fast"
+display = "sol-high-fast"
 agent = "codex"
 model = "gpt-6-sol"
 effort = "high"
@@ -66,9 +75,27 @@ env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVIC
 
 [[lane]]
 name = "flash-max"
+display = "flash-max"
 agent = "deepseek"
 model = "deepseek-flash"
 effort = "max"
+
+# Fallback lanes, in no chain: the owner names them with `switch`, `start --lane` or `settings chain.<category>`.
+[[lane]]
+name = "sol-cyber-xhigh-fast"
+display = "sol-xhigh-fast"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "xhigh"
+# The owner's explicit exception to the no-fast-mode rule, for the HTB event only (as sol-cyber-high-fast).
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_SERVICE_TIER = "priority", SAPPER_CODEX_APPS = "off" }
+
+[[lane]]
+name = "mythos-high"
+display = "cc1-high"
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "high"
 
 [chain]
 pwn = ["sol-cyber-high-fast", "flash-max"]

@@ -5,6 +5,7 @@ fixture of the controller tests). Offline."""
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -432,3 +433,288 @@ def test_wrong_ceiling_is_removed_from_every_reply(monkeypatch):
             assert shown["data"]["rows"] == [{"keep": 2}], name
 
     in_memory(test, "ev")
+
+
+# ---------------------------------------------------------------- display names (Plan 008 PR P)
+
+SCAN_SETTINGS = """\
+submit_mode = "auto"
+auto_failover = true
+auto_resume = true
+spacing_s = 0
+wait_s = 5
+wrong_cap = 3
+wrong_ceiling = 5
+candidates_per_attempt = 10
+flag_regex = '^HTB\\\\{[^\\\\s{}]{1,200}\\\\}$'
+context = "Context: this is the {event} drill."
+[queue]
+enabled = true
+time_box_s = 120
+max_turns_per_challenge = 1
+solves_refresh_s = 600
+auto_import = true
+helpers = true
+max_continues = 1
+continue_min_left_s = 0
+[[lane]]
+name = "mythos-medium"
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "medium"
+[[lane]]
+name = "mythos-low"
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "low"
+[[lane]]
+name = "sol-cyber-high-fast"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "high"
+env = { SAPPER_CODEX_SERVICE_TIER = "priority" }
+[[lane]]
+name = "sol-cyber-xhigh-fast"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "xhigh"
+env = { SAPPER_CODEX_SERVICE_TIER = "priority" }
+[[lane]]
+name = "flash-max"
+agent = "deepseek"
+model = "deepseek-flash"
+effort = "max"
+[chain]
+web = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
+pwn = ["sol-cyber-xhigh-fast"]
+rev = ["mythos-low"]
+"""
+# The lanes carry real model ids (their displays are derived); the fake agent plays a scenario per lane.
+SCAN_SCENARIOS = {("claude-mythos-5-2", "medium"): "block-after-0", ("claude-mythos-5-2", "low"): "idle",
+                  ("gpt-6-sol", "high"): "finish-unsolved", ("gpt-6-sol", "xhigh"): "idle",
+                  ("deepseek-flash", "max"): "htb-solve"}
+INTERNAL = ("mythos-medium", "mythos-low", "sol-cyber-high-fast", "sol-cyber-xhigh-fast", "claude-mythos-5-2",
+            "gpt-6-sol", "deepseek-flash")
+# Model ids and the words a display name never holds. The vendor names alone (claude, codex, deepseek) are allowed: the
+# vendor health map is keyed by them and attempt ids carry them (``<time>-<challenge>-<agent>-<hex>``).
+FORBIDDEN = re.compile(r"cyber|mythos|opus|claude-(mythos|opus|sonnet|haiku)|gpt-\d|deepseek-(flash|chat|v\d)",
+                       re.IGNORECASE)
+MACHINE_KEYS = ("lane", "from_lane", "to_lane")  # internal lane ids, documented as machine fields
+
+
+def scenario_loader(_agent):
+    from dataclasses import replace
+
+    from sapper.agents.fake import FakeAdapter
+
+    class Scenario(FakeAdapter):
+        def run(self, spec, stop):
+            return super().run(replace(spec, model=SCAN_SCENARIOS[(spec.model, spec.effort)]), stop)
+
+    return Scenario()
+
+
+def human(value):
+    """``value`` without the machine lane-id fields (and the ids in state.json's ``lanes`` list)."""
+    if isinstance(value, dict):
+        drop = MACHINE_KEYS + (("id",) if set(value) == {"id", "display", "agent"} else ())
+        return {k: human(v) for k, v in value.items() if k not in drop}
+    if isinstance(value, list):
+        return [human(v) for v in value]
+    return value
+
+
+def test_no_tool_result_or_human_field_names_an_internal_lane_or_model(env):
+    env.settings.write_text(SCAN_SETTINGS)
+    env.add_htb(601, "Scan Web", "web", solves=90)
+    env.add_htb(602, "Scan Pwn", "pwn", solves=50)
+    env.add_htb(603, "Scan Rev", "rev", solves=10)
+    c = env.serve(load_adapter=scenario_loader)
+    assert c.settings.displays == {"mythos-medium": "cc1-medium", "mythos-low": "cc1-low",
+                                   "sol-cyber-high-fast": "sol-high-fast", "sol-cyber-xhigh-fast": "sol-xhigh-fast",
+                                   "flash-max": "flash-max"}
+    # web: a refusal, its retry, a failover, a continue, a failover again, then a solve
+    wait_for(lambda: c.gate.is_solved("scan-web"), 60, "the web solve")
+    pwn = wait_for(lambda: c.active is not None and c.active.challenge == "scan-pwn" and c.active, 30, "pwn to run")
+    results = []
+
+    async def test(client: Client):
+        async def tool(name, **args):
+            result = await client.call_tool(name, args)
+            results.append(result.content[0].text)
+            return json.loads(result.content[0].text)
+
+        status = await tool("status")
+        assert status["data"]["active"]["lane"] == "sol-xhigh-fast" and status["data"]["active"]["parallel"] is True
+        assert "running scan-pwn on sol-xhigh-fast" in status["message"]
+        restart = await tool("parallel", challenge="scan-pwn", mode="off")
+        assert restart["data"]["restarted"] and "sol-xhigh-fast" in restart["message"]
+        with anyio.fail_after(20):
+            while c.active is None or c.active.attempt_id != restart["data"]["attempt_id"]:
+                await anyio.sleep(0.05)
+        unknown = await tool("switch", challenge="scan-pwn", lane="nope", attempt_id=restart["data"]["attempt_id"])
+        assert not unknown["ok"]
+        assert "cc1-medium, cc1-low, sol-high-fast, sol-xhigh-fast, flash-max" in unknown["message"]
+        switched = await tool("switch", challenge="scan-pwn", lane="cc1-low", attempt_id=restart["data"]["attempt_id"])
+        assert switched["ok"] and switched["data"]["lane"] == "cc1-low" and "on cc1-low" in switched["message"]
+        with anyio.fail_after(20):
+            while c.active is None or c.active.attempt_id != switched["data"]["attempt_id"]:
+                await anyio.sleep(0.05)
+        assert c.active.lane == "mythos-low"
+        await tool("queue", action="pause")
+        chain = await tool("settings", changes={"chain.rev": ["sol-high-fast", "CC1-medium"]})
+        assert chain["ok"] and chain["data"]["settings"]["chain"]["rev"] == ["sol-high-fast", "cc1-medium"]
+        assert chain["data"]["settings"]["overrides"]["chain.rev"] == ["sol-high-fast", "cc1-medium"]
+        bad = await tool("settings", changes={"chain.rev": ["sol-xxl"]})
+        assert not bad["ok"] and "sol-xhigh-fast" in bad["message"]
+        await tool("stop", challenge="scan-pwn", attempt_id=switched["data"]["attempt_id"])
+        with anyio.fail_after(20):
+            while c.busy is not None:
+                await anyio.sleep(0.05)
+        started = await tool("start", challenge="scan-rev", lane="sol-xhigh-fast", note="by display name")
+        assert started["ok"] and started["data"]["lane"] == "sol-xhigh-fast"
+        with anyio.fail_after(20):
+            while c.active is None or c.active.challenge != "scan-rev":
+                await anyio.sleep(0.05)
+        await tool("stop", challenge="scan-rev", attempt_id=started["data"]["attempt_id"])
+        for name, args in (("status", {}), ("events", {"limit": 200}), ("events", {"since_seq": 150, "limit": 200}),
+                           ("flags", {}), ("settings", {}), ("status", {"challenge": "scan-web"})):
+            assert (await tool(name, **args))["ok"]
+
+    in_memory(test)
+    wait_for(lambda: c.busy is None, 20, "the controller to settle")
+    # the session had what the scan is about
+    kinds = {e["type"] for e in env.events()}
+    assert {"refusal", "retry", "failover", "continue", "parallel_restart", "flag_correct"} <= kinds
+    assert {a["reason"] for a in env.ledger("attempt_started")} >= {"queue", "retry", "failover", "continue",
+                                                                    "parallel", "switch", "start"}
+    assert pwn.lane == "sol-cyber-xhigh-fast" and any("sol-cyber-high-fast" == a["lane"]
+                                                      for a in env.ledger("attempt_started"))  # ids stay internal
+    for text in results:  # every MCP tool result, as the chat reads it
+        for name in INTERNAL:
+            assert name not in text
+        assert not FORBIDDEN.search(text), FORBIDDEN.search(text)
+    snapshot = json.loads((env.event_dir / "state.json").read_text())
+    assert {lane["id"]: lane["display"] for lane in snapshot["lanes"]} == c.settings.displays
+    assert all(row["lane_display"] in (None, *c.settings.displays.values()) for row in snapshot["challenges"])
+    for blob in (json.dumps(human(snapshot)), json.dumps(human(env.events()))):
+        assert not FORBIDDEN.search(blob), FORBIDDEN.search(blob)
+    moves = [e for e in env.events() if e["type"] in ("failover", "retry", "continue")]
+    assert all(e["data"]["from_display"] == c.settings.display(e["data"]["from_lane"]) for e in moves)
+    assert all(e["lane_display"] == c.settings.display(e["lane"]) for e in env.events())
+
+
+def test_status_of_a_down_controller_shows_display_names(env):
+    env.settings.write_text(SCAN_SETTINGS)
+    env.add_htb(611, "Down Pwn", "pwn", solves=50)
+    c = env.serve(load_adapter=scenario_loader)
+    wait_for(lambda: c.active is not None, 30, "the attempt")
+    c.shutdown()
+    raw = (env.event_dir / "state.json").read_text()
+    assert "sol-cyber-xhigh-fast" in raw  # the read model keeps the id for the page
+
+    async def test(client: Client):
+        result = await client.call_tool("status", {})
+        text = result.content[0].text
+        reply = json.loads(text)
+        assert reply["data"]["stale"] and not FORBIDDEN.search(text)
+        assert {r["lane"] for r in reply["data"]["state"]["challenges"]} == {"sol-xhigh-fast"}
+
+    in_memory(test)
+
+
+def test_opaque_data_naming_a_lane_or_a_model_comes_back_byte_identical(env):
+    """``control.public`` translates by field: flag values, challenge ids, names, targets, descriptions and HTB's own
+    data that contain a lane id and a model id come back unchanged, keys never change, the challenge filter still
+    finds its row, and the lane fields are display names."""
+    env.settings.write_text(SCAN_SETTINGS.replace('submit_mode = "auto"', 'submit_mode = "manual"')
+                            .replace("auto_import = true", "auto_import = false"))
+    value, cid = "HTB{mythos-medium/gpt-6-sol}", "mythos-medium"
+    name, target = "mythos-medium gpt-6-sol box", "mythos-medium.gpt-6-sol.htb:31337"
+    description = "use mythos-medium, not gpt-6-sol"
+    env.mp.setenv("SAPPER_FAKE_FLAG", value)
+    env.add_htb(621, "mythos-medium gpt-6-sol", "web", solves=5)  # HTB's own data: htb_info details
+
+    def solving(_agent):
+        from dataclasses import replace
+
+        from sapper.agents.fake import FakeAdapter
+
+        class Solve(FakeAdapter):
+            def run(self, spec, stop):
+                return super().run(replace(spec, model="htb-solve"), stop)
+
+        return Solve()
+
+    c = env.serve(load_adapter=solving)
+    assert env.call("challenge_add", id=cid, category="web", name=name, description=description, target=target)["ok"]
+    wait_for(lambda: [f for f in c.gate.flags(cid) if f["status"] == "held"], 45, "the held flag")
+    raw_events = {e["seq"]: e for e in env.events()}
+    raw_rows = {r["id"]: r for r in json.loads((env.event_dir / "state.json").read_text())["challenges"]}
+
+    async def test(client: Client):
+        flags = await call(client, "flags", challenge=cid)
+        (flag,) = flags["data"]["flags"]
+        assert flag["value"] == value and flag["challenge"] == cid
+        status = await call(client, "status", challenge=cid)
+        (shown,) = status["data"]["challenges"]  # the filter still finds the row
+        assert (shown["id"], shown["name"], shown["target"]) == (cid, name, target)
+        assert shown["lane"] == shown["lane_display"] == "cc1-medium"
+        assert status["data"]["active"]["challenge"] == cid and status["data"]["active"]["lane"] == "cc1-medium"
+        assert set(shown) == set(raw_rows[cid])
+        assert {lane["id"] for lane in status["data"]["lanes"]} == set(c.settings.displays.values())
+        events = (await call(client, "events", challenge=cid, limit=200))["data"]["events"]
+        assert events and all(e["challenge"] == cid for e in events)
+        for event in events:
+            raw = raw_events[event["seq"]]
+            assert set(event) == set(raw) and set(event["data"]) == set(raw["data"])
+            assert event["text"] == raw["text"]  # persisted without internal names; opaque parts kept
+            assert event["lane"] in (None, "cc1-medium")
+        added = next(e for e in events if e["type"] == "challenge_added")
+        assert added["text"] == f"added {cid} (web, 0 file(s), target {target})"
+        details = (await call(client, "htb_info", what="details"))["data"]["result"]
+        assert any(x.get("name") == "mythos-medium gpt-6-sol" and x.get("description") ==
+                   "mythos-medium gpt-6-sol (drill)" for x in details["challenges"]), details
+
+    in_memory(test)
+
+
+def test_a_file_path_naming_a_model_is_quoted_byte_identical(env):
+    """A list-valued argument (``files``) is opaque at any depth: a missing file named after a model id is quoted
+    as given (its basename, as the refusal names it) in the reply and in the ``command`` event, by socket and MCP."""
+    env.settings.write_text(SCAN_SETTINGS.replace("auto_import = true", "auto_import = false"))
+    env.serve()
+    missing = str(env.root / "nowhere" / "gpt-6-sol.txt")
+    by_socket = env.call("challenge_add", id="f-sock", category="misc", files=[missing])
+    assert not by_socket["ok"] and "gpt-6-sol.txt" in by_socket["message"], by_socket
+
+    async def test(client: Client):
+        reply = await call(client, "challenge_add", id="f-mcp", category="misc", files=[missing])
+        assert not reply["ok"] and "gpt-6-sol.txt" in reply["message"], reply
+
+    in_memory(test)
+    events = [e for e in env.events("command") if e["data"]["op"] == "challenge_add"]
+    assert len(events) == 2 and all("gpt-6-sol.txt" in e["text"] for e in events), events
+    assert any(e["text"].startswith("challenge_add by mcp:") for e in events), events
+
+
+def test_public_translates_lane_fields_and_never_keys_or_opaque_values():
+    from sapper.htb import control
+
+    names = {"mythos-medium": "cc1-medium", "gpt-6-sol": "sol"}
+    reply = {"message": "running mythos-medium on mythos-medium; gpt-6-sol said so", "data": {
+        "mythos-medium": {"lane": "mythos-medium", "value": "HTB{mythos-medium}", "challenge": "mythos-medium"},
+        "chain": {"web": ["mythos-medium"]}, "lanes": [{"id": "mythos-medium", "display": "cc1-medium"}],
+        "events": [{"text": "gpt-6-sol on mythos-medium", "from_lane": "mythos-medium", "name": "box gpt-6-sol"}]}}
+    shown = control.public(reply, names)
+    # a string equal to an opaque value (here the challenge id) is never rewritten in text: opacity wins
+    assert shown["message"] == "running mythos-medium on mythos-medium; sol said so"
+    assert shown["data"]["mythos-medium"] == {"lane": "cc1-medium", "value": "HTB{mythos-medium}",
+                                              "challenge": "mythos-medium"}
+    assert shown["data"]["chain"] == {"web": ["cc1-medium"]} and shown["data"]["lanes"][0]["id"] == "cc1-medium"
+    assert shown["data"]["events"] == [{"text": "sol on mythos-medium", "from_lane": "cc1-medium",
+                                        "name": "box gpt-6-sol"}]
+    assert control.public({"text": "box gpt-6-sol on mythos-medium"}, names, keep=["box gpt-6-sol"]) == {
+        "text": "box gpt-6-sol on cc1-medium"}
+    record = {"category": "mythos-medium", "htb_category": "gpt-6-sol", "last_note": "gpt-6-sol / mythos-medium"}
+    assert control.public(record, names) == record  # categories (the owner's, HTB's) are opaque

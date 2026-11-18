@@ -214,12 +214,13 @@ def test_htb_toml_defaults_lanes_and_kits():
                                     "extend_s": 1800, "progress_window_s": 900, "max_extensions": 2,
                                     "default_difficulty": "medium",
                                     "difficulty_points": {"easy": 300, "medium": 600, "hard": 900},
-                                    "difficulty_solves": {"easy": 50, "medium": 15, "hard": 1}, "parallel_pwn": True,
-                                    "continue_min_left_s": 300, "max_continues": 2, "container_poll_s": 3.0,
-                                    "container_ready_s": 120}
+                                    "difficulty_solves": {"easy": 50, "medium": 15, "hard": 1}, "helpers": True,
+                                    "helpers_off": (), "continue_min_left_s": 300, "max_continues": 2,
+                                    "container_poll_s": 3.0, "container_ready_s": 120}
     assert settings.context_for("Drill") == prompt.htb_context("Drill")
     lanes = evaluate.load_lanes(config.HTB_FILE)
-    assert list(lanes) == ["mythos-medium", "mythos-low", "sol-cyber-high-fast", "flash-max"]
+    assert list(lanes) == ["mythos-medium", "mythos-low", "sol-cyber-high-fast", "flash-max", "sol-cyber-xhigh-fast",
+                           "mythos-high"]
     reference = evaluate.load_lanes()
     for name in ("mythos-medium", "flash-max", "sol-cyber-high-fast"):
         for key in ("agent", "model", "effort"):
@@ -320,7 +321,7 @@ def test_queue_keys_may_be_left_out_for_the_old_fixed_box(tmp_path):
     path.write_text(text[:start] + text[text.index("\n", end) + 1:])
     assert "max_continues" not in path.read_text().split("[[lane]]")[0]
     queue = config.load(path).queue
-    assert (queue.box_s, queue.max_extensions, queue.parallel_pwn, queue.default_difficulty) == ({}, 0, False, "medium")
+    assert (queue.box_s, queue.max_extensions, queue.helpers, queue.default_difficulty) == ({}, 0, False, "medium")
     assert (queue.max_continues, queue.continue_min_left_s) == (0, 300)  # absent: no continue, as before
     assert queue.box_for("insane") == queue.time_box_s == 2700
 
@@ -336,6 +337,74 @@ def test_bad_files_are_refused(tmp_path):
         with pytest.raises(config.ConfigError, match=problem):
             config.load(path)
 
+
+def test_display_names_explicit_derived_and_resolved():
+    settings = config.load()
+    assert settings.displays == {"mythos-medium": "cc1-medium", "mythos-low": "cc1-low",
+                                 "sol-cyber-high-fast": "sol-high-fast", "flash-max": "flash-max",
+                                 "sol-cyber-xhigh-fast": "sol-xhigh-fast", "mythos-high": "cc1-high"}
+    for name, lane in settings.lanes.items():  # the file's names follow the derived scheme
+        assert config.derive_display(name, lane) == settings.displays[name], name
+    assert settings.lanes["sol-cyber-xhigh-fast"]["env"] == settings.lanes["sol-cyber-high-fast"]["env"]
+    efforts = (settings.lanes["sol-cyber-xhigh-fast"]["effort"], settings.lanes["mythos-high"]["effort"])
+    assert efforts == ("xhigh", "high")
+    assert not any("sol-cyber-xhigh-fast" in c or "mythos-high" in c for c in settings.chain.values())  # fallbacks only
+    derived = [("opus-high", {"agent": "claude", "model": "claude-opus-5-5", "effort": "high"}, "cc2-high"),
+               ("x", {"agent": "codex", "model": "gpt-6-sol", "effort": "medium", "env": {}}, "sol-medium-normal"),
+               ("y", {"agent": "codex", "model": "gpt-6-sol", "effort": "max",
+                      "env": {"SAPPER_CODEX_SERVICE_TIER": "priority"}}, "sol-max-fast"),
+               ("z", {"agent": "deepseek", "model": "deepseek-flash", "effort": "max"}, "flash-max"),
+               ("gpt-daybreak-cyber-high", {"agent": "codex", "model": "gpt-daybreak-blue-latest", "effort": "high",
+                                            "env": {}}, "daybreak-high"),
+               ("claude", {"agent": "fake", "model": "idle"}, "lane"),
+               ("finish", {"agent": "codex", "model": "finish-unsolved", "env": {}}, "finish")]
+    for name, lane, expected in derived:
+        assert config.derive_display(name, lane) == expected, name
+    assert settings.resolve_lane("cc1-high") == settings.resolve_lane(" CC1-High ") == "mythos-high"
+    assert settings.resolve_lane("sol-cyber-xhigh-fast") == "sol-cyber-xhigh-fast"
+    with pytest.raises(config.ConfigError, match="lanes: cc1-medium, cc1-low, sol-high-fast, flash-max"):
+        settings.resolve_lane("nope")
+    with pytest.raises(config.ConfigError, match="no lane"):
+        settings.resolve_lane(None)
+    assert settings.display("gone-cyber-lane") == "gone-lane"  # a lane no longer in the file: scrubbed
+    assert settings.public_names()["claude-mythos-5-2"] == "cc1" and settings.public_names()["gpt-6-sol"] == "sol"
+    assert "flash-max" not in settings.public_names()  # its id is its display name
+    shown = settings.as_dict()
+    assert shown["chain"]["pwn"] == ["sol-high-fast", "flash-max"] and "cc1-high" in shown["lanes"]
+
+
+def test_display_names_are_validated(tmp_path):
+    text = config.HTB_FILE.read_text()
+    path = tmp_path / "htb.toml"
+    for old, new, problem in [('display = "cc1-low"', 'display = "mythos-low"', "must not contain"),
+                              ('display = "cc1-low"', 'display = "CYBER"', "must not contain"),
+                              ('display = "cc1-low"', 'display = "GPT-low"', "must not contain"),
+                              ('display = "cc1-low"', 'display = "cc1-medium"', "same display name"),
+                              ('display = "cc1-low"', 'display = "CC1-Medium"', "same display name"),
+                              ('display = "cc1-low"', 'display = ""', "display must be"),
+                              ('display = "cc1-low"', 'display = "two words"', "display must be"),
+                              ('display = "cc1-low"', 'display = 3', "display must be"),
+                              ('display = "cc1-low"\n', '', "same display name")]:  # derived: cc1-low ... clash below
+        changed = text.replace(old, new, 1)
+        if not new:  # without a display, mythos-low derives cc1-low: clash with a lane named so
+            changed = changed.replace('display = "cc1-high"', 'display = "cc1-low"')
+        path.write_text(changed)
+        with pytest.raises(config.ConfigError, match=problem):
+            config.load(path)
+
+
+
+def test_a_display_name_never_names_another_lane(tmp_path):
+    """Ignoring case, a display is never another lane's id and two ids never differ only in case (a lane's display
+    may be its own id: flash-max), so selecting a lane by a name the settings show always means one lane."""
+    text = config.HTB_FILE.read_text()
+    path = tmp_path / "htb.toml"
+    for old, new, problem in [('display = "cc1-low"', 'display = "Flash-Max"', "is the id of lane 'flash-max'"),
+                              ('name = "mythos-high"', 'name = "MYTHOS-medium"', "differ only in case")]:
+        path.write_text(text.replace(old, new, 1))
+        with pytest.raises(config.ConfigError, match=problem):
+            config.load(path)
+    assert config.load().displays["flash-max"] == "flash-max"
 
 def test_update_overrides_validates_then_writes(data):
     store = Store("ev")

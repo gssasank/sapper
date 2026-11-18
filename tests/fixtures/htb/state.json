@@ -3,7 +3,7 @@
  "written_at": 1800000022.5,
  "generation": "g-5a5a5a5a",
  "last_seq": 34,
- "log_bytes": 10816,
+ "log_bytes": 11803,
  "event": {
   "slug": "ev",
   "name": "Drill",
@@ -62,6 +62,7 @@
    "category": "misc",
    "state": "new",
    "lane": null,
+   "lane_display": null,
    "attempt_id": null,
    "attempt_n": 0,
    "instance_n": 1,
@@ -97,6 +98,7 @@
    "category": "pwn",
    "state": "on_hold",
    "lane": "sol-cyber-high-fast",
+   "lane_display": "sol-high-fast",
    "attempt_id": "20271115T081000Z-pwn-1-codex-0002",
    "attempt_n": 1,
    "instance_n": 1,
@@ -132,6 +134,7 @@
    "category": "rev",
    "state": "solved",
    "lane": "mythos-medium",
+   "lane_display": "cc1-medium",
    "attempt_id": "20271115T080000Z-rev-1-claude-0001",
    "attempt_n": 1,
    "instance_n": 1,
@@ -167,6 +170,7 @@
    "category": "web",
    "state": "running",
    "lane": "sol-cyber-high-fast",
+   "lane_display": "sol-high-fast",
    "attempt_id": "20271115T090000Z-web-1-codex-0003",
    "attempt_n": 2,
    "instance_n": 1,
@@ -193,7 +197,7 @@
    "difficulty_source": "default",
    "box_extensions": 1,
    "parallel": false,
-   "last_note": "mythos-medium hit its vendor's usage limit",
+   "last_note": "cc1-medium hit its vendor's usage limit",
    "last_end": null
   }
  ],
@@ -282,6 +286,23 @@
    "tries": 0,
    "override": false,
    "pattern_mismatch": false
+  }
+ ],
+ "lanes": [
+  {
+   "id": "mythos-medium",
+   "display": "cc1-medium",
+   "agent": "claude"
+  },
+  {
+   "id": "sol-cyber-high-fast",
+   "display": "sol-high-fast",
+   "agent": "codex"
+  },
+  {
+   "id": "flash-max",
+   "display": "flash-max",
+   "agent": "deepseek"
   }
  ]
 }
