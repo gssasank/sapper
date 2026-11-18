@@ -1531,6 +1531,27 @@ def test_difficulty_from_htb_points_solves_owner_and_a_refresh_keeps_the_owner(e
     c.shutdown()
 
 
+def test_the_queue_order_ranks_difficulty_after_solves(env):
+    """With equal turns and all solves 0 (the event's opening), easier challenges go first; an unknown difficulty
+    ranks as medium (the default); more solves still beat an easier difficulty; the pin and turns come first."""
+    c = env.controller(client=DisabledClient("none", "off"))
+
+    def rows(*items):
+        return {i["id"]: {"item": i, "eligible": True} for i in items}
+
+    def item(cid, difficulty, solves=0, points=100):
+        return {"id": cid, "htb_difficulty": difficulty, "solves": solves, "points": points}
+
+    opening = rows(item("a-insane", "Insane"), item("b-hard", "Hard"), item("c-unknown", None),
+                   item("d-medium", "Medium", points=200), item("e-easy", "Easy", points=500))
+    assert c._order(opening) == ["e-easy", "c-unknown", "d-medium", "b-hard", "a-insane"]
+    assert c._order(rows(item("easy", "Easy", solves=1), item("hard", "Hard", solves=2))) == ["hard", "easy"]
+    c.pinned = "a-insane"
+    c.turns["e-easy"] = 1
+    assert c._order(opening) == ["a-insane", "c-unknown", "d-medium", "b-hard", "e-easy"]
+    c.shutdown()
+
+
 def test_the_base_box_follows_the_difficulty_and_the_worker_gets_all_the_time_the_turn_could_reach(env,
                                                                                                     monkeypatch):
     env.write_settings(queue={"time_box_s": 33, "box_s": {"hard": 77}, "max_extensions": 2, "extend_s": 10})
