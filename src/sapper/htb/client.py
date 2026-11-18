@@ -239,10 +239,10 @@ def _id(value):
 
 def _https_strings(value) -> list[str]:
     """Every string starting with ``https://`` in a reply (a bare string, or in a dict or list at any depth)."""
-    if isinstance(value, str):
-        return [value] if value.startswith("https://") else []
-    items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
-    return [s for item in items for s in _https_strings(item)]
+    work = [value]
+    for item in work:  # the work list grows as it is walked: any depth, no recursion
+        work += item.values() if isinstance(item, dict) else item if isinstance(item, list) else []
+    return [s for s in work if isinstance(s, str) and s.startswith("https://")]
 
 
 def _shape(value) -> str:

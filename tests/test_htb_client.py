@@ -719,6 +719,10 @@ def test_download_link_fallbacks(stubs, monkeypatch, tmp_path):
         box["reply"] = reply
         assert client.download(101, tmp_path / "files") == ["web1.zip"], reply
         assert fetched.pop() == link
+    deep = link
+    for _ in range(5000):
+        deep = [deep]
+    assert hc._https_strings(deep) == [link]  # no RecursionError at any depth
     secret = f"https://other.invalid/z?sig={CANARY_SIG}x"
     for reply, shape in (({"a": link, "b": {"c": secret}}, "keys: a: str, b: dict"),
                          ({"link": f"http://files.invalid/w?sig={CANARY_SIG}", "expires": 60, "name": "web1-secret"},
