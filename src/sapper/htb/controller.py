@@ -1630,8 +1630,9 @@ class Controller:
             def key(cid):
                 item = rows[cid]["item"]
                 solves, points = item.get("solves"), item.get("points")
-                return (cid != self.pinned, self.turns.get(cid, 0), solves is None, -(solves or 0), points is None,
-                        points or 0, cid)
+                rank = config.DIFFICULTIES.index(self._difficulty(item)[0])  # unknown: default_difficulty (medium)
+                return (cid != self.pinned, self.turns.get(cid, 0), solves is None, -(solves or 0), rank,
+                        points is None, points or 0, cid)
             return sorted((cid for cid, row in rows.items() if row["eligible"]), key=key)
 
     # ------------------------------------------------------------ preparing a challenge

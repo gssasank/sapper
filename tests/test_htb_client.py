@@ -701,6 +701,43 @@ def test_input_schema_ref_never_fetched(stubs, monkeypatch):
     assert not fetched and not stub.called("submit_flag")
 
 
+def test_download_link_fallbacks(stubs, monkeypatch, tmp_path):
+    """HTB's real get_download_link reply is unseen: the mapped key, else a bare https string, else exactly one https
+    string anywhere in the reply; else an error naming only key names and value types. The fallbacks take https only,
+    and the loopback download host is http, so ``fetch`` is replaced to record the link it is given."""
+    link = f"https://files.example.invalid/web1.zip?sig={CANARY_SIG}"
+    box, fetched = {}, []
+    monkeypatch.setattr(hc, "fetch", lambda url, dest, name, redactor, **kw: fetched.append(url) or "web1.zip")
+
+    def get_download_link(challenge_id: int):
+        return box["reply"] if isinstance(box["reply"], str) else json.dumps(box["reply"])
+
+    client = real(stubs(default_tools(extra={"get_download_link": get_download_link})).url)
+    for reply in ({"url": link, "expires": 60}, link, {"link": link, "expires": 60},
+                  {"data": [{"meta": {"size": 3}}, {"file": {"signed": link}}], "page": "http://cdn.invalid/x"},
+                  {"a": link, "b": [link]}):
+        box["reply"] = reply
+        assert client.download(101, tmp_path / "files") == ["web1.zip"], reply
+        assert fetched.pop() == link
+    deep = link
+    for _ in range(5000):
+        deep = [deep]
+    assert hc._https_strings(deep) == [link]  # no RecursionError at any depth
+    secret = f"https://other.invalid/z?sig={CANARY_SIG}x"
+    for reply, shape in (({"a": link, "b": {"c": secret}}, "keys: a: str, b: dict"),
+                         ({"link": f"http://files.invalid/w?sig={CANARY_SIG}", "expires": 60, "name": "web1-secret"},
+                          "keys: link: str, expires: int, name: str"),
+                         ({}, "keys: none"), (f"ftp://files.invalid/{CANARY_SIG}", "type: str"),
+                         (["no link here", 5], "type: list")):
+        box["reply"] = reply
+        with pytest.raises(hc.HTBError) as caught:
+            client.download(101, tmp_path / "files")
+        text = str(caught.value)
+        assert text == f"download: no link in HTB's reply ({shape})", text
+        assert not any(v in text for v in (CANARY_SIG, "invalid", "web1-secret", "60", "no link here"))
+    assert not fetched
+
+
 def test_tools_strip_url_queries(stubs):
     signed = f"https://files.example.invalid/web1.zip?sig={CANARY_SIG}&exp=1"
     stub = stubs(default_tools(), descriptions={"get_download_link": f"Returns a link such as {signed}"})

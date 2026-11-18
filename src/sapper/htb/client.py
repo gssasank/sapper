@@ -237,6 +237,21 @@ def _id(value):
     return number if number is not None else (str(value) if value not in (None, "") else None)
 
 
+def _https_strings(value) -> list[str]:
+    """Every string starting with ``https://`` in a reply (a bare string, or in a dict or list at any depth)."""
+    work = [value]
+    for item in work:  # the work list grows as it is walked: any depth, no recursion
+        work += item.values() if isinstance(item, dict) else item if isinstance(item, list) else []
+    return [s for s in work if isinstance(s, str) and s.startswith("https://")]
+
+
+def _shape(value) -> str:
+    """A reply's key names and value types (a non-dict: its type), never a value: a link is a secret."""
+    if isinstance(value, dict):
+        return "keys: " + (", ".join(f"{k}: {type(v).__name__}" for k, v in value.items()) or "none")
+    return f"type: {type(value).__name__}"
+
+
 def _bool(value) -> bool | None:
     if value is None:
         return None
@@ -1088,7 +1103,10 @@ class RealClient(Replies):
         row = self.mapping.rows["download"]
         url = mapping_mod.get(payload, row["url"])
         if not isinstance(url, str) or not url.startswith(("https://", "http://")):
-            raise HTBError(self.redactor.capped("download: no link in HTB's reply"))
+            found = set(_https_strings(payload))  # unmapped key, bare string or nested: exactly one https link
+            if len(found) != 1:
+                raise HTBError(self.redactor.capped(f"download: no link in HTB's reply ({_shape(payload)})"))
+            url = found.pop()
         self.redactor.add(url)
         name = mapping_mod.get(payload, row["filename"]) if row.get("filename") else None
         return [fetch(url, dest_dir, name if isinstance(name, str) else None, self.redactor,
