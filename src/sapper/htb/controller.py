@@ -72,7 +72,12 @@ At a turn's end the gate has drained the last attempt, the container is stopped 
 is logged; the queue goes on) and the work folder is kept, except when the queue would pick the same challenge next
 (nothing else waits): then its container keeps running and its next turn starts at once on the next lane of its chain
 with a fresh base box, the same container and target (``turn_ended.container_kept``, ``turn_started.container_reused``);
-if the queue then picks something else, pauses or stops, the kept container is stopped. The next challenge: eligible =
+if the queue then picks something else, pauses or stops, the kept container is stopped. With ``queue.prepare_next``
+(default true) each turn's thread reads HTB's details and prepares the queue's next challenge (``_prepare_next``: one,
+never while another container runs); its turn uses that container if the queue picks it and its target answers, else
+it is stopped (``_settle_prepared``; ``prepare`` events {action: prepared|used|discarded}), and a solved turn's
+container is then stopped in the background. A failed preparation turns preparing off for the run. The next challenge:
+eligible =
 unsolved, not on hold, not ``owner_stopped``, turns < ``max_turns_per_challenge`` (0 = no limit), has its files or can
 download them, has a target or can start its container, and has a lane not in a cooldown; when nothing is eligible
 under the turn limit, the challenges over it are judged without it (the limit then only orders the queue, so it never
@@ -499,6 +504,9 @@ class Controller:
         self._resume: Turn | None = None
         self._kept: str | None = None               # a challenge whose container outlived its turn (it runs next)
         self._reuse: str | None = None              # ... and the queue picked it: its next turn uses that container
+        self._prepared: str | None = None           # the next challenge, prepared during a turn (_prepare_next)
+        self._prepare_off = False                   # a preparation failed: no more for this run (as before the switch)
+        self._refresh_lock = threading.Lock()       # one read of HTB's details at a time (driver, _prepare_next)
         self._progress: dict | None = None          # the current turn's progress samples (_sample_progress)
         self._queue_note: str | None = None
         self._queue_note_text: tuple | None = None
@@ -1388,6 +1396,7 @@ class Controller:
     def _settle_kept(self, job: dict | None) -> None:
         """A container kept at its turn's end (``_end_turn``) is used by the next turn only if the queue picked that
         same challenge; otherwise (another challenge, nothing, a pause, the shutdown) it is stopped now."""
+        self._settle_prepared(job)
         with self.lock:
             kept, self._kept = self._kept, None
             if kept is None:
@@ -1396,6 +1405,59 @@ class Controller:
                 self._reuse = kept
                 return
         self._release_container(kept, "queue")
+
+    def _settle_prepared(self, job: dict | None) -> None:
+        """The challenge prepared during the last turn (``_prepare_next``) is used, like a kept container, if the queue
+        picked it and its target answers; else its container is stopped before the next turn is set up."""
+        with self.lock:
+            cid, self._prepared = self._prepared, None
+        if cid is None:
+            return
+        picked = (job or {}).get("challenge")
+        with self._challenge_lock(cid):  # a preparation still in flight ends first
+            why = ("the controller is stopping" if self._stopping.is_set() else
+                   f"the queue picked {picked or 'nothing'}" if picked != cid else self._launch_target(cid))
+            if why is None:
+                with self.lock:
+                    self._reuse = cid
+                self._event("prepare", challenge=cid, action="used", text=f"{cid}: its turn uses the prepared one")
+                return
+        self._release_container(cid, "queue")
+        self._event("prepare", challenge=cid, action="discarded", text=f"{cid}: prepared, not used ({why})")
+
+    def _prepare_next(self, turn: Turn) -> None:
+        """While ``turn`` runs (``queue.prepare_next``): HTB's details are read (new challenges imported) and the
+        queue's next challenge gets its files and container (``_prepare``), so its turn starts without that wait. A
+        failed preparation turns this off for the run (HTB may refuse a second instance): setup as before the switch."""
+        while not self._stopping.is_set() and self.current is turn:
+            self._refresh_from_htb(self.clock())
+            now, settings = self.clock(), self.settings
+            with self.lock:
+                idle = (self._prepared is not None or self._prepare_off or self.paused or not settings.queue.enabled
+                        or self._preflight_hold or self._pending_start is not None
+                        or (settings.ends_at is not None and now >= settings.ends_at)  # at most two instances:
+                        or any(on for c, on in self.container_running.items() if c != turn.challenge))
+            order = [] if idle else [c for c in self._order(self._rows(now)) if c != turn.challenge]
+            if order:
+                cid = order[0]
+                with self._challenge_lock(cid):  # _settle_prepared waits for it
+                    with self.lock:
+                        if self.current is not turn:  # claimed before the turn's end, or not at all
+                            break
+                        self._prepared = cid
+                    if self._prepare(cid, self.store.challenge(cid)):
+                        self._event("prepare", challenge=cid, action="prepared", text=f"{cid}: ready for its turn")
+                    elif not self._stopping.is_set():
+                        with self.lock:
+                            self._prepared = None if self._prepared == cid else self._prepared
+                            self._prepare_off = True
+                            self._no_target.pop(cid, None)
+                        self._backoff.pop(("target", cid), None)
+                        self._backoff.pop(("files", cid), None)
+                        self._event("prepare", challenge=cid, action="discarded",
+                                    text=f"{cid} could not be prepared ({self._start_why.get(cid) or 'see htb_error'});"
+                                         " preparing the next challenge is off for this run")
+            self._stopping.wait(max(self.poll_s, 1.0))
 
     def _guarded_turn(self, job: dict) -> None:
         try:
@@ -1482,6 +1544,13 @@ class Controller:
             self.gate.release("client_unavailable")
 
     def _refresh_from_htb(self, now: float) -> None:
+        if self._refresh_lock.acquire(blocking=False):  # another thread's read in progress: skipped
+            try:
+                self._refresh_details(now)
+            finally:
+                self._refresh_lock.release()
+
+    def _refresh_details(self, now: float) -> None:
         if self.store.event.get("htb_event_id") is None or not self._can("details"):
             return
         if now - self._last_details < (DETAILS_IDLE_S if self.current is None else DETAILS_EVERY_S):
@@ -2378,6 +2447,8 @@ class Controller:
                                                                 "prepared")
                 return
             first, attempt_reason, why, pre_id = turn.plan or (self._next_lane(turn), "resume", None, None)
+        if self.settings.queue.prepare_next and not self._prepare_off and self._can("details"):
+            self._spawn(self._prepare_next, turn, name="htb-prepare-next")
         if first is None:
             self._end_turn(turn, "chain_exhausted", text="no lane of the chain is free (cooldowns)")
             return
@@ -2602,7 +2673,11 @@ class Controller:
         # and stops the container then). Kept (``may_keep``, the driver's own turns) when the same challenge runs next:
         # the driver stops it if the queue then picks something else (``_settle_kept``), recovery after a crash.
         keep = may_keep and self._keeps_container(cid, reason)
-        if not keep:
+        with self.lock:  # a prepared container runs beside it (HTB runs two): the next turn need not wait for the stop
+            early = not keep and reason == "solved" and bool(self.container_running.get(self._prepared or ""))
+        if early:  # (a crash before it ends: recovery stops it, as for any container with no open turn)
+            self._spawn(self._release_container, cid, "queue", name="htb-stop-solved")
+        elif not keep:
             self._release_container(cid, "queue")
         self._ledger("turn_ended", challenge=cid, turn_n=turn.turn_n, reason=reason,
                      **({"container_kept": True} if keep else {}))

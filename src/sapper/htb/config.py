@@ -19,8 +19,9 @@ subagents, except in the categories listed (the owner's per-challenge ``parallel
 solve (the controller's ``continue``); ``container_poll_s`` (above 0, at most 60) and ``container_ready_s`` (at least 1)
 how often and how long a started container's status is asked until it is ready; ``preflight`` (default true) whether
 the controller's start-up check of HTB's replies (``sapper htb preflight``) may hold the queue (false: the owner's way
-past a check that is wrong). These keys may be left out of the file: then there is no table (every box is
-``time_box_s``), no extension, no helper rule and no continue, as before.
+past a check that is wrong); ``prepare_next`` (default true) whether the queue's next challenge gets its files and
+container while a turn runs (false: set up only when its turn comes). These keys may be left out of the file: then
+there is no table (every box is ``time_box_s``), no extension, no helper rule and no continue, as before.
 Unknown difficulty names, negative or non-finite numbers and unordered bound tables are a ``ConfigError``. The old key ``parallel_pwn`` (the pwn-only rule
 it replaced) is still read without error, from the file or an event's overrides: ``parallel_pwn = false`` means
 ``helpers = false`` unless ``queue.helpers`` itself is overridden; ``parallel_pwn = true`` changes nothing.
@@ -64,14 +65,15 @@ QUEUE = {"enabled": bool, "time_box_s": int, "max_turns_per_challenge": int, "so
          "auto_import": bool, "box_s": dict, "extend_s": int, "progress_window_s": int, "max_extensions": int,
          "default_difficulty": str, "difficulty_points": dict, "difficulty_solves": dict, "helpers": bool,
          "helpers_off": list, "continue_min_left_s": int, "max_continues": int, "container_poll_s": float,
-         "container_ready_s": int, "preflight": bool}
+         "container_ready_s": int, "preflight": bool, "prepare_next": bool}
 LEGACY_QUEUE = {"parallel_pwn": bool}  # read without error (old event overrides); see the module docstring
 QUEUE_REQUIRED = ("enabled", "time_box_s", "max_turns_per_challenge", "solves_refresh_s", "auto_import")
 # [queue] keys a file may leave out: the old behaviour (one fixed box, no extension, no helper rule, no continue)
 QUEUE_DEFAULTS = {"box_s": {}, "extend_s": 1800, "progress_window_s": 900, "max_extensions": 0,
                   "default_difficulty": "medium", "difficulty_points": {}, "difficulty_solves": {},
                   "helpers": False, "helpers_off": [], "continue_min_left_s": 300, "max_continues": 0,
-                  "container_poll_s": 3.0, "container_ready_s": 120, "preflight": True}
+                  "container_poll_s": 3.0, "container_ready_s": 120, "preflight": True,
+                  "prepare_next": True}
 DIFFICULTIES = ("easy", "medium", "hard", "insane")
 DIFFICULTY_WORDS = {"very easy": "easy", "easy": "easy", "medium": "medium", "normal": "medium", "hard": "hard",
                     "insane": "insane"}
@@ -106,6 +108,7 @@ class Queue:
     container_poll_s: float = 3.0                          # a started container's status is asked this often ...
     container_ready_s: int = 120                           # ... until it is ready, at most this long
     preflight: bool = True                                 # a failed start-up check of HTB's replies holds the queue
+    prepare_next: bool = True                              # the next challenge's container starts during a turn
 
     def box_for(self, difficulty: str | None) -> int:
         return int(self.box_s.get(difficulty or self.default_difficulty, self.time_box_s))
