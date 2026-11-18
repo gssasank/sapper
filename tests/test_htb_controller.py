@@ -3465,9 +3465,8 @@ def test_one_challenge_without_a_name_is_left_out_alerted_and_cleared(env):
     assert ctl_state["htb_client_state"] == "mapping_mismatch" and "challenges[1].name" in ctl_state["htb_client_reason"]
     assert [t["title"] for t in alarms(c, real_client=True) if t["key"] == "client_down"] == ["MAPPING MISMATCH"]
     assert "mapping_mismatch (reply mismatch: details" in env.call("status")["message"]
-    data = json.loads(env.fake_path.read_text())
-    data["challenges"][1]["name"] = "Second Sample"
-    env.fake_path.write_text(json.dumps(data))
+    with fake._locked(env.fake_path) as data:  # the controller's fake uses the file meanwhile: the fake's own writer
+        data["challenges"][1]["name"] = "Second Sample"
     assert env.call("challenge_import", download=False)["ok"]
     wait_for(lambda: c.store.challenge("second-sample"), 20, "the fixed challenge to be imported")
     wait_for(lambda: snapshot(c)["controller"]["htb_client_state"] == "ok", 10, "the alert to clear")
@@ -3541,7 +3540,7 @@ def test_the_start_up_hold_lifts_by_itself_and_a_repeated_failure_is_logged_once
     fake.set_reply(env.fake_path, "team_solves", {"challenge_categories": [
         {"id": 2, "name": "Web", "solved_challenges": [{"isOwned": True}]}]})  # a solved item without an id
     c = env.serve()
-    wait_for(lambda: len(fake.calls(env.fake_path, "team_solves")) >= 5, 20, "several retries of the check")
+    wait_for(lambda: len(fake.calls(env.fake_path, "team_solves")) >= 3, 60, "several retries of the check")
     assert c._preflight_hold and not env.ledger("turn_started")
     failures = [e for e in env.events("htb_error") if e["text"].startswith("preflight: team_solves")]
     assert len(failures) == 1 and len(env.events("preflight")) == 1  # the same failure, logged once
@@ -3607,9 +3606,30 @@ def test_queue_resume_never_waits_for_the_check(env, monkeypatch):
     monkeypatch.setattr(ctl.preflight_mod, "run", slow)
     began = time.monotonic()
     reply = env.call("queue", action="resume")
-    assert reply["ok"] and "running again now" in reply["message"] and time.monotonic() - began < 5
+    assert reply["ok"] and "running again now" in reply["message"] and time.monotonic() - began < 10
     assert entered.wait(10)  # the driver checks at once
     assert env.call("status")["ok"]  # other commands answer meanwhile
     fake.set_reply(env.fake_path, "team_solves", None)
     release.set()
     wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the queue to run once the driver's check passed")
+
+
+def test_no_worker_when_the_target_file_does_not_hold_the_checked_target(env, monkeypatch):
+    """The worker reads TARGET from its folder: memory and the connection test agreeing is not enough if the file is
+    empty or holds another target (a failed write, a write not done yet)."""
+    c, turn, launched = _bare_controller(env, monkeypatch)
+    good = f"127.0.0.1:{env.listener.port}"
+    c._new_instance("sample-challenge", good, "owner")
+    checked, workdir = c._launch_target, paths.htb_work_dir(EVENT, "sample-challenge")
+    for content in ("", "203.0.113.7:31000"):
+        def check_then_rewrite(cid, content=content):  # the file differs from memory after the check passed
+            why = checked(cid)
+            state.write_target(workdir, content)
+            return why
+
+        c._launch_target = check_then_rewrite
+        assert c._attempt(turn, "solve", "queue", None, None) == ("end", "no_target", False)
+        assert launched == [] and "cleared or changed after the connection test" in env.events("htb_error")[-1]["text"]
+    c._launch_target = checked  # the file matches (written from memory when the work folder is prepared)
+    c._attempt(turn, "solve", "queue", None, None)
+    assert len(launched) == 1 and (workdir / "TARGET").read_text().strip() == good

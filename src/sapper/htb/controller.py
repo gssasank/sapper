@@ -2267,6 +2267,18 @@ class Controller:
             return None
         return self._reach(self.targets.get(cid))
 
+    def _target_file(self, cid: str) -> str | None:
+        """The work folder's ``TARGET``, stripped (as ``write_target`` writes it); None when it cannot be read (no
+        link is followed: the folder is worker-writable)."""
+        try:
+            fd = os.open(paths.htb_work_dir(self.slug, cid) / "TARGET", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                return os.read(fd, 4096).decode().strip()
+            finally:
+                os.close(fd)
+        except (OSError, UnicodeDecodeError):
+            return None
+
     def _needs_target(self, cid: str) -> bool:
         """HTB says the challenge has an instance, or leaves that unknown."""
         item = self.store.challenge(cid) or {}
@@ -2746,9 +2758,10 @@ class Controller:
                 time_limit = left + max(0, queue.max_extensions - turn.extensions) * queue.extend_s + OWNER_HEADROOM_S
                 if settings.ends_at is not None:
                     time_limit = max(1, min(time_limit, int(settings.ends_at - self.clock())))
-                with self.lock:  # the commit point: the target checked is still the challenge's target
-                    moved = needs and (not self.targets.get(cid)
-                                       or (self.targets.get(cid), self.instances.get(cid)) != checked)
+                with self.lock:  # the commit point: the target checked is still the challenge's target, in memory
+                    moved = needs and (not self.targets.get(cid)  # and in the TARGET file the worker reads
+                                       or (self.targets.get(cid), self.instances.get(cid)) != checked
+                                       or self._target_file(cid) != str(checked[0]).strip())
                     if not moved:
                         self._worker_until[attempt_id] = self.clock() + time_limit
                         self._launches += 1

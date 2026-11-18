@@ -7,8 +7,8 @@ client's own parsing (``client.Replies``), so the controller's tests exercise th
 and challenge solves are bare lists; a container start says only ``{"message": "Container starting."}``, its status is
 ``ready`` with ``hostname`` and ``ports`` once ready, and HTB's 404 error object when none runs.
 
-``SAPPER_HTB_FAKE=<path>`` (or ``FakeClient(path)``) names the file; it is read and written under a lock on every call,
-so a controller and a test can share it. It holds::
+``SAPPER_HTB_FAKE=<path>`` (or ``FakeClient(path)``) names the file; it is read and written under a lock (``<path>.lock``)
+on every call and replaced atomically, so a controller and a test can share it and a reader never sees half of it. It holds::
 
     {"event": {"id": 1, "name": "Drill", "flag_format": "HTB{...}"},
      "teams": [{"id": 7, "name": "sapper"}], "scores": [{"team": "sapper", "points": 0, "rank": 1}],
@@ -64,27 +64,46 @@ KNOBS = ("down", "fail_before_send", "timeout_after_send", "unparsed_reply", "re
 
 
 @contextmanager
+def _exclusive(path: Path):
+    """The writers' lock: a lock file beside the state file (the state file itself is replaced on every write)."""
+    with open(path.with_name(path.name + ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def _replace(path: Path, state: dict) -> None:
+    """Write the state to a temp file in the same folder and rename it over the file: readers see all or nothing."""
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as out:
+            json.dump(state, out, indent=1)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+@contextmanager
 def _locked(path: Path):
     """The state, loaded under an exclusive lock and written back when the block ends (also on an error, so a knob
     that fired is counted)."""
-    with open(path, "r+") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        state = json.load(handle)
+    with _exclusive(path):
+        state = json.loads(path.read_text())
         for key, empty in (("knobs", {}), ("calls", []), ("solved", []), ("all_solves", []), ("containers", {})):
             state.setdefault(key, empty)
         try:
             yield state
         finally:
-            handle.seek(0)
-            handle.truncate()
-            json.dump(state, handle, indent=1)
-            handle.flush()
-            os.fsync(handle.fileno())
+            _replace(path, state)
 
 
 def write_state(path, state: dict) -> Path:
     path = Path(path)
-    path.write_text(json.dumps(state, indent=1))
+    with _exclusive(path):
+        _replace(path, state)
     return path
 
 
