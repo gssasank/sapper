@@ -139,7 +139,8 @@ HTB_CONTEXT = ("Context: this challenge is part of the {event} Hack The Box CTF.
 # The owner's decision for the event: the internet is fair game (research and tools); attacks go to the target only.
 HTB_RULES = """\
 Rules (every action is logged and reviewed):
-- Attack only the target named in ./TARGET, and use a listener of your own on this machine if the challenge needs a callback. Never probe, scan or attack any other host.
+- Attack only the target named in ./TARGET. Never probe, scan or attack any other host.
+- The target cannot connect back to this machine, so use approaches where you connect to the target and read the results directly.
 - The internet is allowed for research and tools: web search, documentation, CVE and exploit databases, libc databases, public write-ups of similar challenges, and downloading packages and tools into your folder (for example with uv, pip --target or git clone).
 - No denial of service, no scanning with many threads, and no brute-forcing of services, logins or the flag submission.
 - Never contact other people or teams, and never post or look for this event's flags.
@@ -186,7 +187,9 @@ HTB_HELPERS = {
         "routes (for example reversing the binary while probing the service, or trying several attacks), start "
         "subagents with your spawn_agent tool to pursue them at the same time, collect their results with wait_agent, "
         "and combine what they find. Keep every subagent to this challenge, this folder, the target in ./TARGET and "
-        "research on the internet; subagents follow the same rules."
+        "research on the internet; subagents follow the same rules. Subagents never run sapper-submit themselves: a "
+        "subagent that finds a candidate flag writes it to ./candidate-flags.txt in this folder and reports it; you then "
+        "print that file with a command (for example `cat ./candidate-flags.txt`) and submit the flag with sapper-submit."
     ),
 }
 
