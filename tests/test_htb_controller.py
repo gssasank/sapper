@@ -3642,3 +3642,56 @@ def test_no_worker_when_the_target_file_does_not_hold_the_checked_target(env, mo
     c._launch_target = checked  # the file matches (written from memory when the work folder is prepared)
     c._attempt(turn, "solve", "queue", None, None)
     assert len(launched) == 1 and (workdir / "TARGET").read_text().strip() == good
+
+
+def test_htb_toml_chains_follow_the_category_and_the_htb_or_owner_difficulty(env):
+    c = env.controller(settings_path=None, client=DisabledClient("none", "off"))  # the real htb.toml
+    rows = {("web", "easy"): ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast",
+                              "flash-max"],
+            ("crypto", "hard"): ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"],
+            ("pwn", "easy"): ["mythos-medium", "sol-cyber-high-fast", "sol-cyber-xhigh-fast", "flash-max"],
+            ("pwn", "medium"): ["sol-cyber-high-fast", "sol-cyber-xhigh-fast", "flash-max"],
+            ("pwn", "insane"): ["sol-cyber-xhigh-fast", "sol-cyber-high-fast", "flash-max"]}
+    for i, ((category, difficulty), chain) in enumerate(rows.items()):
+        cid = f"{category}-{difficulty}"
+        c.store.add_challenge(cid, category=category)
+        if i % 2:  # HTB's own field decides ...
+            c.store.update_challenge(cid, htb_difficulty=difficulty)
+        else:  # ... or the owner's override
+            assert c._op_difficulty({"challenge": cid, "difficulty": difficulty}, "cli")[0]
+        item = c.store.challenge(cid)
+        assert c._difficulty(item) == (difficulty, "htb" if i % 2 else "owner")
+        assert c._chain(item) == c._rotation(item, 0) == chain, cid
+    c.shutdown()
+
+
+def test_a_difficulty_without_its_own_chain_uses_the_category_chain(env):
+    env.write_settings(kits='[chain_difficulty.web]\neasy = ["idle-a"]\n')
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("dw", category="web")
+    for difficulty, chain in (("easy", ["idle-a"]), ("hard", CHAINS["web"])):
+        assert c._op_difficulty({"challenge": "dw", "difficulty": difficulty}, "cli")[0]
+        assert c._chain(c.store.challenge("dw")) == chain
+    c.shutdown()
+
+
+def test_an_owner_difficulty_change_changes_the_chain_from_the_next_turn_not_the_running_one(env):
+    env.write_settings(queue={"time_box_s": 300}, kits='[chain_difficulty.web]\neasy = ["idle-a"]\nhard = ["idle-b"]\n')
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="dc", category="web")["ok"]
+    assert env.call("difficulty", challenge="dc", difficulty="easy")["ok"]
+    first = env.call("start", challenge="dc")
+    assert first["ok"] and first["data"]["lane"] == "idle-a"
+    started_ok(env, c, first["data"]["attempt_id"])
+    assert env.call("difficulty", challenge="dc", difficulty="hard")["ok"]
+    assert c.current.order == ["idle-a"] and c.active.attempt_id == first["data"]["attempt_id"]  # the turn keeps it
+    assert env.call("stop", challenge="dc", attempt_id=first["data"]["attempt_id"])["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "dc"), 15, "the first turn to end")
+    second = env.call("start", challenge="dc")
+    assert second["ok"] and second["data"]["lane"] == "idle-b"
+    started_ok(env, c, second["data"]["attempt_id"])
+    assert [t["lanes"] for t in env.ledger("turn_started", "dc")] == [["idle-a"], ["idle-b"]]
+    assert [a["lane"] for a in env.ledger("attempt_started", "dc")] == ["idle-a", "idle-b"]
+    assert env.call("stop", challenge="dc", attempt_id=second["data"]["attempt_id"])["ok"]
+    wait_for(lambda: len(env.ledger("turn_ended", "dc")) == 2, 15, "the second turn to end")

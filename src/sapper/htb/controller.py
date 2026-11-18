@@ -45,8 +45,8 @@ a stop reason was returned or requested for it) can be extended. A stop callback
 (``timeout``) without launching a worker makes the queue wait a little before the next one (``NO_LAUNCH_BACKOFF_S`` at
 most; a preparation failure or a skipped turn has its own wait instead); an owner request or the shutdown ends that
 wait at once. The k-th turn of a
-challenge starts on ``chain[k mod len(chain)]`` (lanes whose agent is in a vendor cooldown are skipped; a category
-without a chain uses ``misc``'s). Inside a turn, when ``auto_failover`` (first match decides): (1) the gate says
+challenge starts on ``chain[k mod len(chain)]`` of its category and difficulty (cooled-down agents' lanes are skipped;
+a chainless category uses ``misc``'s). Inside a turn, when ``auto_failover`` (first match decides): (1) the gate says
 solved → the turn ends ``solved``; (2) an owner ``hint``/``switch`` → the next attempt starts in the same turn; an
 owner ``stop`` or on hold → ends ``owner_stopped`` / ``on_hold``; (3) ``rate_limited`` (even with ``refused``) → the
 agent cools down until its reset time (``cooldown`` in the ledger, written first) and the turn goes on on the next
@@ -661,8 +661,8 @@ class Controller:
         return bool(cooldown) and cooldown["until"] > now
 
     def _chain(self, item: dict) -> list[str]:
-        settings = self.settings
-        return list(settings.chain_for(item.get("category") or "") or settings.chain_for(DEFAULT_CATEGORY))
+        settings, level = self.settings, self._difficulty(item)[0]
+        return list(settings.chain_for(item.get("category") or "", level) or settings.chain_for(DEFAULT_CATEGORY, level))
 
     def _rotation(self, item: dict, k: int) -> list[str]:
         chain = self._chain(item)

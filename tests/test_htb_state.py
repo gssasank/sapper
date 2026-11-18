@@ -406,6 +406,20 @@ def test_a_display_name_never_names_another_lane(tmp_path):
             config.load(path)
     assert config.load().displays["flash-max"] == "flash-max"
 
+def test_chain_difficulty_names_known_difficulties_and_lanes(tmp_path):
+    text = config.HTB_FILE.read_text()
+    path = tmp_path / "htb.toml"
+    for old, new, problem in [("[chain_difficulty.pwn]\neasy", "[chain_difficulty.pwn]\nexpert",
+                               r"chain_difficulty.pwn: expected a table of \['easy', 'medium', 'hard', 'insane'\]"),
+                              ('insane = ["sol-cyber-xhigh-fast", "sol-cyber-high-fast"',
+                               'insane = ["nope", "sol-cyber-high-fast"',
+                               r"chain_difficulty.pwn.insane: unknown lanes \['nope'\]")]:
+        assert text.count(old) == 1
+        path.write_text(text.replace(old, new))
+        with pytest.raises(config.ConfigError, match=problem):
+            config.load(path)
+
+
 def test_update_overrides_validates_then_writes(data):
     store = Store("ev")
     settings = config.update_overrides(store, {"chain.crypto": ["mythos-low", "flash-max"], "queue.time_box_s": 600,

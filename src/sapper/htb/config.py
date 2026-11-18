@@ -5,6 +5,7 @@
 modes, ``starts_at``/``ends_at``, ``scoreboard_refresh_s``, ``queue.*`` and ``chain.*`` can be overridden (lanes, kits and the context
 statement live in the file). Unknown keys, unknown lanes in a chain, bad types, a number that is not finite (nan,
 inf; in the file or an override) and a ``flag_regex`` that does not compile are a ``ConfigError``.
+``[chain_difficulty.<category>]`` (file only) gives a category's lanes per difficulty; ``[chain]`` is its fallback.
 ``update_overrides(store, changes)`` is the only writer of ``settings.json``: it merges ``changes`` (a ``None`` value
 removes an override), validates the result and writes it through the store.
 
@@ -74,7 +75,7 @@ QUEUE_DEFAULTS = {"box_s": {}, "extend_s": 1800, "progress_window_s": 900, "max_
 DIFFICULTIES = ("easy", "medium", "hard", "insane")
 DIFFICULTY_WORDS = {"very easy": "easy", "easy": "easy", "medium": "medium", "normal": "medium", "hard": "hard",
                     "insane": "insane"}
-FILE_KEYS = {*SCALARS, "context", "queue", "lane", "chain", "kit"}
+FILE_KEYS = {*SCALARS, "context", "queue", "lane", "chain", "chain_difficulty", "kit"}
 FORBIDDEN_WORDS = ("cyber", "mythos", "opus", "claude", "gpt")  # never in a display name (ignoring case)
 DISPLAY_RE = re.compile(r"[A-Za-z0-9._-]{1,40}")
 VENDOR_MODEL_RE = re.compile(r"(claude|gpt|deepseek)-", re.IGNORECASE)  # model ids public_names() hides
@@ -216,12 +217,13 @@ class Settings:
     chain: dict[str, tuple[str, ...]]      # category -> lane names, in order
     kits: dict[str, dict]                  # category -> setup; per-agent overrides under "agents"
     displays: dict[str, str] = field(default_factory=dict)  # lane name -> display name
+    chain_difficulty: dict = field(default_factory=dict)  # category -> difficulty -> lane names (before `chain`)
     overrides: dict = field(default_factory=dict)
     source: Path = HTB_FILE
 
-    def chain_for(self, category: str) -> tuple[str, ...]:
-        """The category's lanes in order; ``()`` for a category with no chain (the owner names the lane)."""
-        return self.chain.get(category, ())
+    def chain_for(self, category: str, difficulty: str | None = None) -> tuple[str, ...]:
+        """The category's lanes for ``difficulty``, else its ``[chain]`` entry; ``()`` if neither (owner names one)."""
+        return self.chain_difficulty.get(category, {}).get(difficulty) or self.chain.get(category, ())
 
     def lane(self, name: str) -> dict:
         if name not in self.lanes:
@@ -297,6 +299,8 @@ class Settings:
         return {**{k: getattr(self, k) for k in SCALARS}, "queue": {k: (dict(v) if isinstance(v, dict) else v)
                                                                      for k, v in vars(self.queue).items()},
                 "chain": {k: [self.display(x) for x in v] for k, v in self.chain.items()},
+                "chain_difficulty": {k: {d: [self.display(x) for x in v] for d, v in t.items()}
+                                     for k, t in self.chain_difficulty.items()},
                 "lanes": [self.display(x) for x in self.lanes],
                 "overrides": {k: ([self.display(x) if isinstance(x, str) else x for x in v]
                                   if k.startswith("chain.") and isinstance(v, list) else v)
@@ -417,22 +421,26 @@ def load(path: Path | str | None = None, overrides: dict | None = None) -> Setti
     if legacy is not None and _typed(legacy, bool, "queue.parallel_pwn") is False and "queue.helpers" not in overrides:
         raw_queue["helpers"] = False  # the old pwn-only rule switched off: no helper rule either
     queue = _queue(raw_queue)
-    chain = {}
-    for category, names in (data.get("chain") or {}).items():
+    def lane_list(where: str, names) -> tuple[str, ...]:
         if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
-            raise ConfigError(f"chain.{category}: expected a non-empty list of lane names")
+            raise ConfigError(f"{where}: expected a non-empty list of lane names")
         missing = [n for n in names if n not in lanes]
         if missing:
-            raise ConfigError(f"chain.{category}: unknown lanes {missing} (lanes: "
-                              f"{', '.join(displays[n] for n in lanes)})")
-        chain[category] = tuple(names)
+            raise ConfigError(f"{where}: unknown lanes {missing} (lanes: {', '.join(displays[n] for n in lanes)})")
+        return tuple(names)
+    chain = {category: lane_list(f"chain.{category}", names) for category, names in (data.get("chain") or {}).items()}
+    chain_difficulty = {}
+    for category, table in (data.get("chain_difficulty") or {}).items():
+        if not isinstance(table, dict) or set(table) - set(DIFFICULTIES):
+            raise ConfigError(f"chain_difficulty.{category}: expected a table of {list(DIFFICULTIES)} -> lane names")
+        chain_difficulty[category] = {d: lane_list(f"chain_difficulty.{category}.{d}", v) for d, v in table.items()}
     kit_table = data.get("kit") or {}
     setups = {category: _kit_setup(category, raw) for category, raw in kit_table.items()}
     context = data.get("context")
     if not isinstance(context, str) or not context.strip():
         raise ConfigError(f"{source.name}: context (the HTB context statement) is missing")
     return Settings(**values, context=context, queue=queue, lanes=lanes, chain=chain, kits=setups,
-                    displays=displays, overrides=overrides, source=source)
+                    displays=displays, chain_difficulty=chain_difficulty, overrides=overrides, source=source)
 
 
 def _difficulty_table(raw, key: str) -> dict:
