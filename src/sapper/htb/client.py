@@ -8,8 +8,9 @@ The real adapter uses the ``mcp`` SDK (2.3.0) over Streamable HTTP only, with ``
 session per call (one ``asyncio.run`` each: the controller is threaded), connect 30 s, read 60 s and an overall
 deadline. With ``keep_session`` (default) every call but ``submit`` and ``tools`` goes, one at a time, through one kept
 session on a background thread's event loop (``_kept``); any error drops it and that call is made once on a fresh
-session. It calls only the tools named in ``mapping.toml`` (never Join CTF Event) and checks the mapping against
-``tools/list`` before its first call. Every text it raises or returns passes through its ``Redactor``.
+session, except a container start or stop already sent on the kept session (never sent twice: it raises). It calls
+only the tools named in ``mapping.toml`` (never Join CTF Event) and checks the mapping against ``tools/list`` before its
+first call. Every text it raises or returns passes through its ``Redactor``.
 
 ``submit`` never raises: it returns ``SubmitResult`` with ``outcome`` ``correct`` | ``incorrect`` (only on an
 unambiguous verdict) | ``not_sent`` (failed before any byte of the ``tools/call`` request left: connect, DNS, TLS or
@@ -890,10 +891,12 @@ class RealClient(Replies):
     def _run(self, tool, arguments, phase, responses, prelist: bool = False):
         return asyncio.run(asyncio.wait_for(self._session(tool, arguments, phase, responses, prelist), self.deadline_s))
 
-    def _kept(self, tool, arguments, responses):
+    def _kept(self, tool, arguments, responses, replay: bool = True):
         """The call on the kept session (opened on first use); on any error the session is dropped (its task
-        cancelled), ``reconnects`` grows and the call is made once on a fresh session."""
+        cancelled), ``reconnects`` grows and the call is made once on a fresh session. Without ``replay`` (a container
+        start or stop) a call already sent on the kept session is not made again: its error is raised."""
         with self._kept_lock:
+            sent = False
             try:
                 if self._loop is None:
                     self._loop = asyncio.new_event_loop()
@@ -909,12 +912,15 @@ class RealClient(Replies):
                     self._keeper.add_done_callback(lambda _done: ready.cancel())  # failed to open (or dropped)
                     self._session_kept = ready.result(self.deadline_s)
                 call = asyncio.wait_for(self._session_kept.call_tool(tool, arguments), self.deadline_s)
+                sent = True
                 return asyncio.run_coroutine_threadsafe(call, self._loop).result()
             except (Exception, asyncio.CancelledError):
                 if self._keeper is not None:
                     self._keeper.cancel()
                 self._keeper = None
                 self.reconnects += 1
+                if sent and not replay:
+                    raise
         return self._run(tool, arguments, {}, responses)
 
     def _describe(self, error: BaseException, responses: list) -> str:
@@ -1058,7 +1064,8 @@ class RealClient(Replies):
         responses: list = []
         try:
             if self.keep_session:
-                result = self._kept(row["tool"], arguments, responses)
+                result = self._kept(row["tool"], arguments, responses,
+                                    replay=method not in ("container_start", "container_stop"))
             else:
                 result = self._run(row["tool"], arguments, {}, responses)
         except (Exception, asyncio.CancelledError) as error:

@@ -53,6 +53,7 @@ class Stub:
             server.tool(name=name, description=(descriptions or {}).get(name, f"stub {name}"))(fn)
         app = server.streamable_http_app(streamable_http_path=MCP_PATH, json_response=True, stateless_http=stateless)
         self.fault = None      # None | 500 | 429 | "slow" | "reject" (401 on everything) | "forget" (next call only)
+        #                        | "refuse_init" (500 on the next initialize only)
         self.inits = 0         # initialize requests: one per MCP session
         self.retry_header = b"7"  # the Retry-After header a 429 fault sends
         self.auth, self.calls = [], []
@@ -77,6 +78,9 @@ class Stub:
             if is_call:
                 stub.calls.append(rpc["params"])
             stub.inits += isinstance(rpc, dict) and rpc.get("method") == "initialize"
+            if stub.fault == "refuse_init" and isinstance(rpc, dict) and rpc.get("method") == "initialize":
+                stub.fault = None
+                return await _plain(send, 500, b"no session")
             if is_call and stub.fault == "forget":  # the server no longer knows this call's session (once)
                 stub.fault = None
                 scope = {**scope, "headers": [(k, b"forgotten") if k == b"mcp-session-id" else (k, v)
@@ -1821,6 +1825,31 @@ def test_dropped_kept_session_falls_back_once(stubs):
     with pytest.raises(hc.HTBError, match="HTTP 500"):
         client.events()
     assert client.reconnects == 2
+
+
+@pytest.mark.parametrize("method,tool", [("container_start", "start_container"), ("container_stop", "stop_container")])
+def test_lost_container_command_on_kept_session_is_not_sent_again(stubs, method, tool):
+    stub = stubs(default_tools(), stateless=False)
+    client = real(stub.url, event_id=9999)
+    client.tools()
+    assert client.my_teams()  # the kept session is open
+    before = stub.inits
+    stub.fault = "forget"  # the command reaches the server, its reply is lost
+    with pytest.raises(hc.HTBError, match="HTB call failed"):
+        getattr(client, method)(20001)
+    assert stub.fault is None and len(stub.called(tool)) == 1 and client.reconnects == 1
+    assert stub.inits == before  # no fresh session: nothing sent twice
+    assert client.container_status(20001) == hc.ContainerStatus("ready", "203.0.113.70:31540")
+    assert stub.inits - before == 1 and client.reconnects == 1  # a new kept session answers
+
+
+def test_container_start_when_kept_session_cannot_open(stubs):
+    stub = stubs(default_tools(), stateless=False)
+    client = real(stub.url, event_id=9999)
+    client.tools()
+    stub.fault = "refuse_init"  # the kept session never opens: the start was not sent on it
+    assert client.container_start(20001) == hc.ContainerStatus(None, None)
+    assert stub.fault is None and len(stub.called("start_container")) == 1 and client.reconnects == 1
 
 
 def test_kept_session_from_two_threads(stubs):
