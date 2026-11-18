@@ -273,6 +273,68 @@ def _htb_info(args) -> int:
     return 0
 
 
+def _htb_preflight(args) -> int:
+    """``sapper htb preflight``: one read-only call per HTB method, each reply checked strictly; with ``--spawn`` a
+    container round trip (start, ready, TCP connect, stop). The event's HTB id comes from its ``event.json`` (read
+    only). Exit 0 only when nothing failed."""
+    import os
+
+    from .htb import client as htb_client, config, preflight, redact
+    from .htb.state import check_id
+
+    root = paths.htb_dir(check_id(args.event, "event slug"))
+    try:
+        event_id = json.loads((root / "event.json").read_text()).get("htb_event_id")
+    except (OSError, ValueError) as error:
+        print(f"sapper: cannot read {root / 'event.json'}: {type(error).__name__}", file=sys.stderr)
+        return 2
+    if event_id is None:
+        print(f"sapper: event {args.event} has no htb_event_id", file=sys.stderr)
+        return 2
+    lock = None
+    if args.spawn:
+        try:
+            lock = preflight.hold_lock(root)
+        except preflight.Busy as error:
+            print(f"sapper: {error}", file=sys.stderr)
+            return 1
+    try:
+        client = htb_client.make_client(event_id=event_id)
+        redact.install(client.redactor)
+        checks = preflight.run(client, event_id)
+        for check in checks:
+            print(check.line(), flush=True)
+        print(preflight.summary(checks))
+        if any(c.ok is False for c in checks):
+            if args.spawn:
+                print("--spawn not run: the read-only part failed")
+            return 1
+        if not args.spawn:
+            return 0
+        record = (root / "challenges" / check_id(args.spawn, "challenge id") / "challenge.json"
+                  if not args.spawn.isdigit() else None)
+        if record is not None and record.is_file():
+            htb_id = json.loads(record.read_text()).get("htb_id")
+        elif args.spawn.isdigit():
+            htb_id = int(args.spawn)
+        else:
+            print(f"sapper: no challenge {args.spawn} in event {args.event} (give our id or HTB's)", file=sys.stderr)
+            return 1
+        overrides = json.loads((root / config.OVERRIDES_FILE).read_text()) if (root / config.OVERRIDES_FILE).is_file() else {}
+        queue = config.load(None, overrides).queue
+        print(f"spawn {args.spawn}: start, wait until ready (at most {queue.container_ready_s}s), connect, stop")
+        result = preflight.spawn(client, htb_id, ready_s=queue.container_ready_s, poll_s=queue.container_poll_s,
+                                 report=lambda check: print(check.line(), flush=True))
+        print("spawn: ok" if result["passed"] else "spawn: FAILED")
+        if result["stopped"] is False:
+            print(f"WARNING: the container of {args.spawn} may be left running: stop it with "
+                  f"`sapper htb container {args.spawn} stop` (with a controller) or on HTB's site")
+        return 130 if result["interrupted"] else 0 if result["passed"] else 1
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
 def _htb_serve(args) -> int:
     """Run the HTB controller in the foreground until Ctrl-C, SIGTERM or SIGHUP."""
     from .htb.controller import Controller
@@ -547,6 +609,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("what", choices=list(HTB_INFO))
     p.add_argument("--id", default=None, help="the event id (details, scores, team_solves, all_solves) or challenge id")
     p.set_defaults(func=_htb_info)
+    p = htb_sub.add_parser("preflight", help="check HTB's replies against mapping.toml (read-only; --spawn: one "
+                                             "container round trip)")
+    p.add_argument("--event", required=True, help="the event's slug (its event.json gives HTB's event id)")
+    p.add_argument("--spawn", default=None, metavar="CHALLENGE",
+                   help="also start, reach and stop this challenge's container (refused while a controller runs)")
+    p.set_defaults(func=_htb_preflight)
     p = htb_sub.add_parser("serve", help="run the HTB controller (queue, attempts, flag gate, control socket)")
     p.add_argument("--event", required=True, help="the event's slug (a-z, 0-9, '-')")
     p.add_argument("--name", default=None, help="the event's name (when the event folder is created)")

@@ -23,7 +23,12 @@ then raises ``ErrorReply`` (an ``HTBError`` with ``status_code``); ``submit`` re
 returns state ``stopped`` with no target.
 
 Replies become results in ``Replies`` (by the mapping), shared with the fake, which builds HTB's real reply shapes
-(seen 2026-11-17) so the controller's tests exercise this parsing. ``team_solves`` returns a ``TeamSolves`` (a set of
+(seen 2026-11-17) so the controller's tests exercise this parsing. The keys the controller relies on are checked
+strictly: a missing one, a null where HTB always sends a value or a wrong type raises ``ReplyMismatch`` (``details``: a
+challenge without a usable id or name is left out and named in ``EventDetails.mismatches``; ``container_status``:
+``status``, and ``hostname``/``ports`` when ready; ``team_solves``: each item's ``id`` and ``isOwned``; ``my_teams``: each
+team's ``id``). ``reply_mismatches`` holds the latest mismatch text per method until a later reply of that method
+passes. ``team_solves`` returns a ``TeamSolves`` (a set of
 our solved HTB challenge ids that also carries what the reply says about categories) and ``scores`` a ``Scores`` (a
 list of rows that also carries the team count and our team). The team id the team-solves call needs is the one the
 last ``details`` of the event named (``participating_team``), else Get My Teams' only team.
@@ -88,6 +93,11 @@ class MappingMismatch(HTBError):
     """The method is disabled: its mapping row does not fit HTB's tools/list (or its verdict rule is bad)."""
 
 
+class ReplyMismatch(HTBError):
+    """A reply lacks a key the controller relies on, has null where HTB always sends a value, or a wrong type:
+    ``reply mismatch: <method> → <tool>: <path>: expected <kind>, got <type name or "missing">`` (never the value)."""
+
+
 @dataclass
 class Event:
     id: int | str | None
@@ -126,6 +136,7 @@ class EventDetails:
     starts_at: str | None = None        # as HTB gives them (ISO 8601)
     ends_at: str | None = None
     status: str | None = None           # e.g. "Ongoing"
+    mismatches: list[str] = field(default_factory=list)  # ReplyMismatch texts of the challenges left out
 
 
 @dataclass
@@ -246,6 +257,35 @@ def _nonempty(value) -> bool | None:
     """A ``nonempty`` field, strictly: a string ("" = no, e.g. no file name; any other = yes); anything else (null, a
     missing key) is unknown (None)."""
     return bool(value.strip()) if isinstance(value, str) else None
+
+
+_MISSING = object()
+
+
+def _lookup(payload, path: str):
+    """The value at a dotted path, or ``_MISSING`` when a key is absent (null stays None)."""
+    value = payload
+    for part in path.split(".") if path else []:
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        else:
+            return _MISSING
+    return value
+
+
+def _type_name(value) -> str:
+    if value is _MISSING:
+        return "missing"
+    names = {type(None): "null", bool: "bool", int: "int", float: "float", str: "string", list: "list", dict: "object"}
+    return names.get(type(value), type(value).__name__)
+
+
+def _usable_id(value) -> bool:
+    return (isinstance(value, int) and not isinstance(value, bool)) or (isinstance(value, str) and bool(value.strip()))
+
+
+def _port(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 < value < 65536
 
 
 def _str(value) -> str | None:
@@ -381,6 +421,20 @@ class Replies:
     ``mapping``, ``redactor`` and ``_event_team`` (event id → our team id from the last details). Every returned
     string passes through the redactor."""
 
+    def _mismatch(self, method: str, path: str, kind: str, value) -> ReplyMismatch:
+        """A ``ReplyMismatch`` naming the method, its tool, the path and the type found (never the value)."""
+        tool = self.mapping.rows[method]["tool"]
+        return ReplyMismatch(self.redactor.capped(
+            f"reply mismatch: {method} → {tool}: {path}: expected {kind}, got {_type_name(value)}"))
+
+    def _reply_seen(self, method: str, problem: str | None = None) -> None:
+        """Record the method's latest reply: a mismatch text, or None when it passed (the alert ends)."""
+        mismatches = self.__dict__.setdefault("reply_mismatches", {})
+        if problem:
+            mismatches[method] = problem
+        else:
+            mismatches.pop(method, None)
+
     def _error_reply(self, method: str, payload: dict) -> ErrorReply:
         """A clear, redacted, capped, URL-free ``ErrorReply`` naming the method and HTB's upstream status."""
         code = payload["status_code"]
@@ -447,8 +501,18 @@ class Replies:
         challenges = mapping_mod.get(payload, row["challenges"])
         if not isinstance(challenges, list):
             raise HTBError(self.redactor.capped(f"details: unexpected reply (no list at {row['challenges']!r})"))
-        out = []
-        for item in (c for c in challenges if isinstance(c, dict)):
+        out, mismatches = [], []
+        for i, item in enumerate(challenges):
+            where = f"{row['challenges']}[{i}]"
+            raw_id = _lookup(item, row["fields"]["htb_id"]) if isinstance(item, dict) else _MISSING
+            raw_name = _lookup(item, row["fields"]["name"]) if isinstance(item, dict) else _MISSING
+            if not _usable_id(raw_id):  # left out and reported: the other challenges still count
+                mismatches.append(str(self._mismatch("details", f"{where}.{row['fields']['htb_id']}", "an id", raw_id)))
+                continue
+            if not (isinstance(raw_name, str) and raw_name.strip()):
+                mismatches.append(str(self._mismatch("details", f"{where}.{row['fields']['name']}",
+                                                     "a non-empty string", raw_name)))
+                continue
             f = self._fields("details", item)
             out.append(Challenge(self._ident(f.get("htb_id")), self._text(f.get("name")), self._text(f.get("category")),
                                  self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
@@ -460,10 +524,11 @@ class Replies:
         if team_id is not None:
             self._event_team[str(event_id)] = team_id
         flag_format = mapping_mod.get(payload, row["flag_format"]) if row.get("flag_format") else None
+        self._reply_seen("details", "; ".join(mismatches) if mismatches else None)
         return EventDetails(event_id, self._text(mapping_mod.get(payload, row["name"])) if row.get("name") else None,
                             self._text(flag_format) if flag_format else None, out, team_id,
                             *(self._text(facts.get(k)) for k in ("team_name", "ai_usage_policy", "starts_at",
-                                                                 "ends_at", "status")))
+                                                                 "ends_at", "status")), mismatches=mismatches)
 
     def _parse_challenge_solves(self, payload) -> int | None:
         value = mapping_mod.get(payload, self.mapping.rows["challenge_solves"]["count"])
@@ -472,11 +537,18 @@ class Replies:
     def _parse_team_solves(self, payload) -> TeamSolves:
         row = self.mapping.rows["team_solves"]
         ids, named = set(), {}
-        for item in self._list("team_solves", payload):
+        items = self._list("team_solves", payload)
+        for i, item in enumerate(items):  # the flag gate reconciles unknown results through these: strictly
+            for ours, kind, good in (("htb_id", "an id", _usable_id),
+                                     ("owned", "a bool or 0/1", lambda v: _yes_no(v) is not None)):
+                key = row["fields"].get(ours)
+                if key and not good(raw := _lookup(item, key)):
+                    error = self._mismatch("team_solves", f"{row.get('list', '')}[{i}].{key}", kind, raw)
+                    self._reply_seen("team_solves", str(error))
+                    raise error
+        for item in items:
             f = self._fields("team_solves", item)
             htb_id = self._ident(f.get("htb_id"))
-            if htb_id is None:
-                continue
             category_id, category = _int(f.get("category_id")), self._text(f.get("category"))
             if category_id is not None or category:
                 named[htb_id] = (category_id, category)
@@ -490,6 +562,7 @@ class Replies:
                     category_id, name = _int(mapping_mod.get(item, spec["id"])), self._text(mapping_mod.get(item, spec["name"]))
                     if category_id is not None and name:
                         categories[category_id] = name
+        self._reply_seen("team_solves")
         return TeamSolves(ids, categories, named)
 
     def _parse_all_solves(self, payload) -> list[dict]:
@@ -523,10 +596,39 @@ class Replies:
         return Scores(out, count, ours, position)
 
     def _parse_my_teams(self, payload) -> list[Team]:
+        row = self.mapping.rows["my_teams"]
+        items = self._list("my_teams", payload)
+        for i, item in enumerate(items):
+            if not _usable_id(raw := _lookup(item, row["fields"]["id"])):
+                error = self._mismatch("my_teams", f"{row.get('list', '')}[{i}].{row['fields']['id']}", "an id", raw)
+                self._reply_seen("my_teams", str(error))
+                raise error
+        self._reply_seen("my_teams")
         return [Team(self._ident(f.get("id")), self._text(f.get("name")))
-                for f in (self._fields("my_teams", item) for item in self._list("my_teams", payload))]
+                for f in (self._fields("my_teams", item) for item in items)]
+
+    def _check_status(self, payload) -> None:
+        """``container_status`` without an error object, strictly: ``status`` a string; when it is the ready value,
+        ``hostname`` a non-empty string and ``ports`` a non-empty list of port numbers. Else ``ReplyMismatch``."""
+        row = self.mapping.rows["container_status"]
+        state = _lookup(payload, row["state"]) if isinstance(payload, dict) and row.get("state") else _MISSING
+        checks = [(row.get("state"), state, "a string", isinstance(state, str))]
+        if isinstance(state, str) and row.get("ready") and state.strip().lower() == str(row["ready"]).lower():
+            host = _lookup(payload, row["host"]) if row.get("host") else _MISSING
+            ports = _lookup(payload, row["port"]) if row.get("port") else _MISSING
+            checks += [(row.get("host"), host, "a non-empty string", isinstance(host, str) and bool(host.strip())),
+                       (row.get("port"), ports, "a non-empty list of port numbers",
+                        isinstance(ports, list) and bool(ports) and all(_port(p) for p in ports))]
+        for path, value, kind, good in checks:
+            if not good:
+                error = self._mismatch("container_status", path or "", kind, value)
+                self._reply_seen("container_status", str(error))
+                raise error
+        self._reply_seen("container_status")
 
     def _parse_container(self, method: str, payload) -> ContainerStatus:
+        if method == "container_status":
+            self._check_status(payload)
         row = self.mapping.rows[method]
         value = lambda key: mapping_mod.get(payload, row[key]) if row.get(key) and isinstance(payload, dict) else None
         state, target = value("state"), value("target")
@@ -546,6 +648,7 @@ class Replies:
         """``container_status``'s 404: no container runs for the challenge (seen 2026-11-17)."""
         if error.status_code != 404:
             raise error
+        self._reply_seen("container_status")  # HTB's "not running" answer is a reply that passes
         return ContainerStatus("stopped", None, str(error))
 
     def _already_stopped(self, error: ErrorReply) -> ContainerStatus:
@@ -691,6 +794,7 @@ class RealClient(Replies):
         self._lock = threading.Lock()
         self._tools: list[dict] | None = None
         self.checks: dict[str, str | None] = dict(self.mapping.disabled)
+        self.reply_mismatches: dict[str, str] = {}  # method -> its latest reply's mismatch (Replies._reply_seen)
         self.state, self.reason = "ok", None
         self._set_state()
 

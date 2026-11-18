@@ -496,7 +496,8 @@ def scoreboard_threads():
 
 
 def test_controller_writes_refreshes_and_survives_a_client_failure(env):
-    env.write_settings(queue={"enabled": False}, scoreboard_refresh_s=120)
+    # the start-up check (its own read-only calls: test_htb_controller.py) is off: only the scoreboard's calls count
+    env.write_settings(queue={"enabled": False, "preflight": False}, scoreboard_refresh_s=120)
     setup_board(env)
     c = env.serve(scoreboard_first_s=0.1, scoreboard_every_s=0.3)
     first = wait_for(lambda: read_board(env), 10, "the scoreboard file")
@@ -539,7 +540,8 @@ def test_controller_canary_with_reflected_secrets(env):
 
 
 def test_controller_writes_nothing_when_off_or_without_an_event_id(env):
-    env.write_settings(queue={"enabled": False}, scoreboard_refresh_s=0)
+    # the start-up check (its own read-only calls: test_htb_controller.py) is off: only the scoreboard's calls count
+    env.write_settings(queue={"enabled": False, "preflight": False}, scoreboard_refresh_s=0)
     setup_board(env)
     c = env.serve(scoreboard_first_s=0, scoreboard_every_s=0.1)
     assert len(scoreboard_threads()) == 1

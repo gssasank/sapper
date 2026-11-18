@@ -1340,3 +1340,314 @@ def test_odd_retry_hint_never_raises(stubs):
         with pytest.raises(hc.HTBError) as caught:
             client.details(1)
         assert caught.value.retry_after is None, value
+
+
+# --- strict replies (ReplyMismatch) and the preflight check ---
+
+import copy  # noqa: E402
+
+from sapper.htb import preflight  # noqa: E402
+
+
+def parser():
+    """The shared parser (``Replies``) of a real client that never connects."""
+    return real("http://127.0.0.1:9/", event_id=None)
+
+
+def _first_solved(payload):
+    """The first solved-challenge item of a team-solves reply (read from the reply, never assumed)."""
+    return next(item for group in payload["challenge_categories"] for item in group["solved_challenges"])
+
+
+def test_recorded_replies_pass_the_strict_parser():
+    p = parser()
+    details = p._parse_details(recorded("details")["id"], recorded("details"))
+    assert details.mismatches == [] and len(details.challenges) == len(recorded("details")["challenges"])
+    assert len(p._parse_team_solves(recorded("team_solves"))) >= 1
+    assert len(p._parse_my_teams(recorded("my_teams"))) == len(recorded("my_teams"))
+    assert p._parse_container("container_status", recorded("container_status_ready")).target
+    assert p.reply_mismatches == {}
+
+
+def _drop(key):
+    return lambda item: item.pop(key)
+
+
+def _set(key, value):
+    return lambda item: item.__setitem__(key, value)
+
+
+# (method, fixture, where the item to change is, change, path in the text, type named in the text)
+STRICT = [
+    ("details", "details", lambda r: r["challenges"][0], _drop("id"), "challenges[0].id", "missing"),
+    ("details", "details", lambda r: r["challenges"][0], _set("id", None), "challenges[0].id", "null"),
+    ("details", "details", lambda r: r["challenges"][0], _set("id", True), "challenges[0].id", "bool"),
+    ("details", "details", lambda r: r["challenges"][0], _set("id", ""), "challenges[0].id", "string"),
+    ("details", "details", lambda r: r["challenges"][0], _drop("name"), "challenges[0].name", "missing"),
+    ("details", "details", lambda r: r["challenges"][0], _set("name", None), "challenges[0].name", "null"),
+    ("details", "details", lambda r: r["challenges"][0], _set("name", 5), "challenges[0].name", "int"),
+    ("container_status", "container_status_ready", lambda r: r, _drop("status"), "status", "missing"),
+    ("container_status", "container_status_ready", lambda r: r, _set("status", None), "status", "null"),
+    ("container_status", "container_status_ready", lambda r: r, _set("status", 1), "status", "int"),
+    ("container_status", "container_status_ready", lambda r: r, _drop("hostname"), "hostname", "missing"),
+    ("container_status", "container_status_ready", lambda r: r, _set("hostname", ""), "hostname", "string"),
+    ("container_status", "container_status_ready", lambda r: r, _set("hostname", None), "hostname", "null"),
+    ("container_status", "container_status_ready", lambda r: r, _drop("ports"), "ports", "missing"),
+    ("container_status", "container_status_ready", lambda r: r, _set("ports", []), "ports", "list"),
+    ("container_status", "container_status_ready", lambda r: r, _set("ports", ["x"]), "ports", "list"),
+    ("container_status", "container_status_ready", lambda r: r, _set("ports", [0]), "ports", "list"),
+    ("container_status", "container_status_ready", lambda r: r, _set("ports", 31000), "ports", "int"),
+    ("team_solves", "team_solves", _first_solved, _drop("id"), "challenge_categories[].solved_challenges[0].id",
+     "missing"),
+    ("team_solves", "team_solves", _first_solved, _set("id", None), "challenge_categories[].solved_challenges[0].id",
+     "null"),
+    ("team_solves", "team_solves", _first_solved, _drop("isOwned"),
+     "challenge_categories[].solved_challenges[0].isOwned", "missing"),
+    ("team_solves", "team_solves", _first_solved, _set("isOwned", None),
+     "challenge_categories[].solved_challenges[0].isOwned", "null"),
+    ("team_solves", "team_solves", _first_solved, _set("isOwned", 2),
+     "challenge_categories[].solved_challenges[0].isOwned", "int"),
+    ("team_solves", "team_solves", _first_solved, _set("isOwned", "yes"),
+     "challenge_categories[].solved_challenges[0].isOwned", "string"),
+    ("my_teams", "my_teams", lambda r: r[0], _drop("id"), "[0].id", "missing"),
+    ("my_teams", "my_teams", lambda r: r[0], _set("id", None), "[0].id", "null"),
+]
+
+
+@pytest.mark.parametrize("method,fixture,where,change,path,got", STRICT,
+                         ids=[f"{m}:{p}:{g}" for m, _f, _w, _c, p, g in STRICT])
+def test_a_missing_null_or_mistyped_key_is_a_reply_mismatch(method, fixture, where, change, path, got):
+    p = parser()
+    payload = copy.deepcopy(recorded(fixture))
+    change(where(payload))
+    tool = p.mapping.rows[method]["tool"]
+    expected = f"reply mismatch: {method} → {tool}: {path}: expected "
+    if method == "details":  # that challenge is left out and named; the others are still returned
+        details = p._parse_details(payload["id"], payload)
+        assert len(details.challenges) == len(payload["challenges"]) - 1
+        assert len(details.mismatches) == 1 and details.mismatches[0].startswith(expected)
+        assert details.mismatches[0].endswith(f", got {got}")
+        text = details.mismatches[0]
+    else:
+        parse = {"container_status": lambda x: p._parse_container("container_status", x),
+                 "team_solves": p._parse_team_solves, "my_teams": p._parse_my_teams}[method]
+        with pytest.raises(hc.ReplyMismatch) as caught:
+            parse(payload)
+        text = str(caught.value)
+        assert isinstance(caught.value, hc.HTBError) and text.startswith(expected) and text.endswith(f", got {got}")
+    assert p.reply_mismatches == {method: text}  # the alert stays ...
+    if method == "details":
+        p._parse_details(recorded("details")["id"], recorded("details"))
+    else:
+        parse(recorded(fixture))
+    assert p.reply_mismatches == {}  # ... until a later reply of that method passes
+
+
+def test_a_reply_mismatch_never_carries_the_value():
+    p = parser()
+    payload = dict(recorded("container_status_ready"), status={"secret": CANARY_TOKEN})
+    with pytest.raises(hc.ReplyMismatch) as caught:
+        p._parse_container("container_status", payload)
+    assert CANARY_TOKEN not in str(caught.value) and str(caught.value).endswith("got object")
+    assert p._parse_container("container_status", {"status": "starting"}).target is None  # not ready: no host needed
+
+
+def test_strict_replies_through_the_real_client(stubs):
+    """The real client raises the mismatch itself (no error object, a reply whose keys are not what we rely on);
+    HTB's "not running" 404 still passes and clears it."""
+    box = {"body": {"hostname": "203.0.113.10", "ports": [31000]}}
+
+    def container_status(challenge_id: int):
+        return json.dumps(box["body"])
+
+    client = real(stubs(default_tools(extra={"container_status": container_status})).url)
+    with pytest.raises(hc.ReplyMismatch, match=r"container_status → container_status: status: expected a string, "
+                                               r"got missing"):
+        client.container_status(20001)
+    assert set(client.reply_mismatches) == {"container_status"}
+    box["body"] = recorded("container_status_404")
+    assert client.container_status(20001).state == "stopped" and client.reply_mismatches == {}
+
+
+def test_preflight_passes_on_the_recordings_and_calls_nothing_with_an_effect(stubs):
+    stub = stubs(default_tools())
+    event_id = recorded("details")["id"]
+    checks = preflight.run(real(stub.url, event_id=event_id), event_id)
+    assert [c.method for c in checks] == ["tools", "events", "details", "my_teams", "team_solves", "scores",
+                                          "all_solves", "challenge_solves", "container_status", "download"]
+    assert all(c.ok for c in checks[:-1]), [c.line() for c in checks if not c.ok]
+    assert (checks[-1].ok, checks[-1].detail, checks[-1].verified) == (None, "unverified: no reply seen yet", False)
+    assert preflight.summary(checks) == "preflight: 9 ok, 0 failed, 1 not checked"
+    called = {c["name"] for c in stub.calls}
+    assert not called & {"start_container", "stop_container", "submit_flag", "join_ctf_event", "get_download_link"}
+    assert {"retrieve_ctf", "retrieve_ctf_solves_for_team", "container_status"} <= called
+
+
+def test_preflight_names_a_failing_method(stubs):
+    bad = copy.deepcopy(recorded("team_solves"))
+    _first_solved(bad).pop("id")
+
+    def retrieve_ctf_solves_for_team(ctf_id: int, team_id: int):
+        return json.dumps(bad)
+
+    stub = stubs(default_tools(extra={"retrieve_ctf_solves_for_team": retrieve_ctf_solves_for_team}))
+    event_id = recorded("details")["id"]
+    checks = {c.method: c for c in preflight.run(real(stub.url, event_id=event_id), event_id)}
+    assert checks["team_solves"].ok is False and "reply mismatch: team_solves" in checks["team_solves"].detail
+    assert checks["team_solves"].line().startswith("  team_solves       FAIL: reply mismatch")
+    assert all(c.ok is not False for m, c in checks.items() if m != "team_solves")
+    assert "team_solves" in preflight.HOLD
+
+
+def _event_dir(tmp_path, monkeypatch, event_id, slug="example"):
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    root = cli.paths.htb_dir(slug)
+    root.mkdir(parents=True)
+    (root / "event.json").write_text(json.dumps({"slug": slug, "name": "Example CTF", "htb_event_id": event_id}))
+    return root
+
+
+def test_preflight_cli_exit_codes(stubs, tmp_path, monkeypatch, capsys):
+    token = _token_dir(tmp_path) / "token"
+    token.write_text(CANARY_TOKEN + "\n")
+    os.chmod(token, 0o600)
+    monkeypatch.setenv("SAPPER_HTB_TOKEN_FILE", str(token))
+    event_id = recorded("details")["id"]
+    _event_dir(tmp_path, monkeypatch, event_id)
+    box = {"team_solves": recorded("team_solves")}
+
+    def retrieve_ctf_solves_for_team(ctf_id: int, team_id: int):
+        return json.dumps(box["team_solves"])
+
+    stub = stubs(default_tools(extra={"retrieve_ctf_solves_for_team": retrieve_ctf_solves_for_team}))
+    monkeypatch.setenv("SAPPER_HTB_MCP_URL", stub.url)
+    assert cli.main(["htb", "preflight", "--event", "example"]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[-1] == "preflight: 9 ok, 0 failed, 1 not checked" and "  download          unverified" in out
+    box["team_solves"] = {"challenge_categories": [{"id": 2, "name": "Web", "solved_challenges": [{"isOwned": True}]}]}
+    assert cli.main(["htb", "preflight", "--event", "example"]) == 1
+    out = capsys.readouterr().out
+    assert "  team_solves       FAIL: reply mismatch: team_solves" in out
+    assert out.splitlines()[-1] == "preflight: 8 ok, 1 failed, 1 not checked (team_solves)"
+    assert CANARY_TOKEN not in out
+    _event_dir(tmp_path / "other", monkeypatch, None)
+    assert cli.main(["htb", "preflight", "--event", "example"]) == 2  # no HTB event id: nothing to check
+
+
+class _Port:
+    """A loopback port that accepts and closes connections (a container's target)."""
+
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(16)
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                self.sock.accept()[0].close()
+            except OSError:
+                return
+
+    def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)  # wakes the accepting thread, so the port really closes
+        except OSError:
+            pass
+        self.sock.close()
+
+
+@pytest.fixture
+def spawn_env(tmp_path, monkeypatch):
+    """A fake HTB with one challenge with an instance (placeholders), its event folder, short waits."""
+    from sapper.htb import controller as ctl
+    listener = _Port()
+    monkeypatch.setattr(ctl, "REACH_WAIT_S", 0.5)
+    monkeypatch.setattr(ctl, "REACH_EVERY_S", 0.1)
+    state = fake.write_state(tmp_path / "fake.json", {
+        "event": {"id": 9999, "name": "Example CTF"}, "teams": [{"id": 100001, "name": "example-team"}],
+        "challenges": [{"htb_id": 20001, "name": "Sample Challenge", "category": "Web", "has_container": True,
+                        "flag": "HTB{sample}", "points": 100, "solves": 0}],
+        "target_port": listener.port})
+    monkeypatch.setenv("SAPPER_HTB_CLIENT", "fake")
+    monkeypatch.setenv("SAPPER_HTB_FAKE", str(state))
+    root = _event_dir(tmp_path, monkeypatch, 9999)
+    (root / "challenges" / "sample-challenge").mkdir(parents=True)
+    (root / "challenges" / "sample-challenge" / "challenge.json").write_text(json.dumps(
+        {"id": "sample-challenge", "htb_id": 20001}))
+    (root / "settings.json").write_text(json.dumps({"queue.container_ready_s": 1, "queue.container_poll_s": 0.05}))
+    yield {"state": state, "root": root, "listener": listener}
+    listener.close()
+
+
+def test_preflight_spawn_happy_path(spawn_env, capsys):
+    assert cli.main(["htb", "preflight", "--event", "example", "--spawn", "sample-challenge"]) == 0
+    out = capsys.readouterr().out
+    for line in ("  container_start   ok", "  container_status  ok (ready)", f"  target            ok (127.0.0.1:"
+                 f"{spawn_env['listener'].port})", "  tcp_connect       ok", "  container_stop    ok"):
+        assert line in out, out
+    assert out.splitlines()[-1] == "spawn: ok"
+    assert [c["method"] for c in fake.calls(spawn_env["state"])][-1] == "container_stop"
+    assert json.loads(spawn_env["state"].read_text())["containers"] == {}
+
+
+def test_preflight_spawn_never_ready(spawn_env, capsys):
+    fake.set_knob(spawn_env["state"], "ready_after", 10 ** 6)
+    assert cli.main(["htb", "preflight", "--event", "example", "--spawn", "sample-challenge"]) == 1
+    out = capsys.readouterr().out
+    assert "  container_status  FAIL: not ready after 1s; last status: starting" in out
+    assert "  container_stop    ok" in out and "tcp_connect" not in out and out.splitlines()[-1] == "spawn: FAILED"
+    assert json.loads(spawn_env["state"].read_text())["containers"] == {}
+
+
+def test_preflight_spawn_unreachable(spawn_env, capsys):
+    spawn_env["listener"].close()  # ready, but nothing answers on the port
+    assert cli.main(["htb", "preflight", "--event", "example", "--spawn", "sample-challenge"]) == 1
+    out = capsys.readouterr().out
+    assert "  tcp_connect       FAIL: no TCP connection accepted within 0.5s" in out and "  container_stop    ok" in out
+    assert json.loads(spawn_env["state"].read_text())["containers"] == {}
+
+
+def test_preflight_spawn_stops_the_container_when_interrupted(spawn_env):
+    fake.set_knob(spawn_env["state"], "ready_after", 10 ** 6)
+    seen = []
+
+    def interrupt(_s):
+        raise KeyboardInterrupt
+
+    client = fake.FakeClient(spawn_env["state"])
+    result = preflight.spawn(client, 20001, ready_s=30, poll_s=0.05, report=seen.append, sleep=interrupt)
+    assert result == {"passed": False, "stopped": True, "interrupted": True}
+    assert [(c.method, c.ok) for c in seen][-2:] == [("interrupted", False), ("container_stop", True)]
+    assert json.loads(spawn_env["state"].read_text())["containers"] == {}
+
+
+def test_preflight_spawn_says_when_the_stop_fails(spawn_env, capsys, monkeypatch):
+    def broken(self, htb_id):
+        raise hc.HTBError("container_stop: HTB upstream error 500")
+
+    monkeypatch.setattr(fake.FakeClient, "container_stop", broken)
+    assert cli.main(["htb", "preflight", "--event", "example", "--spawn", "sample-challenge"]) == 1
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("WARNING: the container of sample-challenge may be left running")
+
+
+def test_preflight_spawn_refused_while_a_controller_holds_the_lock(spawn_env, capsys):
+    import fcntl
+    fd = os.open(spawn_env["root"] / "controller.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        assert cli.main(["htb", "preflight", "--event", "example", "--spawn", "sample-challenge"]) == 1
+    finally:
+        os.close(fd)
+    assert "a controller runs for this event" in capsys.readouterr().err
+    assert fake.calls(spawn_env["state"]) == []  # nothing was asked of HTB
+
+
+def test_preflight_read_only_part_never_calls_an_effect_on_the_fake(spawn_env, capsys):
+    assert cli.main(["htb", "preflight", "--event", "example"]) == 0
+    methods = {c["method"] for c in fake.calls(spawn_env["state"])}
+    assert not methods & {"container_start", "container_stop", "submit", "download"}
+    print(capsys.readouterr().out, file=sys.stderr)  # the example output for the report
