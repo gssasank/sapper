@@ -1930,6 +1930,42 @@ def test_a_challenge_released_during_a_turn_is_imported_and_prepared_in_it(env, 
     c.shutdown()
 
 
+def test_the_turn_after_a_solve_waits_for_a_details_read_in_flight_and_reads_again(env, monkeypatch):
+    monkeypatch.setattr(ctl, "DETAILS_EVERY_S", 0.5)
+    two_boxes(env)
+    release, armed, entered, came, go = (threading.Event() for _ in range(5))
+    c = env.serve(load_adapter=held_adapter(release, "alpha"))
+    wait_for(lambda: prepare_events(env, "prepared", "beta"), 30, "beta prepared")
+    original, lock = c._import, c._refresh_lock
+
+    def held_import(*args, **kwargs):  # the prepare thread's read returns, then stays in flight until `go`
+        result = original(*args, **kwargs)
+        if armed.is_set() and threading.current_thread().name == "htb-prepare-next" and not entered.is_set():
+            entered.set()
+            go.wait(30)
+        return result
+
+    class Spy:  # the driver's call for the lock is seen while that read is in flight
+        def acquire(self, blocking=True):
+            if entered.is_set() and threading.current_thread().name != "htb-prepare-next":
+                came.set()
+            return lock.acquire(blocking=blocking)
+
+        def release(self):
+            lock.release()
+    monkeypatch.setattr(c, "_import", held_import)
+    monkeypatch.setattr(c, "_refresh_lock", Spy())
+    armed.set()
+    wait_for(entered.is_set, 30, "a details read in flight on the prepare thread")
+    env.add_htb(803, "Gamma", "web", solves=50, container=True, files=False)  # alpha's solve unlocks it
+    release.set()
+    wait_for(came.is_set, 30, "the driver's refresh after alpha's solve")
+    go.set()
+    wait_for(lambda: len(env.ledger("turn_started")) >= 2, 60, "the next turn")
+    assert env.ledger("turn_started")[1]["challenge"] == "gamma"
+    c.shutdown()
+
+
 def test_a_refused_preparation_turns_preparing_off_and_the_next_turn_sets_up_as_before(env):
     two_boxes(env, many=False)  # the fake runs one container at a time: beta's start is refused
     release = threading.Event()

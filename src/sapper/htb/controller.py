@@ -1437,7 +1437,7 @@ class Controller:
         queue's next challenge gets its files and container (``_prepare``), so its turn starts without that wait. A
         failed preparation turns this off for the run (HTB may refuse a second instance): setup as before the switch."""
         while not self._stopping.is_set() and self.current is turn:
-            self._refresh_from_htb(self.clock())
+            self._refresh_from_htb(self.clock(), wait=False)
             now, settings = self.clock(), self.settings
             with self.lock:
                 idle = (self._prepared is not None or self._prepare_off or self.paused or not settings.queue.enabled
@@ -1550,8 +1550,8 @@ class Controller:
             self._event("htb_client", text=f"the HTB client is back ({client.state})")
             self.gate.release("client_unavailable")
 
-    def _refresh_from_htb(self, now: float) -> None:
-        if self._refresh_lock.acquire(blocking=False):  # another thread's read in progress: skipped
+    def _refresh_from_htb(self, now: float, wait: bool = True) -> None:
+        if self._refresh_lock.acquire(blocking=wait):  # wait=False: another thread's read in progress, skipped
             try:
                 self._refresh_details(now)
             finally:
