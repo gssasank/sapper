@@ -1553,7 +1553,8 @@ class Controller:
     def _refresh_from_htb(self, now: float, wait: bool = True) -> None:
         if self._refresh_lock.acquire(blocking=wait):  # wait=False: another thread's read in progress, skipped
             try:
-                self._refresh_details(now)
+                if not self._stopping.is_set():  # a shutdown that began during the wait: no new read
+                    self._refresh_details(now)
             finally:
                 self._refresh_lock.release()
 
