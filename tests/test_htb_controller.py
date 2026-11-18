@@ -2173,9 +2173,11 @@ def test_the_fallback_lanes_load_and_switch_and_start_reach_them_by_id_or_displa
     start = env.call("start", challenge="fb", lane="sol-xhigh-fast")
     assert start["ok"] and start["data"]["lane"] == "sol-cyber-xhigh-fast" and "on sol-xhigh-fast" in start["message"]
     started_ok(env, c, start["data"]["attempt_id"])
+    wait_for(lambda: len(seen) == 1, 10, "the first session")  # a switch before the worker starts would skip it
     up = env.call("switch", challenge="fb", lane="mythos-high", attempt_id=start["data"]["attempt_id"])  # by id
     assert up["ok"] and up["data"]["lane_display"] == "cc1-high" and "mythos" not in up["message"]
     started_ok(env, c, up["data"]["attempt_id"])
+    wait_for(lambda: len(seen) == 2, 10, "the second session")
     back = env.call("switch", challenge="fb", lane="SOL-XHIGH-FAST", attempt_id=up["data"]["attempt_id"])
     assert back["ok"] and back["data"]["lane"] == "sol-cyber-xhigh-fast"
     started_ok(env, c, back["data"]["attempt_id"])
