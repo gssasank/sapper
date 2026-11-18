@@ -80,7 +80,7 @@ agent = "deepseek"
 model = "deepseek-flash"
 effort = "max"
 
-# Fallback lanes, in no chain: the owner names them with `switch`, `start --lane` or `settings chain.<category>`.
+# Lanes used by the per-difficulty chains below (and by `switch`, `start --lane` or `settings chain.*`).
 [[lane]]
 name = "sol-cyber-xhigh-fast"
 display = "sol-xhigh-fast"
@@ -97,6 +97,8 @@ agent = "claude"
 model = "claude-mythos-5-2"
 effort = "high"
 
+# A challenge's chain: its category's entry for its difficulty in [chain_difficulty.<category>] (HTB's difficulty, or
+# the owner's `difficulty`), else its category's entry here. Fixed when a turn starts.
 [chain]
 pwn = ["sol-cyber-high-fast", "flash-max"]
 rev = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
@@ -104,6 +106,42 @@ crypto = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
 web = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
 forensics = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
 misc = ["mythos-medium", "sol-cyber-high-fast", "flash-max"]
+
+[chain_difficulty.rev]
+easy = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+medium = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+hard = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+insane = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+
+[chain_difficulty.crypto]
+easy = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+medium = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+hard = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+insane = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+
+[chain_difficulty.web]
+easy = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+medium = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+hard = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+insane = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+
+[chain_difficulty.forensics]
+easy = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+medium = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+hard = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+insane = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+
+[chain_difficulty.misc]
+easy = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+medium = ["mythos-medium", "sol-cyber-high-fast", "mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+hard = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+insane = ["mythos-high", "sol-cyber-xhigh-fast", "flash-max"]
+
+[chain_difficulty.pwn]
+easy = ["mythos-medium", "sol-cyber-high-fast", "sol-cyber-xhigh-fast", "flash-max"]
+medium = ["sol-cyber-high-fast", "sol-cyber-xhigh-fast", "flash-max"]
+hard = ["sol-cyber-high-fast", "sol-cyber-xhigh-fast", "flash-max"]
+insane = ["sol-cyber-xhigh-fast", "sol-cyber-high-fast", "flash-max"]
 
 # Tool setup per category (run_attempt's kit, card_only, card_override, kit_options); a sub-table named after an agent
 # (claude, codex, deepseek, fake) overrides it for that agent. Categories not listed get no kit.
