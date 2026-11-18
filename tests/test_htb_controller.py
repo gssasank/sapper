@@ -3530,3 +3530,21 @@ def test_a_reply_mismatch_at_restart_never_clears_a_target(env):
     c._recover()
     assert c.targets["sample-challenge"] == target and "sample-challenge" in c.container_blocked
     assert not env.ledger("target_cleared")
+
+
+def test_the_start_up_hold_lifts_by_itself_and_a_repeated_failure_is_logged_once(env, monkeypatch):
+    monkeypatch.setattr(ctl, "PREFLIGHT_RETRY_S", 0.2)
+    env.add_htb(20001, "Sample Challenge", "web", solves=10, files=False)
+    fake.set_reply(env.fake_path, "team_solves", {"challenge_categories": [
+        {"id": 2, "name": "Web", "solved_challenges": [{"isOwned": True}]}]})  # a solved item without an id
+    c = env.serve()
+    wait_for(lambda: len(fake.calls(env.fake_path, "team_solves")) >= 5, 20, "several retries of the check")
+    assert c._preflight_hold and not env.ledger("turn_started")
+    failures = [e for e in env.events("htb_error") if e["text"].startswith("preflight: team_solves")]
+    assert len(failures) == 1 and len(env.events("preflight")) == 1  # the same failure, logged once
+    fake.set_reply(env.fake_path, "team_solves", None)
+    wait_for(lambda: c.gate.is_solved("sample-challenge"), 60, "the queue to run with no owner command")
+    checks_ = env.events("preflight")
+    assert len(checks_) == 2 and checks_[-1]["data"]["ok"] and "the queue hold is lifted" in checks_[-1]["text"]
+    assert not snapshot(c)["controller"]["blocked"]
+    assert not (env.event_dir / "commands.jsonl").exists()  # no owner command was needed

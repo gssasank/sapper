@@ -95,7 +95,7 @@ files flag HTB's details leave unknown keeps the challenge out (``no_target`` / 
 in a container start it fails the start at once. **Start-up check**: before the first queue turn the driver runs
 ``preflight.run`` (unless ``queue.preflight`` is false); a failure of ``details``, ``team_solves``, ``my_teams`` or
 ``container_status`` holds the queue (``blocked`` in the state, ``queue resume`` checks again and resumes only if it
-passes). A challenge's category
+passes; while held, the driver runs it again every ``PREFLIGHT_RETRY_S`` and lifts the hold when it passes). A challenge's category
 is the owner's ``category``, else a name HTB's team solves or all solves gave (``categories.json``), else
 mapping.toml's fallback for its category id, else misc (``_category``); a turn keeps the category it started with. When only cooldowns block, the queue waits for the earliest reset (``queue_waiting``) and
 goes on by itself; when nothing is eligible it is ``idle`` (``queue_idle``); it starts nothing at or after
@@ -241,6 +241,7 @@ READY_TICK_S = 0.05        # the wait for `ready` looks at a stop, the shutdown 
 TARGET_WAIT_S = 2.0        # `target` waits this long for a container action on the challenge, then is refused
 REACH_EVERY_S = 2.0        # a target's first port is tried this often (a TCP connect) ...
 REACH_WAIT_S = 30.0        # ... for at most this long, after the container is ready and before each worker launch
+PREFLIGHT_RETRY_S = 60.0   # while the start-up check holds the queue, the driver runs it again at most this often
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
 MAX_LINE = 1 << 20
 NOTE_CAP, TARGET_CAP = 2000, 200
@@ -478,6 +479,9 @@ class Controller:
         self._start_why: dict[str, str] = {}        # why the last container start of a challenge failed
         self._no_target: dict[str, str] = {}        # why its last start or launch had no reachable target (an alert)
         self._preflight_hold: str | None = None     # the start-up check failed: the queue is held (an alert)
+        self._preflight_lock = threading.Lock()     # one check at a time (the driver's retry, `queue resume`)
+        self._preflight_last: tuple | None = None   # the last check's failures (method, detail): logged on a change
+        self._preflight_at = float("-inf")          # when the last check ran (monotonic)
         self._mismatch_logged: dict[str, str] = {}  # method -> the reply mismatch text already logged
         self.current: Turn | None = None
         self.busy: str | None = None                # the challenge whose turn is being prepared or running
@@ -1353,19 +1357,27 @@ class Controller:
         self._preflight_check()
 
     def _preflight_check(self) -> str | None:
-        """``preflight.run``: an ``htb_error`` per failed method, a ``preflight`` event, and the queue held (the
-        returned text, also ``blocked`` in the state) while a method in ``preflight.HOLD`` fails."""
-        results = preflight_mod.run(self.client, self.store.event.get("htb_event_id"))
-        failed = [r for r in results if r.ok is False]
-        for r in failed:
-            self._event("htb_error", text=f"preflight: {r.method}: {r.detail}", method=r.method)
-        holding = [r.method for r in failed if r.method in preflight_mod.HOLD]
-        hold = (f"the start-up check of HTB's replies failed ({', '.join(holding)}); the queue is held: run "
-                f"`sapper htb preflight --event {self.slug}`, then `sapper htb queue resume`") if holding else None
-        with self.lock:
-            self._preflight_hold = hold
-        self._event("preflight", text=preflight_mod.summary(results) + (f"; {hold}" if hold else ""),
-                    ok=not failed, held=bool(hold), **({"failed": ":".join(r.method for r in failed)} if failed else {}))
+        """``preflight.run``: the queue held (the returned text, also ``blocked`` in the state) while a method in
+        ``preflight.HOLD`` fails. Its ``htb_error`` per failed method and its ``preflight`` event are written only when
+        the result differs from the previous check's (the first failure, a change, the pass), so a retry that fails the
+        same way logs nothing."""
+        with self._preflight_lock:
+            self._preflight_at = time.monotonic()
+            results = preflight_mod.run(self.client, self.store.event.get("htb_event_id"))
+            failed = [r for r in results if r.ok is False]
+            holding = [r.method for r in failed if r.method in preflight_mod.HOLD]
+            hold = (f"the start-up check of HTB's replies failed ({', '.join(holding)}); the queue is held: run "
+                    f"`sapper htb preflight --event {self.slug}`, then `sapper htb queue resume`") if holding else None
+            with self.lock:
+                lifted, self._preflight_hold = self._preflight_hold is not None and hold is None, hold
+            result = tuple((r.method, r.detail) for r in failed)
+            changed, self._preflight_last = result != self._preflight_last, result
+        if changed:
+            for r in failed:
+                self._event("htb_error", text=f"preflight: {r.method}: {r.detail}", method=r.method)
+            self._event("preflight", text=preflight_mod.summary(results) + (f"; {hold}" if hold else "")
+                        + ("; the queue hold is lifted" if lifted else ""), ok=not failed, held=bool(hold),
+                        **({"failed": ":".join(r.method for r in failed)} if failed else {}))
         return hold
 
     def _settle_kept(self, job: dict | None) -> None:
@@ -1417,6 +1429,9 @@ class Controller:
                 self.busy = job["challenge"]
                 return job
         settings = self.settings
+        if (self._preflight_hold and settings.queue.preflight
+                and time.monotonic() - self._preflight_at >= PREFLIGHT_RETRY_S):
+            self._preflight_check()  # held by the start-up check: try again; a pass lifts the hold by itself
         if not settings.queue.enabled or self.paused or self._preflight_hold:
             self._queue_mode("paused")
             return None
