@@ -3005,6 +3005,33 @@ def test_a_challenge_imported_with_the_old_guessed_keys_corrects_itself(env):
     assert c._chain(item) == CHAINS["web"]
 
 
+def test_details_are_re_read_every_5_s_when_idle_30_s_during_a_turn_and_at_once_after_a_solve(env):
+    env.write_settings(queue={"enabled": False})
+    real_shape_fake(env)
+    add_real(env, 701, "Sample Challenge", 2)
+    c = env.controller()
+    reads = lambda: len(fake.calls(env.fake_path, "details"))
+    t = time.time()
+    c._refresh_from_htb(t)
+    n = reads()
+    assert n >= 1
+    c._refresh_from_htb(t + 4.9)
+    assert reads() == n  # no turn running: not before 5 s
+    c._refresh_from_htb(t + 5)
+    assert reads() == n + 1  # ... and again after 5 s
+    c.current = Turn("sample-challenge", 0, t, 2700, ["mythos-medium"])  # a turn runs: the 30 s gate holds
+    c._refresh_from_htb(t + 34.9)
+    assert reads() == n + 1
+    c._refresh_from_htb(t + 35)
+    assert reads() == n + 2
+    c.gate.on_solved("sample-challenge")  # what the gate calls on a challenge's first solve
+    c._refresh_from_htb(t + 36)
+    assert reads() == n + 3  # at once, though only 1 s passed
+    c._refresh_from_htb(t + 37)
+    assert reads() == n + 3  # once only: the 30 s gate is back
+    c.current = None
+
+
 def test_the_preparation_backoff_runs_from_the_failure(env):  # Sol PR K S1
     env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 1})
     real_shape_fake(env)
