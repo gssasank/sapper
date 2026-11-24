@@ -131,6 +131,11 @@ def load_lanes(path: Path = LANES_FILE, event: bool | None = None) -> dict[str, 
         unknown = set(lane) - known
         if unknown:
             raise ValueError(f"{path}: lane {lane['name']!r} has unknown keys {sorted(unknown)}")
+        bad_env = [name for name in lane.get("env") or {} if accounts.CREDENTIAL_NAME.search(name)
+                   or name == "SAPPER_ACCOUNTS_DIR"]
+        if bad_env:  # the freeze writes a lane's env into eval.json
+            raise ValueError(f"{path}: lane {lane['name']!r}: env may not hold {sorted(bad_env)} (a credential, "
+                             "or the accounts folder)")
         try:
             accounts.for_lane(lane)
         except ValueError as error:

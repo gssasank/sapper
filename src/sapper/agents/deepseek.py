@@ -217,7 +217,7 @@ class DeepSeekAdapter:
         durable_ok = rec.merge_session_log(dsh_home, session_id)
         rec.close()
 
-        end_reason, error = _end_reason(cut, rec, box)
+        end_reason, error = _end_reason(cut, rec, box, api_key)
         ended_at = time.time()
         rec.write_tool_records(log_dir / "tools.jsonl")
         by_model, usage_complete, spend = rec.usage(before=cut_at)
@@ -228,7 +228,7 @@ class DeepSeekAdapter:
         refused, evidence = None, None
         failure = (rec.turn_end() or {}).get("error")
         if isinstance(failure, dict) and REFUSAL_RE.search(f"{failure.get('code')} {failure.get('message')}"):
-            refused, evidence = "vendor", f"{failure.get('code')}: {failure.get('message', '')}"[:300]
+            refused, evidence = "vendor", _scrub(f"{failure.get('code')}: {failure.get('message', '')}", api_key)[:300]
         elif end_reason == "finished" and "result" in box:
             evidence = suspected_refusal(getattr(box["result"], "final_response", None), len(rec.tool_records()))
             refused = "suspected" if evidence else None
@@ -265,21 +265,27 @@ def mcp_patch_text(mcp: dict, workdir: Path) -> str:
            f"- insert:\n    - {json.dumps(row, ensure_ascii=False)}\n"
 
 
-def _end_reason(cut: EndReason | None, rec: _Recorder, box: dict[str, Any]) -> tuple[EndReason, str | None]:
+def _scrub(text: str, key: str | None) -> str:
+    """The key's value replaced before a provider's text is cut to length (a cut could leave part of it)."""
+    return text.replace(key, accounts.REDACTED) if key else text
+
+
+def _end_reason(cut: EndReason | None, rec: _Recorder, box: dict[str, Any], key: str | None = None
+                ) -> tuple[EndReason, str | None]:
     if rec.mismatch:
         return "error", rec.mismatch
     reason = rec.turn_end() or {}
     failure = reason.get("error") if isinstance(reason.get("error"), dict) else {}
     code = failure.get("code")
     if code in ("RATE_LIMIT", "QUOTA"):
-        return "rate_limited", f"{code}: {failure.get('message', '')}"[:500]
+        return "rate_limited", _scrub(f"{code}: {failure.get('message', '')}", key)[:500]
     if cut is not None:
         return cut, None
     if reason.get("kind") == "error":
-        return "error", f"{code}: {failure.get('message', '')}"[:500]
+        return "error", _scrub(f"{code}: {failure.get('message', '')}", key)[:500]
     if "error" in box and "result" not in box:
         exc = box["error"]
-        return "error", f"{type(exc).__name__}: {exc}"[:2000]
+        return "error", _scrub(f"{type(exc).__name__}: {exc}", key)[:2000]
     return "finished", None
 
 

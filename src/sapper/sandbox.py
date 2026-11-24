@@ -15,8 +15,7 @@ the toolkit, the network), except:
   folders nest (Plan 008 for Hack The Box attempts; every attempt since Plan 015's decision E5):
 
   - ``~/.config/sapper`` (the HTB token, checker and DeepSeek keys) hidden by an empty tmpfs, when it
-    exists (nothing is created on the host), the declared accounts' folder (``paths.accounts_dir()``, usually
-    inside it) wherever it is, and ``~/.t3`` (T3 Code's threads and worktrees) likewise;
+    exists (nothing is created on the host), and ``~/.t3`` (T3 Code's threads and worktrees) likewise;
   - ``/mnt`` hidden (the Windows drives and their programs), with ``/mnt/wsl`` shown again read-only:
     ``/etc/resolv.conf`` links into it, so DNS needs it;
   - the Windows interop route closed: ``/run/WSL`` empty and ``WSL_INTEROP`` unset, so
@@ -26,8 +25,10 @@ the toolkit, the network), except:
   ``~/.t3``. An evaluation attempt does not need it: its kit and DeepSeek's runtime have their own binds;
 - the set's check-token file (``spec.check_token``, the only file ``sapper-submit`` reads in
   ``~/.config/sapper``) shown again read-only, on an attempt graded by the checker;
+- the declared accounts' folder (``paths.accounts_dir()``, resolved; usually inside ``~/.config/sapper``) hidden
+  last, after every bind, so nothing above can show it again;
 - on an attempt on a declared account (``sapper.accounts``), every variable whose name holds KEY, TOKEN,
-  SECRET or PASSWORD unset, except the account's own key variable.
+  SECRET or PASSWORD unset, except the account's own key variable, and every ``*BASE_URL``.
 
 The agent keeps its user id. Nothing here changes the prompt or the after-the-fact audit.
 """
@@ -71,8 +72,8 @@ def masks() -> list[str]:
     """The ``bwrap`` options that hide the owner's folders and close the interop route, in order (see the module docstring)."""
     home = Path.home()
     argv: list[str] = []
-    for folder in dict.fromkeys((home / ".config" / "sapper", paths.accounts_dir(), home / ".t3")):
-        if folder.is_dir():  # the accounts folder usually lies inside ~/.config/sapper; hidden wherever it is
+    for folder in (home / ".config" / "sapper", home / ".t3"):
+        if folder.is_dir():
             argv += ["--tmpfs", str(folder)]
     if Path("/mnt").is_dir():
         argv += ["--tmpfs", "/mnt"]
@@ -117,6 +118,9 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
         argv += ["--tmpfs", str(path)]
     for socket in sorted({str(Path(s).resolve()) for s in DOCKER_SOCKETS if Path(s).exists()}):
         argv += ["--ro-bind", "/dev/null", socket]
+    folder = paths.accounts_dir().resolve()
+    if folder.is_dir():  # last, so no bind above can show it again, at its real path (usually in ~/.config/sapper)
+        argv += ["--tmpfs", str(folder)]
     for name in accounts.dropped_vars(spec.account, os.environ, spec.env):  # a declared account: no other credential
         argv += ["--unsetenv", name]
     return argv + ["--chdir", str(workdir), "--"]

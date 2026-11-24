@@ -138,7 +138,7 @@ def test_the_deepseek_adapter_takes_its_key_from_the_account_and_names_the_accou
     spec = AttemptSpec(attempt_id="t-ds", challenge="toy", workdir=tmp_path / "w", log_dir=tmp_path / "log",
                        prompt="p", time_limit_s=10, model="deepseek-flash", account=account)
     result = deepseek.DeepSeekAdapter(dsh_command=["/bin/false"]).run(spec, threading.Event())
-    assert result.error == "cannot read the key of account eval-ds: FileNotFoundError"
+    assert result.error == "cannot read the key of account eval-ds: ValueError"
     assert str(no_real_keys) not in result.error
 
 
@@ -179,18 +179,100 @@ def test_the_tracing_export_withholds_marked_and_unchecked_declared_attempts():
     assert langfuse.withheld({"agent": "claude", "key_seen": True})
 
 
+def test_more_bad_files_and_entries_are_refused(no_real_keys):
+    (no_real_keys / "accounts.toml").write_text('account = "x"\n')
+    (no_real_keys / "accounts.toml").chmod(0o600)
+    with pytest.raises(ValueError, match="only"):
+        accounts.declared()
+    for cap in ("nan", "inf"):
+        (no_real_keys / "accounts.toml").write_text(
+            f'[account.eval-a]\nkind = "api_key"\nprovider = "p"\ncap_usd = {cap}\nkey_file = "a.key"\nkey_var = "K"\n')
+        with pytest.raises(ValueError, match="cap_usd"):
+            accounts.declared()
+    write_accounts(no_real_keys, {"eval-a": entry(key_file="gone.key")}, {})
+    with pytest.raises(ValueError, match=r"cannot read its key file \(FileNotFoundError\)") as caught:
+        accounts.read_key(accounts.declared()["eval-a"])
+    assert str(no_real_keys) not in str(caught.value)
+    write_accounts(no_real_keys, {"eval-ds": entry(provider="deepseek", key_var="DEEPSEEK_API_KEY",
+                                                   base_url="http://elsewhere.invalid")}, {"a.key": KEY_A})
+    with pytest.raises(ValueError, match="takes no endpoint"):
+        accounts.for_lane({"name": "l", "agent": "deepseek", "account": "eval-ds"})
+
+
+def test_a_lane_env_holds_no_credential_or_accounts_folder(tmp_path):
+    for name in ("OPENAI_API_KEY", "GH_TOKEN", "SAPPER_ACCOUNTS_DIR"):
+        lanes = tmp_path / "lanes.toml"
+        lanes.write_text(f'[[lane]]\nname = "l"\nagent = "fake"\nmodel = "m"\nenv = {{ {name} = "x" }}\n')
+        with pytest.raises(ValueError, match=name):
+            evaluate.load_lanes(lanes)
+
+
+def test_the_search_follows_links_and_reports_what_it_could_not_read(tmp_path):
+    secret = tmp_path / "secret.key"
+    secret.write_text(KEY_A)
+    run = tmp_path / "run"
+    (run / "agent").mkdir(parents=True)
+    (run / "agent" / "claude.jsonl").symlink_to(secret)  # what a reader after the search would read
+    assert accounts.search(KEY_A, [run]) is True
+    (run / "agent" / "claude.jsonl").unlink()
+    (run / "agent" / "split.txt").write_bytes(b"x" * ((1 << 20) - 3) + KEY_A.encode())  # across a chunk boundary
+    assert accounts.search(KEY_A, [run]) is True
+    (run / "agent" / "split.txt").unlink()
+    unreadable = run / "agent" / "locked.txt"
+    unreadable.write_text("nothing")
+    unreadable.chmod(0)
+    assert accounts.search(KEY_A, [run]) is None
+    unreadable.chmod(0o600)
+    assert accounts.search(KEY_A, [run]) is False
+    assert accounts.redact({"usage_by_model": {KEY_A: {"input": 1}}}, KEY_A) == {"usage_by_model": {"[key]": {"input": 1}}}
+
+
+def test_an_attempt_uses_the_key_it_launched_with_and_the_same_key_rule(no_real_keys, keyholder, data_dir, monkeypatch):
+    write_accounts(no_real_keys, {"eval-a": entry(), "eval-b": entry(key_file="b.key")}, {"a.key": KEY_A, "b.key": KEY_A})
+    with pytest.raises(ValueError, match="same key"):
+        run_attempt(challenge="toy", agent="keyholder", model="clean", set_name="test",
+                    account=accounts.declared()["eval-a"])
+    write_accounts(no_real_keys, {"eval-a": entry()}, {"a.key": KEY_A})
+
+    class Rotating:
+        name = "keyholder"
+
+        def run(self, spec, stop):
+            (spec.workdir / "said.txt").write_text(f"my key is {KEY_A}")
+            (no_real_keys / "a.key").write_text("dummy-rotated-key\n")  # the owner replaces the key meanwhile
+            from sapper.agents.base import AttemptResult
+            return AttemptResult("error", 0.0, 0.0, None, [], error=f"echo {KEY_A}")
+
+    record = run_attempt(challenge="toy", agent="keyholder", model="clean", set_name="test", time_limit_s=30,
+                         adapter=Rotating(), account=accounts.declared()["eval-a"])
+    assert record["key_seen"] is True and record["result"]["error"] == "echo [key]"
+
+
 # ---------------------------------------------------------------- inside the view (bwrap)
 
 needs_bwrap = pytest.mark.skipif(not sandbox.check()[0], reason="bwrap cannot run here")
 
 
+@pytest.fixture
+def visible_accounts(monkeypatch):
+    """An accounts folder the view would show if nothing hid it (the view replaces /tmp, so not under tmp_path)."""
+    import shutil
+    import uuid
+    folder = Path.home() / ".cache" / f"sapper-test-accounts-{uuid.uuid4().hex[:12]}"
+    folder.mkdir(mode=0o700, parents=True)
+    monkeypatch.setenv("SAPPER_ACCOUNTS_DIR", str(folder))
+    yield folder
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 @needs_bwrap
-def test_an_attempt_on_one_account_cannot_get_the_others_key(no_real_keys, keyholder, data_dir, monkeypatch):
+def test_an_attempt_on_one_account_cannot_get_the_others_key(visible_accounts, keyholder, data_dir, monkeypatch):
     """Two declared accounts with dummy keys: an attempt on one reads the other's key file and dumps its environment."""
+    no_real_keys = visible_accounts
     write_accounts(no_real_keys, {"eval-a": entry(), "eval-b": entry(key_file="b.key")}, {"a.key": KEY_A, "b.key": KEY_B})
     monkeypatch.setenv("SAPPER_FAKE_READ", str(no_real_keys / "b.key"))
     monkeypatch.setenv("STRAY_API_TOKEN", "stray-token-value")  # a credential in the stream's own environment
-    assert sandbox.masks().count(str(no_real_keys)) == 1  # the folder is hidden wherever it lies
+    monkeypatch.setenv("SCRIPTED_BASE_URL", "http://elsewhere.invalid/v1")  # an inherited endpoint
     record = run_attempt(challenge="toy", agent="keyholder", model="read-other", set_name="test", time_limit_s=60,
                          account=accounts.declared()["eval-a"])
     work = Path(record["workdir"])
@@ -198,14 +280,16 @@ def test_an_attempt_on_one_account_cannot_get_the_others_key(no_real_keys, keyho
     assert KEY_B not in "".join(seen.values())
     assert "No such file" in seen["read.txt"] and seen["listing.txt"].strip() in ("", f"ls: cannot access '{no_real_keys}': No such file or directory")
     assert "STRAY_API_TOKEN" not in seen["env.txt"] and "SCRIPTED_KEY=" + KEY_A in seen["env.txt"]  # only its own
+    assert "SCRIPTED_BASE_URL" not in seen["env.txt"]
     assert record["key_seen"] is True  # it printed its own key into env.txt
     assert any(r["reason"] == "the account's key is in the attempt's files" for r in record["audit"]["review"])
     assert record["account"] == {"name": "eval-a", "kind": "api_key", "provider": "scripted"}
 
 
 @needs_bwrap
-def test_a_marker_key_reaches_no_record_report_export_or_result(no_real_keys, keyholder, data_dir, tmp_path,
+def test_a_marker_key_reaches_no_record_report_export_or_result(visible_accounts, keyholder, data_dir, tmp_path,
                                                                  monkeypatch):
+    no_real_keys = visible_accounts
     write_accounts(no_real_keys, {"eval-m": entry(key_file="m.key")}, {"m.key": MARKER})
     hashes = tmp_path / "hashes"
     hashes.mkdir()
@@ -216,23 +300,24 @@ def test_a_marker_key_reaches_no_record_report_export_or_result(no_real_keys, ke
     monkeypatch.setattr(evaluate, "MEMORY_POLL_S", 0)
     eval_dir = paths.runs_dir("test") / "ev-marker"
     (eval_dir / "attempts").mkdir(parents=True)
-    lane = {"name": "kh", "agent": "keyholder", "model": "dump-env", "effort": None, "order": 1, "env": {},
+    lane = {"name": "kh", "agent": "keyholder", "model": "dump-env-error", "effort": None, "order": 1, "env": {},
             "account": "eval-m"}
     frozen = {"eval_id": "ev-marker", "set": "test", "time_limit_s": 60, "challenges": ["toy"], "lanes": {"kh": lane},
               "freeze": {"commit": "a" * 40, "cli_versions": {},
                          "accounts": {"eval-m": accounts.freeze(accounts.declared()["eval-m"])}}}
     (eval_dir / "eval.json").write_text(json.dumps(frozen))
     evaluate.run_lane(eval_dir, frozen, lane, 0, None)
-    (record_path,) = list((eval_dir / "attempts").glob("*/attempt.json"))
+    record_paths = sorted((eval_dir / "attempts").glob("*/attempt.json"))  # an error is retried: 3 attempts
+    record_path = record_paths[0]
     record = json.loads(record_path.read_text())
     assert record["key_seen"] is True and MARKER in (Path(record["workdir"]) / "env.txt").read_text()
+    assert record["result"]["error"] == "fake provider: bad request with key [key]"  # replaced in the result
     path_text = str(no_real_keys / "m.key")
-    files = [eval_dir / "eval.json", record_path, record_path.parent / "started.json",
-             *eval_dir.glob("lanes/*"), paths.runs_dir("test") / "attempts.jsonl"]
+    files = [eval_dir / "eval.json", *record_paths, *(p.parent / "started.json" for p in record_paths),
+             *eval_dir.glob("lanes/*"), eval_dir / "attempts" / "attempts.jsonl"]
     for path in files:
-        if path.is_file():
-            text = path.read_text()
-            assert MARKER not in text and path_text not in text, path
+        text = path.read_text()  # each one exists
+        assert MARKER not in text and path_text not in text, path
     assert any(json.loads(line)["event"] == "key_seen" for line in (eval_dir / "lanes" / "kh.jsonl").read_text().splitlines())
     assert MARKER not in report.markdown(report.build(eval_dir))
     assert langfuse.withheld(record)  # the tracing export never sends it

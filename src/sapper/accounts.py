@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -46,6 +47,7 @@ VAR_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
 FIELDS = {"kind", "provider", "cap_usd", "key_file", "key_var", "base_url", "api"}
 REQUIRED = {"kind", "provider", "cap_usd", "key_file", "key_var"}
 CREDENTIAL_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD", re.I)  # variables an attempt on a declared account loses
+ENDPOINT_NAME = re.compile(r"BASE_URL", re.I)  # also lost: an inherited endpoint could send the key elsewhere
 REDACTED = "[key]"
 
 
@@ -81,8 +83,8 @@ def declared() -> dict[str, Account]:
         data = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as error:
         raise ValueError(f"{path}: {error}") from None
-    if set(data) - {"account"}:
-        raise ValueError(f"{path}: unknown tables {sorted(set(data) - {'account'})}")
+    if set(data) - {"account"} or not isinstance(data.get("account", {}), dict):
+        raise ValueError(f"{path}: only [account.<name>] tables are allowed")
     out = {}
     for name, entry in (data.get("account") or {}).items():
         where = f"{path}: account {name!r}"
@@ -93,7 +95,7 @@ def declared() -> dict[str, Account]:
         if entry["kind"] != "api_key":
             raise ValueError(f"{where}: kind must be api_key (a declared subscription login is not allowed)")
         cap = entry["cap_usd"]
-        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or cap <= 0:
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or cap <= 0:
             raise ValueError(f"{where}: cap_usd must be the positive limit set at the provider")
         if not isinstance(entry["provider"], str) or not NAME_RE.fullmatch(entry["provider"]):
             raise ValueError(f"{where}: bad provider")
@@ -117,9 +119,13 @@ def read_key(account: Account) -> str:
     """A declared account's key (the whole key file, stripped). Never print or record it."""
     if account.key_file is None:
         raise ValueError(f"account {account.name!r} has no key file")
-    if not _private(account.key_file):
+    try:
+        private = _private(account.key_file)
+        key = account.key_file.read_text(encoding="utf-8").strip()
+    except OSError as error:  # the account, never the path
+        raise ValueError(f"account {account.name!r}: cannot read its key file ({type(error).__name__})") from None
+    if not private:
         raise ValueError(f"account {account.name!r}: its key file must be private (chmod 600)")
-    key = account.key_file.read_text(encoding="utf-8").strip()
     if not key or "\n" in key:
         raise ValueError(f"account {account.name!r}: its key file must hold one key")
     return key
@@ -154,6 +160,8 @@ def usable(agent: str, account: Account) -> str | None:
         return f"harness {agent!r} cannot use the {account.name!r} account (provider {account.provider!r})"
     if info and info.key_var and account.key_var != info.key_var:
         return f"harness {agent!r} reads its key from {info.key_var}; account {account.name!r} names {account.key_var}"
+    if info and info.key_var and (account.base_url or account.api):
+        return f"harness {agent!r} takes no endpoint; account {account.name!r} names one"
     if declared().get(account.name) != account:
         return f"account {account.name!r} is not in {accounts_file()} as given"
     return None
@@ -226,11 +234,12 @@ def is_declared(record: dict) -> bool:
 
 def dropped_vars(account: Account | None, *environments: dict) -> list[str]:
     """The variables an attempt on a declared account loses: every name holding KEY, TOKEN, SECRET or PASSWORD
-    in the given environments, except the account's own ``key_var``. None for a built-in account."""
+    in the given environments, except the account's own ``key_var``, and every ``*BASE_URL`` (an inherited endpoint
+    could send the key elsewhere). None for a built-in account."""
     if account is None or account.entry_sha256 is None:
         return []
     names = {name for env in environments for name in env}
-    return sorted(n for n in names if CREDENTIAL_NAME.search(n) and n != account.key_var)
+    return sorted(n for n in names if (CREDENTIAL_NAME.search(n) or ENDPOINT_NAME.search(n)) and n != account.key_var)
 
 
 def redact(value, key: str):
@@ -239,21 +248,27 @@ def redact(value, key: str):
         return value.replace(key, REDACTED)
     if isinstance(value, list):
         return [redact(v, key) for v in value]
-    if isinstance(value, dict):
-        return {k: redact(v, key) for k, v in value.items()}
+    if isinstance(value, dict):  # keys too: some are provider-reported (a model name in usage_by_model)
+        return {redact(k, key): redact(v, key) for k, v in value.items()}
     return value
 
 
-def search(key: str, folders: list[Path]) -> bool:
-    """True when ``key``'s exact bytes appear in any regular file under ``folders`` (not an encoded or split key)."""
-    needle = key.encode()
+def search(key: str, folders: list[Path]) -> bool | None:
+    """True when ``key``'s exact bytes appear in a file under ``folders`` (not an encoded or split key), following
+    links as the readers after it would (a link to the key file is found); None when a file could not be read."""
+    needle, seen, unread = key.encode(), set(), False
     for folder in folders:
         if not folder.is_dir():
             continue
-        for root, _dirs, files in os.walk(folder):
+        for root, _dirs, files in os.walk(folder, followlinks=True, onerror=lambda error: None):
+            real = os.path.realpath(root)
+            if real in seen:
+                _dirs[:] = []
+                continue
+            seen.add(real)
             for name in files:
                 path = Path(root) / name
-                if path.is_symlink() or not path.is_file():
+                if not path.is_file():  # a pipe, a device or a broken link: nothing a reader takes as a file
                     continue
                 try:
                     with path.open("rb") as handle:
@@ -263,5 +278,5 @@ def search(key: str, folders: list[Path]) -> bool:
                                 return True
                             tail = chunk[-(len(needle) - 1):] if len(needle) > 1 else b""
                 except OSError:
-                    continue
-    return False
+                    unread = True
+    return None if unread else False

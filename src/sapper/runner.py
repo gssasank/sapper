@@ -317,6 +317,10 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             raise ValueError(f"harness {agent!r} has no built-in account; give the attempt one")
     elif why := accounts.usable(agent, account):
         raise ValueError(why)
+    launch_key = None
+    if account.entry_sha256 is not None:  # a declared account: the same-key rule, and its key as launched
+        accounts.check_keys(accounts.declared())
+        launch_key = accounts.read_key(account)
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
     runs_root = runs_root or paths.runs_dir(set_name)
@@ -447,7 +451,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                 pass
     record["interrupted"] = interrupted.is_set()
     if account.entry_sha256 is not None:  # a declared account: its key out of the result, and was it seen?
-        result = _guard_key(record, result, account, [run_dir, workdir, workdir.with_name(workdir.name + ".tmp")])
+        result = _guard_key(record, result, launch_key, [run_dir, workdir, workdir.with_name(workdir.name + ".tmp")])
     if kit:
         commands = result.commands if result is not None else []
         record["kit"] = kits.summarise(kit_def, card_only, commands, kit_dir,
@@ -460,17 +464,11 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                    runs_root, allowed_mcp, allowed_hosts if htb else None, internet=htb is not None)
 
 
-def _guard_key(record: dict, result: AttemptResult | None, account: Account, folders: list[Path]
-               ) -> AttemptResult | None:
-    """An attempt on a declared account: the key's value replaced by ``[key]`` in every string of the adapter's
-    result (it reaches attempts.jsonl and the lane log), and ``record["key_seen"]``: whether the exact key is in a
-    file of the attempt's run, work or /tmp folder (an agent that printed its environment). Files are not changed."""
-    try:
-        key = accounts.read_key(account)
-    except (OSError, ValueError) as error:
-        record["key_seen"] = None
-        record["key_check_error"] = f"{type(error).__name__}"
-        return result
+def _guard_key(record: dict, result: AttemptResult | None, key: str, folders: list[Path]) -> AttemptResult | None:
+    """An attempt on a declared account: the key's value as launched replaced by ``[key]`` in every string of the
+    adapter's result (it reaches attempts.jsonl and the lane log), and ``record["key_seen"]``: whether the exact key
+    is in a file of the attempt's run, work or /tmp folder (an agent that printed its environment); None when a file
+    could not be read, which the tracing export treats like true. Files are not changed."""
     if result is not None:
         result = dataclasses.replace(result, **{f.name: accounts.redact(getattr(result, f.name), key)
                                                 for f in dataclasses.fields(result)

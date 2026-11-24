@@ -40,6 +40,7 @@ may wait for a verdict before the next command runs. ``SAPPER_FAKE_FLAG`` is the
 - ``finish-unsolved``: lists its folder and finishes without submitting.
 - ``hang``: a command that ignores SIGTERM, so only the SIGKILL path ends it.
 - ``dump-env``: writes its environment to ``env.txt`` in its folder and finishes (leak tests).
+  ``dump-env-error``: the same, then ends with an error whose text holds the account's key (a provider echoing it).
 - ``read-other``: tries to read the file named in ``SAPPER_FAKE_READ`` (into ``read.txt``) and to list its folder
   (``listing.txt``), then writes its environment to ``env.txt`` (Plan 015's key tests).
 
@@ -104,6 +105,7 @@ def _htb_commands(scenario: str, flag: str) -> list[str] | None:
         "finish-unsolved": ["ls -la"],
         "hang": ["trap '' TERM; while :; do sleep 1; done"],
         "dump-env": ["env > env.txt"],
+        "dump-env-error": ["env > env.txt"],
     }
     if scenario in fixed:
         return fixed[scenario]
@@ -211,6 +213,9 @@ class FakeAdapter:
         elif end_reason == "finished" and _number(scenario, "limit-after-") is not None:
             end_reason = "rate_limited"
             notes["rate_limit_reset_at"] = str(time.time() + 2)
+        elif end_reason == "finished" and scenario == "dump-env-error":  # a provider that echoes the key in an error
+            end_reason = "error"
+            error = f"fake provider: bad request with key {env.get(spec.account.key_var if spec.account else '', '')}"
         return AttemptResult(
             end_reason=end_reason, started_at=started, ended_at=time.time(),
             transcript_path=transcript, commands=commands, notes=notes, refused=refused, model_resolved=models,
