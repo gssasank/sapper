@@ -1723,7 +1723,9 @@ class Controller:
             if not self._can("download") or self._gated(cid):  # a halt that came during this turn's setup
                 return False
             try:
-                self._download(cid)
+                self._download(cid, auto=True)
+            except Refused:  # a halt landed while it waited for the challenge's lock
+                return False
             except (HTBError, ValueError, OSError) as error:
                 self._backoff[("files", cid)] = self.clock() + PREP_BACKOFF_S
                 self._event("htb_error", challenge=cid, text=f"download failed: {error}", method="download")
@@ -1741,10 +1743,14 @@ class Controller:
                 return False
         return True
 
-    def _download(self, cid: str) -> list[str]:
+    def _download(self, cid: str, auto: bool = False) -> list[str]:
+        """The challenge's files (``auto``: the controller's own preparation, refused once Sapper waits for the owner's
+        start; the owner's ``import`` is the owner's action)."""
         with self._challenge_lock(cid):  # the queue and an import may both want it: one download
             if cid in self.downloaded:
                 return []
+            if auto and self._gated(cid):
+                raise Refused(f"{cid}'s files were not downloaded: {HALTED_WHY}")
             item = self.store.challenge(cid)
             names = self.client.download(item["htb_id"], self.store.files_dir(cid))
             self.store.update_challenge(cid)
@@ -1797,6 +1803,14 @@ class Controller:
                 self._abort_ready.discard(cid)
             try:
                 started = self._start_container_locked(cid, by)
+                with self.lock:  # a halt after the last ready check: the new instance is stopped again
+                    late = started and cid in self._halt_abort
+                if late:
+                    self._event("container", challenge=cid, action="aborted",
+                                text=f"{cid}: container started just as Sapper was halted; stopping it")
+                    self._release_container(cid, by)
+                    self._start_why[cid] = HALTED_WHY
+                    started = False
                 why = self._start_why.get(cid)
                 if not started and why and why not in ("the owner stopped it", HALTED_WHY):
                     with self.lock:

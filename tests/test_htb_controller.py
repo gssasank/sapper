@@ -4113,3 +4113,22 @@ def test_halt_gives_up_a_container_start_in_progress_and_stops_it(env):
     time.sleep(0.5)
     assert not env.ledger("attempt_started") and not env.ledger("instance", "slow-box")
     assert len(fake.calls(env.fake_path, "container_start")) == 1
+
+
+def test_a_halt_just_after_the_last_ready_check_still_stops_the_new_container(env):
+    env.add_htb(652, "Late Box", "idle", container=True, files=False)
+    c = env.serve(load_adapter=any_fake)
+    assert env.call("queue", action="pause")["ok"]
+    wait_for(lambda: c.store.challenge("late-box") or env.call("challenge_import", download=False) and False, 15,
+             "the import")
+    new_instance = c._new_instance
+
+    def halt_first(*args, **kwargs):  # the owner's halt lands between the ready check and the new instance
+        c.handle({"id": "late-halt-0001", "op": "halt", "args": {}, "by": "cli"})
+        return new_instance(*args, **kwargs)
+
+    c._new_instance = halt_first
+    reply = env.call("container", challenge="late-box", action="start", expect_instance=1)
+    assert reply["ok"]
+    wait_for(lambda: fake.calls(env.fake_path, "container_stop"), 30, "the late container to be stopped")
+    wait_for(lambda: any(e["data"].get("action") == "aborted" for e in env.events("container")), 15, "the event")
