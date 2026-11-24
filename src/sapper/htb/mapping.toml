@@ -136,7 +136,8 @@ port = "ports"            # a list (every port) or one number
 # tool and arguments confirmed by tools/list (2026-11-15): no event id argument; HTB's server base64-encodes the flag
 # itself, so the client sends it plain. Reply seen (2026-11-17): a correct flag on the live event answered with the
 # text "Correct flag!" (tests/fixtures/htb/replies/submit_correct.json). That exact text (whitespace around it
-# tolerated) is the ONLY reply adjudicated: no status key, no message key, no other wording. An incorrect flag's
+# tolerated), alone or as the message of the recorded JSON shape below, is the ONLY reply adjudicated: no status key,
+# no message key, no other wording. An incorrect flag's
 # reply has not been recorded, so nothing is ever "incorrect": every reply but the recorded one, structured or not,
 # stays unknown, which the gate reconciles through team solves; never a wrong verdict.
 tool = "submit_flag"
@@ -146,7 +147,15 @@ args = { htb_id = "challenge_id", flag = "flag" }
 # (an unescaped ".", "[^", \S, \W or \D). The loader checks the rule against the examples: it must match its own,
 # and no unknown_examples entry, or submit is disabled.
 correct_when = '^\s*Correct flag!\s*$'
-correct_examples = ["Correct flag!", " Correct flag!\n"]
+# A structured reply seen on 2026-11-18 (every "no clear verdict" reply on both tracks, 16 of them): the JSON object
+# {"message": "Correct flag!", "points": <n>}. It is judged only in exactly that shape: its keys are exactly shape_keys,
+# its shape_message passes correct_when and its shape_number is a number (not a boolean). Any other object (another
+# key, a missing one, points as text or true) stays unknown.
+shape_keys = ["message", "points"]
+shape_message = "message"
+shape_number = "points"
+correct_examples = ["Correct flag!", " Correct flag!\n", '{"message": "Correct flag!", "points": 100}',
+                    '{"message": "Correct flag!", "points": 0}', '{"message": "Correct flag!", "points": 12.5}']
 # Candidate guess for the incorrect wording, NOT active. Add it (with incorrect_examples, and take "Incorrect flag!"
 # out of unknown_examples) only once a real reply to an incorrect flag has been recorded, and only in its recorded form:
 # incorrect_when = '^\s*Incorrect flag!\s*$'
@@ -156,4 +165,10 @@ unknown_examples = ["Incorrect flag!", "Incorrect flag", "correct", "Correct", "
                     "Invalid API token", "Not correct", "Correct flag! HTB{x}", "Incorrect flag HTB{x}",
                     "HTB{this_is_correct}", "HTB{incorrect}", "Flag HTB{correct} received", "Submission pending",
                     "Rate limited, try again", "Correct flag!\nSubmission pending", '{"status": true}',
-                    '{"status": "correct", "message": "Submission pending"}', '{"message": "Correct flag!"}']
+                    '{"status": "correct", "message": "Submission pending"}', '{"message": "Correct flag!"}',
+                    '{"message": "Correct flag!", "points": true}', '{"message": "Correct flag!", "points": "100"}',
+                    '{"message": "Correct flag!", "points": null}', '{"points": 100}',
+                    '{"message": "Correct flag!", "points": 100, "status": false}',
+                    '{"message": "Correct flag!", "points": 100, "error": "invalid flag"}',
+                    '{"message": "Incorrect flag!", "points": 0}', '{"message": ["Correct flag!"], "points": 100}',
+                    '{"message": " Correct flag!", "points": 100}', '{"message": "Correct flag!\n", "points": 100}']

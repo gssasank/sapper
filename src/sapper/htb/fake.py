@@ -29,12 +29,16 @@ time (``many_containers: true``: any number); its target is ``target_host`` (def
 made-up port. ``replies`` ({method: raw payload}) makes ``details``, ``team_solves``, ``my_teams`` or
 ``container_status`` answer that payload as it is (``set_reply``), for replies HTB might send. ``calls`` records every
 call HTB "received" (method, arguments; a flag only as its SHA-256). Every string a method returns passes through the
-redactor, as with the real client.
+redactor, as with the real client. A submit reply ("Correct flag!", or the unrecorded guess "Incorrect flag!" for a
+wrong one) is judged by the real client's parser (``client.verdict``) under the client's mapping: with the shipped
+mapping a wrong flag is unknown (no incorrect wording is recorded); ``mapping`` (a file relative to the state file)
+gives the fake another mapping, e.g. a test's with an ``incorrect_when`` rule.
 
 Knobs (``knobs`` in the file, or ``set_knob``): ``true`` (always), a count of calls, or a dict with ``times`` and
 options. ``down`` (every call fails; submit → not_sent), ``fail_before_send`` (submit → not_sent, not received),
 ``timeout_after_send`` (received and judged, reply lost → unknown no_reply), ``unparsed_reply`` (received and judged
-→ unknown unparsed_reply), ``reflect_secrets`` (the submit reply echoes the flag and the token; a ``scores``, ``all_solves`` or ``my_teams``
+→ unknown unparsed_reply), ``json_reply`` (``true`` or ``{"extra": {...}}``: the reply is HTB's JSON object
+``{"message", "points"}`` seen on 2026-11-18, with the extra keys added), ``reflect_secrets`` (the submit reply echoes the flag and the token; a ``scores``, ``all_solves`` or ``my_teams``
 reply echoes the token and every solved challenge's flag in its names), ``rate_limited``
 (``{"retry_after": s}``: submit → unknown no_reply with ``retry_after``, other calls raise), ``instance_dies`` (the
 running container is gone at the next status), ``ready_after`` (a number n, not counted down: a started container
@@ -55,12 +59,12 @@ from pathlib import Path
 
 from . import mapping as mapping_mod
 from .client import (ContainerStatus, ErrorReply, Event, EventDetails, HTBError, Replies, Scores, SubmitResult, Team,
-                     TeamSolves, Unavailable, safe_name)
+                     TeamSolves, Unavailable, safe_name, verdict)
 from .redact import Redactor
 from .token import Secret
 
 KNOBS = ("down", "fail_before_send", "timeout_after_send", "unparsed_reply", "reflect_secrets", "rate_limited",
-         "instance_dies", "ready_after")
+         "instance_dies", "ready_after", "json_reply")
 
 
 @contextmanager
@@ -193,7 +197,11 @@ class FakeClient(Replies):
         self.redactor = redactor or Redactor()
         if token is not None:
             self.redactor.add(token.reveal())
-        self.mapping = mapping or mapping_mod.load()
+        if mapping is None:  # a drill or test may name its own mapping file (e.g. one with an incorrect rule)
+            with _locked(self.path) as state:
+                named = state.get("mapping")
+            mapping = mapping_mod.load(self.path.parent / named if named else None)
+        self.mapping = mapping
         self.event_id, self.team_id = event_id, team_id
         self._event_team: dict = {}
         self.checks = dict(self.mapping.disabled)
@@ -454,8 +462,18 @@ class FakeClient(Replies):
                 return SubmitResult("unknown", "no_reply", "HTB call failed: ReadTimeout (fake)")
             if _knob(state, "unparsed_reply"):
                 return SubmitResult("unknown", "unparsed_reply", "no clear verdict: Something happened (fake)")
-            text = "Correct flag!" if correct else "Incorrect flag"
+            text = "Correct flag!" if correct else "Incorrect flag!"  # the wrong wording is a guess (never recorded)
             if _knob(state, "reflect_secrets"):
                 token = self._token.reveal() if self._token is not None else ""
                 text += f" (you sent {flag} with token {token})"
-            return SubmitResult("correct" if correct else "incorrect", None, self.redactor.capped(text))
+            shaped = _knob(state, "json_reply")
+            if shaped is not None:  # HTB's structured reply, seen 2026-11-18
+                payload = {"message": text, "points": int(challenge.get("points") or 0) if correct else 0,
+                           **dict(shaped.get("extra") or {})}
+                text = json.dumps(payload)
+            else:
+                payload = text
+            outcome = verdict(self.mapping, payload, text, flag)  # the real client's parser decides
+            if outcome is None:
+                return SubmitResult("unknown", "unparsed_reply", self.redactor.capped(f"no clear verdict: {text}"))
+            return SubmitResult(outcome, None, self.redactor.capped(text))

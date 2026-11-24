@@ -510,7 +510,8 @@ def test_outcome_phases(stubs, tmp_path):
 
     # Regex rules only (no status key in the reply): neither, then both.
     overlapping = custom_mapping(tmp_path, correct_when=r"^ok(?: no)?$", incorrect_when=r"^(?:ok )?no$",
-                                 correct_examples=["ok"], incorrect_examples=["no"], message_key="message")
+                                 correct_examples=["ok"], incorrect_examples=["no"], message_key="message",
+                                 shape_keys=None, shape_message=None, shape_number=None)
     client = real(stub.url, mapping=overlapping)
     state["reply"] = {"message": "Something happened"}
     assert (client.submit(101, "HTB{x}").kind) == "unparsed_reply"
@@ -820,7 +821,7 @@ def test_fake_returned_fields_redacted(tmp_path):
         "all_solves": [{"team_id": f"team-{tok}", "team_name": f"rival {flag}", "challenge_id": f"ch-{flag}",
                         "challenge_name": f"Web {tok}", "at": f"2026-11-20T10:05:00Z {flag}"}]})
     client = fake.FakeClient(path, token=Secret(tok))
-    assert client.submit(101, flag).outcome == "incorrect"  # the flag is now a registered secret
+    assert client.submit(101, flag).outcome == "unknown"  # the flag is now a registered secret (wrong: unjudged)
     client.container_start(101)
     solved = client.team_solves(1)
     results = {"all_solves": client.all_solves(f"ev-{tok}"), "events": client.events(),
@@ -1056,7 +1057,11 @@ def test_fake_client(fake_state, tmp_path, capsys):
     fake.set_knob(fake_state, "instance_dies", 1)
     assert client.container_status(102).state == "stopped"
 
-    assert client.submit(101, "HTB{nope}").outcome == "incorrect"
+    nope = client.submit(101, "HTB{nope}")  # the shipped mapping has no incorrect rule: a wrong flag is unjudged
+    assert (nope.outcome, nope.kind) == ("unknown", "unparsed_reply") and "Incorrect flag!" in nope.text
+    fake.set_knob(fake_state, "json_reply", {"extra": {"status": False}, "times": 1})  # a conflicting field
+    assert client.submit(101, "HTB{web}").outcome == "unknown"
+    fake.set_knob(fake_state, "json_reply", 1)  # the recorded structured shape {"message", "points"}
     assert client.submit(101, "HTB{web}").outcome == "correct"
     assert client.team_solves(1) == {101} and client.challenge_solves(101) == 4
     assert client.details(1).challenges[0].solved is True and client.details(1).challenges[1].solved is False
@@ -1075,7 +1080,7 @@ def test_fake_client(fake_state, tmp_path, capsys):
     fake.set_knob(fake_state, "fail_before_send", 1)
     assert client.submit(102, "HTB{pwn}").outcome == "not_sent" and submits() == n  # never received
     result = client.submit(102, "HTB{x}")
-    assert result.outcome == "incorrect" and submits() == n + 1  # exactly one received
+    assert result.outcome == "unknown" and submits() == n + 1  # exactly one received
     fake.set_knob(fake_state, "timeout_after_send", 1)
     result = client.submit(102, "HTB{pwn}")
     assert (result.outcome, result.kind) == ("unknown", "no_reply") and 102 in client.team_solves(1)  # judged, reply lost
@@ -1870,3 +1875,13 @@ def test_kept_session_from_two_threads(stubs):
     assert [e.id for e in results["events"]] == [9001, 9002, 9999]
     assert results["teams"] == [hc.Team(100001, "[AI] ai-agent-of-our-team")]
     assert stub.inits - before == 1 and client.reconnects == 0
+
+
+def test_the_structured_reply_is_judged_only_in_its_recorded_form():
+    rows = mapping.load()
+    for payload, expected in (({"message": "Correct flag!", "points": 100}, "correct"),
+                              ({"message": "Correct flag!", "points": 10 ** 400}, "correct"),  # no overflow
+                              ({"message": " Correct flag!", "points": 100}, None),
+                              ({"message": "Correct flag!", "points": float("nan")}, None),
+                              ({"message": "Correct flag!", "points": False}, None)):
+        assert hc.verdict(rows, payload, "reply", "HTB{x}") == expected, payload

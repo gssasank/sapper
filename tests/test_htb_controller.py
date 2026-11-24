@@ -30,6 +30,7 @@ from sapper.htb.fake import FakeClient
 from sapper.htb.gate import Attempt
 from sapper.htb.state import (CHALLENGE_STATES, FLAG_STATUSES, HELD_REASONS, QUEUE_STATES, REJECT_REASONS,
                               SKIP_REASONS, UNKNOWN_KINDS, Store, read_jsonl)
+from tests import htb_mapping
 from sapper.htb.token import Secret
 
 FLAG = "HTB{c0ntroller_real_flag_b2}"
@@ -264,6 +265,7 @@ def test_queue_end_to_end_imports_orders_solves_and_moves_on(env, capfd):
 
 
 def test_three_wrong_flags_hold_the_challenge_and_the_queue_moves_on(env):
+    htb_mapping.use(env.fake_path)  # wrong flags judged incorrect: the test-only mapping (Plan 013 A4)
     env.add_htb(311, "Wrong", "wrong", solves=50)
     env.add_htb(312, "After", "web", solves=10)
     c = env.serve()
@@ -851,6 +853,7 @@ def build_sample(root: Path, monkeypatch) -> tuple[str, str]:
         "event": {"id": 1, "name": "Drill"}, "teams": [{"id": 7, "name": "sapper"}],
         "challenges": [{"htb_id": 101, "name": "Rev 1", "category": "rev", "flag": FLAG2},
                        {"htb_id": 102, "name": "Pwn 1", "category": "pwn", "flag": FLAG}]})
+    htb_mapping.use(fake_path)  # pwn-1 goes on hold with wrong flags judged incorrect (Plan 013 A4)
     client = FakeClient(fake_path, token=Secret(CANARY))
     client.tools()
     c = Controller(EVENT, name="Drill", htb_event_id=1, settings_path=root / "htb.toml", client=client,
@@ -1843,6 +1846,7 @@ def test_the_last_challenge_standing_keeps_its_container_and_goes_on_until_it_en
     env.write_settings(chains={**CHAINS, "lone": chain}, queue={"time_box_s": 2},
                        **({"ends_at": time.time() + 600} if ending == "ends_at" else {}))
     env.add_htb(601, "Lone", "lone", container=True, files=False)
+    htb_mapping.use(env.fake_path)  # wrong flags judged incorrect: the test-only mapping (Plan 013 A4)
     # ends_at: the controller's clock passes ends_at as the third worker is launched, so the event always ends inside
     # the third turn (a real-time window could fall between two turns under load, and then no turn ends as event_ended)
     held: list[Controller] = []
@@ -2679,6 +2683,7 @@ def slow_submit(env):
 def test_an_early_exit_after_a_flag_waits_for_its_verdict_before_the_continue(env):
     env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, queue={"max_continues": 1, "continue_min_left_s": 0},
                        wait_s=0)  # sapper-submit prints pending at once and the worker ends with the flag in flight
+    htb_mapping.use(env.fake_path)  # wrong flags judged incorrect: the test-only mapping (Plan 013 A4)
     client, entered, release = slow_submit(env)
     env.add_htb(404, "ee4", "w1f")
     c = env.serve(client=client)
@@ -2830,6 +2835,7 @@ def test_a_box_grown_at_the_end_of_the_verdict_wait_starts_no_continue_before_th
 
 
 def test_on_hold_gets_no_continue(env):
+    htb_mapping.use(env.fake_path)  # wrong flags judged incorrect: the test-only mapping (Plan 013 A4)
     env.write_settings(lanes=CONT_LANES, chains=CONT_CHAINS, queue={"max_continues": 2, "continue_min_left_s": 0})
     env.add_htb(405, "ee5", "w3f")  # three wrong flags, then it ends
     c = env.serve()
@@ -4137,3 +4143,67 @@ def test_a_halt_just_after_the_last_ready_check_still_stops_the_new_container(en
     c.shutdown()
     c2 = env.controller()
     assert not c2.container_running.get("late-box")
+
+
+# ---------------------------------------------------------------- team solves and the submit reply (Plan 013 A-2)
+
+
+def test_a_team_solve_elsewhere_stops_the_turn_and_shows_solved_by_the_team(env):
+    env.write_settings(queue={"import_s": 1, "solves_refresh_s": 1})
+    env.add_htb(661, "Elsewhere", "idle", files=False)
+    c = env.serve()
+    running(c, "elsewhere")
+    state = json.loads(env.fake_path.read_text())
+    state.setdefault("solved", []).append(661)  # a backup chat solved it at HTB: no flag of ours
+    env.fake_path.write_text(json.dumps(state))
+    wait_for(lambda: env.ledger("turn_ended", "elsewhere"), 30, "the turn to stop")
+    assert env.ledger("turn_ended", "elsewhere")[0]["reason"] == "solved"
+    assert env.ledger("team_solved", "elsewhere")[0]["htb_id"] == 661 and not c.gate.flags("elsewhere")
+    r = row(c, "elsewhere")
+    assert (r["state"], r["solved_by"], r["skip_reason"]) == ("solved", "team", "solved") and r["solved_at"]
+    c.shutdown()
+    state["solved"].remove(661)  # a stale reply later cannot undo the solve
+    env.fake_path.write_text(json.dumps(state))
+    c2 = env.serve()
+    time.sleep(1.5)
+    assert c2.gate.is_solved("elsewhere") and row(c2, "elsewhere")["solved_by"] == "team"
+
+
+def test_the_recorded_json_reply_solves_and_a_conflicting_one_stays_unknown(env):
+    env.add_htb(671, "Shaped", "web", files=False)
+    fake.set_knob(env.fake_path, "json_reply", {"extra": {"status": False}, "times": 1})
+    c = env.serve()
+    # the challenge may count as solved (team solves) a moment before the gate's reconcile credits the flag itself
+    wait_for(lambda: c.gate.fold.flags.get("F1", {}).get("status") == "correct", 30, "the flag credited")
+    first = [f for f in read_jsonl(env.event_dir / "flags.jsonl") if f["flag_id"] == "F1"]
+    assert "unknown" in [f["status"] for f in first]  # {"message": "Correct flag!", "points": 100, "status": false}
+    assert first[-1]["status"] == "correct" and first[-1]["by"] == "reconcile"
+    env.add_htb(672, "Shaped Two", "web", files=False)
+    fake.set_knob(env.fake_path, "json_reply", True)  # exactly {"message", "points"}: judged at once
+    wait_for(lambda: c.gate.is_solved("shaped-two"), 30, "the second solve")
+    second = [f for f in read_jsonl(env.event_dir / "flags.jsonl") if f["challenge"] == "shaped-two"]
+    assert [f["status"] for f in second][-2:] == ["sending", "correct"] and second[-1]["by"] == "htb"
+
+
+def test_a_challenge_imported_already_solved_by_the_team_is_never_queued(env):
+    env.add_htb(681, "Done Already", "web", files=False)
+    state = json.loads(env.fake_path.read_text())
+    state.setdefault("solved", []).append(681)
+    env.fake_path.write_text(json.dumps(state))
+    c = env.serve()
+    wait_for(lambda: env.ledger("team_solved", "done-already"), 15, "the team solve noted at the first import")
+    time.sleep(1.0)
+    assert not env.ledger("turn_started") and row(c, "done-already")["solved_by"] == "team"
+
+
+def test_recovery_supersedes_unsent_flags_of_a_team_solve_recorded_before_a_crash(env):
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("tsc", category="web", htb_id=691, source="htb")
+    store.append_flag({"flag_id": "F1", "challenge": "tsc", "attempt_id": "old", "request_id": "r1", "status": "held",
+                       "reason": "manual_mode", "value": FLAG, "instance_n": 1})
+    store.append_ledger("team_solved", challenge="tsc", htb_id=691, seen_at=time.time())
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    record = c.gate.fold.flags["F1"]
+    assert (record["status"], record["reason"]) == ("superseded", "team_solved")
+    c.shutdown()

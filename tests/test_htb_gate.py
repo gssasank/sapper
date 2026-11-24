@@ -18,8 +18,9 @@ from pathlib import Path
 import pytest
 
 from sapper import paths
+from tests import htb_mapping
 from sapper.htb import checks, config, fake, gate as gate_mod
-from sapper.htb.client import DisabledClient
+from sapper.htb.client import DisabledClient, HTBError
 from sapper.htb.fake import FakeClient
 from sapper.htb.gate import Attempt, Gate, Refused
 from sapper.htb.redact import Redactor
@@ -56,6 +57,7 @@ class Harness:
             "challenges": [
                 {"htb_id": 101, "name": "Web 1", "category": "web", "has_container": True, "flag": FLAG},
                 {"htb_id": 102, "name": "Rev 1", "category": "rev", "has_container": False, "flag": FLAG2}]})
+        htb_mapping.use(self.fake_path)  # gate tests judge wrong flags: the test-only mapping with an incorrect rule
         self.tmp = tmp_path
         self.clock = Clock()
         self.redactor = Redactor()
@@ -1126,7 +1128,8 @@ def test_read_model_contract_and_no_secrets(h):
                           "solves": (int, type(None)), "points": (int, type(None))}, row["id"])
         assert row["state"] in CHALLENGE_STATES
         assert row["hold_reason"] in (None, "wrong_cap", "client_unavailable", "manual_mode")
-    assert rows["web-1"]["state"] == "solved" and rows["web-1"]["wrong_flags"] == 1 and rows["web-1"]["points"] == 100
+    # a reply that echoes the flag and the token is never judged (Plan 013 A4): the wrong guess stays unknown, uncounted
+    assert rows["web-1"]["state"] == "solved" and rows["web-1"]["wrong_flags"] == 0 and rows["web-1"]["points"] == 100
     assert rows["rev-1"]["state"] == "solved" and rows["rev-1"]["turns"] == 1
     statuses = set()
     for flag in snapshot["flags"]:
@@ -1140,7 +1143,7 @@ def test_read_model_contract_and_no_secrets(h):
                              "found_at", "sent_at", "decided_at", "next_try_at", "instance_n", "tries", "override",
                              "pattern_mismatch"}
         statuses.add(flag["status"])
-    assert {"incorrect", "rejected", "correct", "duplicate"} <= statuses
+    assert {"rejected", "correct", "duplicate"} <= statuses and "incorrect" not in statuses  # echoed replies: unjudged
     seqs = []
     for line in events(h):
         assert set(line) == {"seq", "at", "type", "challenge", "attempt_id", "lane", "lane_display", "text", "data"}
@@ -1228,3 +1231,128 @@ def test_live_fake_agent_hallucination_is_never_sent(live):
     g, record, outputs = run_live(live, "hallucinate", idle)
     assert outputs["sapper-submit 'HTB{remembered_from_training}'"].strip() == gate_mod.PROVENANCE_MESSAGE
     assert g.fold.flags["F1"]["reason"] == "no_provenance" and live.sends() == []
+
+
+# ---------------------------------------------------------------- team solves (Plan 013 A5)
+
+
+def team_record(h):
+    """The controller's side of team solves for a gate under test: first-seen times, noted from HTB ids."""
+    seen: dict = {}
+    by_htb = {str(c["htb_id"]): c["id"] for c in h.store.challenges() if c.get("htb_id") is not None}
+
+    def note(htb_ids):
+        for htb_id in htb_ids:
+            if htb_id in by_htb:
+                seen.setdefault(by_htb[htb_id], h.clock())
+
+    return seen, note
+
+
+def test_a_team_solve_seen_after_an_unknown_flag_credits_it_and_not_an_earlier_one(h):
+    """Two flags of a challenge leave with no clear reply; the team solves then list it: only the later flag is
+    credited (correct), the earlier one is superseded (team solved it, not confirmed). Before A5 both became correct."""
+    fake.set_knob(h.fake_path, "unparsed_reply", 2)
+    seen, note = team_record(h)
+    g = h.gate(team_solved=seen.get, saw_team_solves=note)
+    a = h.attempt()
+    h.found(a, "HTB{wrong_guess_0}")
+    g.intake(a)
+    g.tick()  # F1 sent, unknown; not solved at HTB, so its reconcile says "not yet" and asks again later
+    h.clock.advance(11)  # past spacing_s
+    h.found(a, FLAG)
+    g.intake(a)
+    g.tick()  # F2 sent, unknown; HTB recorded the solve
+    assert [status(g, f) for f in ("F1", "F2")] == ["unknown", "unknown"]
+    h.drive(g, 3)
+    assert status(g, "F2") == "correct" and status(g, "F1") == "superseded"
+    assert g.fold.flags["F1"]["reason"] == "team_solved" and g.is_solved("web-1") and seen["web-1"]
+    assert h.verdict(a, g.fold.flags["F1"]["request_id"])["message"].startswith("already solved by the team")
+
+
+def test_a_team_solve_seen_before_a_flag_supersedes_it_and_nothing_is_sent(h):
+    seen, note = team_record(h)
+    seen["web-1"] = h.clock() - 60  # HTB's team solves listed it a minute ago (a backup chat solved it)
+    g = h.gate(team_solved=seen.get, saw_team_solves=note)
+    a = h.attempt()
+    h.found(a, FLAG)
+    g.intake(a)
+    record = g.fold.flags["F1"]  # superseded at intake, before any send-time check
+    assert (record["status"], record["reason"]) == ("superseded", "team_solved")
+    h.drive(g, 2)
+    assert not h.sends()
+    assert g.is_solved("web-1") and "web-1" not in g.fold.solved  # solved by the team, not by a flag of ours
+
+
+def test_a_later_flag_that_never_left_does_not_block_the_credit(h):
+    """F1 leaves (no clear reply); F2 fails before it is sent (not_sent): F2 never reached HTB, so the team solve
+    still credits F1."""
+    fake.set_knob(h.fake_path, "unparsed_reply", 1)
+    seen, note = team_record(h)
+    team_solves, calls = h.client.team_solves, []
+
+    def flaky_team_solves(event_id):  # the first reconcile read fails
+        calls.append(event_id)
+        if len(calls) == 1:
+            raise HTBError("HTB unreachable (test)")
+        return team_solves(event_id)
+
+    h.client.team_solves = flaky_team_solves
+    g = h.gate(team_solved=seen.get, saw_team_solves=note)
+    a = h.attempt()
+    h.found(a, FLAG)
+    g.intake(a)
+    g.tick()  # F1 sent, unknown
+    h.clock.advance(11)
+    h.found(a, "HTB{second_try}")
+    g.intake(a)
+    fake.set_knob(h.fake_path, "fail_before_send", 1)
+    g.tick()  # the reconcile read fails; F2's send fails before it leaves
+    assert status(g, "F1") == "unknown" and status(g, "F2") == "queued" and g.fold.flags["F2"]["sent_at"]
+    h.drive(g, 2)
+    assert status(g, "F1") == "correct" and status(g, "F2") == "superseded"
+
+
+def test_a_recorded_team_solve_credits_an_unknown_flag_when_the_read_fails(h):
+    fake.set_knob(h.fake_path, "timeout_after_send", 1)
+    seen, note = team_record(h)
+    g = h.gate(team_solved=seen.get, saw_team_solves=note)
+    a = h.attempt()
+    h.found(a, FLAG)
+    g.intake(a)
+    g.tick()  # sent, no reply: unknown
+    seen["web-1"] = h.clock() + 1  # the controller's import saw the solve after the send
+    fake.set_knob(h.fake_path, "down", True)  # every later read fails
+    h.drive(g, 2)
+    assert status(g, "F1") == "correct"
+
+
+def test_a_team_solve_supersedes_flags_held_before_it(h):
+    h.settings(submit_mode="manual")
+    seen, note = team_record(h)
+    g = h.gate(team_solved=seen.get, saw_team_solves=note)
+    a = h.attempt()
+    h.found(a, FLAG)
+    g.intake(a)
+    assert status(g, "F1") == "held"
+    seen["web-1"] = h.clock()
+    assert g.supersede_unsent("web-1") == 1
+    assert (status(g, "F1"), g.fold.flags["F1"]["reason"]) == ("superseded", "team_solved") and not h.sends()
+
+
+def test_a_send_that_never_left_on_a_challenge_the_team_solved_is_superseded(h):
+    seen, note = team_record(h)
+    g = h.gate(team_solved=seen.get, saw_team_solves=note)
+    a = h.attempt()
+    h.found(a, FLAG)
+    g.intake(a)
+    fake.set_knob(h.fake_path, "fail_before_send", 1)
+    submit = h.client.submit
+
+    def solved_meanwhile(htb_id, value):  # the team solve is recorded while this send is on its way
+        seen["web-1"] = h.clock()
+        return submit(htb_id, value)
+
+    h.client.submit = solved_meanwhile
+    g.tick()
+    assert (status(g, "F1"), g.fold.flags["F1"]["reason"]) == ("superseded", "team_solved")

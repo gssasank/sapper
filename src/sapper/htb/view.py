@@ -137,7 +137,7 @@ KNOWN_ROW_KEYS = {
     "id", "name", "category", "state", "lane", "attempt_id", "attempt_n", "instance_n", "wrong_flags", "held_flags",
     "resumes", "time_limit_s", "attempt_started_at", "attempt_deadline_at", "last_activity_at", "solved_at",
     "retry_after", "target", "auto_submit", "hold_reason", "turns", "solves", "points", "eligible", "skip_reason",
-    "target_ok", "target_checked_at", "last_note", "last_end"}
+    "target_ok", "target_checked_at", "last_note", "last_end", "solved_by"}
 ALARM_SKIPS = {"max_turns": "turn limit reached", "no_files": "no files: the download failed or is not possible",
                "no_target": "no target: the container cannot be started", "owner_stopped":
                "stopped by the owner: start or pin it to run it again", "held": "held by the owner: unhold it to run it"}
@@ -424,6 +424,8 @@ def _display(ctx: _Ctx, c: dict) -> tuple[str, str, str | None, str]:
     eligible = bool(c.get("eligible")) if has_eligible else None
     skip = _str(c.get("skip_reason"))
     if state == "solved":
+        if c.get("solved_by") == "team":  # HTB's team solves list it; no flag of ours decided it
+            return "SOLVED", "solved", None, "solved by the team"
         return "SOLVED", "solved", None, f"solved on {c.get('lane')}" if _str(c.get("lane")) else "solved"
     if state == "on_hold":
         wrong = _int(c.get("wrong_flags")) or 0
@@ -529,7 +531,7 @@ def build_row(ctx: _Ctx, c: dict) -> dict:
         "quiet_s": _age(c.get("last_activity_at"), now) if running else None,
         "attempt_started_at": started, "attempt_deadline_at": _num(c.get("attempt_deadline_at")),
         "time_limit_s": _int(c.get("time_limit_s")), "last_activity_at": _past(c.get("last_activity_at"), now),
-        "solved_at": solved_at,
+        "solved_at": solved_at, "solved_by": _str(c.get("solved_by")),
         "solved_after_s": (solved_at - started) if solved_at is not None and started is not None
         and solved_at >= started else None,
         "last_end": _str(c.get("last_end")), "last_step": _last_step(m, c.get("attempt_id")) if running else None,

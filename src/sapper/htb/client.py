@@ -411,28 +411,11 @@ def _error_retry(payload: dict) -> float | None:
 
 
 def verdict(rows: mapping_mod.Mapping, payload, text: str, flag: str | None = None) -> str | None:
-    """``correct`` / ``incorrect`` on an unambiguous match of the submit row's rules (typed status key first, else the
-    whole-message rules), with ``flag`` masked out of the reply first; else None. A row without ``incorrect_when``
-    never says ``incorrect``."""
-    row = rows.rows["submit"]
-    key = row.get("status_key")
-    if key and isinstance(payload, dict) and mapping_mod.get(payload, key) is not None:
-        value = mapping_mod.get(payload, key)
-        if isinstance(value, bool):
-            return "correct" if value else "incorrect"
-        value = mask_flag(str(value), flag).strip().lower()
-        good = value in {str(v).lower() for v in row.get("correct_values", [])}
-        bad = value in {str(v).lower() for v in row.get("incorrect_values", [])}
-        return "correct" if good and not bad else "incorrect" if bad and not good else None
-    if rows.correct_re is None:
-        return None
-    message = mapping_mod.get(payload, row["message_key"]) if row.get("message_key") and isinstance(payload, dict) else None
-    if not isinstance(message, str):  # the reply's text; a JSON string text counts as its value ("Correct flag!")
-        message = payload if isinstance(payload, str) else text
-    message = mask_flag(message, flag)
-    good = bool(rows.correct_re.fullmatch(message))
-    bad = bool(rows.incorrect_re is not None and rows.incorrect_re.fullmatch(message))
-    return "correct" if good and not bad else "incorrect" if bad and not good else None
+    """``correct`` / ``incorrect`` on an unambiguous match of the submit row's rules (``mapping.judge``: typed status
+    key first, else the whole-message rules over the recorded reply shapes), with ``flag`` masked out of the reply
+    first; else None. A row without ``incorrect_when`` never says ``incorrect``."""
+    return mapping_mod.judge(rows.rows["submit"], rows.correct_re, rows.incorrect_re, payload, text,
+                             lambda value: mask_flag(value, flag))
 
 
 class Replies:
