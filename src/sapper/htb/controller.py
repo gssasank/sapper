@@ -2132,7 +2132,8 @@ class Controller:
         if event_id is None:
             raise Refused("the event has no htb_event_id; set it with `settings` (before any challenge exists)")
         details = self.client.details(event_id)
-        solved, seen_at = self._learn_from_team_solves(event_id) if learn else (None, None)
+        if learn:
+            self._learn_from_team_solves(event_id)
         existing = {str(c.get("htb_id")): c["id"] for c in self.store.challenges() if c.get("htb_id") is not None}
         taken = {c["id"] for c in self.store.challenges()}
         added, refreshed, fetched = [], 0, 0
@@ -2291,16 +2292,16 @@ class Controller:
                 self._team_htb.setdefault(str(htb_id), seen_at)
 
     def _learn_from_team_solves(self, event_id):
-        """HTB's team solves: our solves recorded at once with the reply's time (``_note_team_solves``), then category
-        names learned. ``(the reply, when it arrived)``, or ``(None, None)`` when it failed."""
+        """HTB's team solves: when the reply arrived is cached at once (``_observe_team_solves``), then category names
+        are learned, then our solves are recorded with that time (``_note_team_solves``)."""
         if not self._can("team_solves"):
-            return None, None
+            return
         try:
             solved = self.client.team_solves(event_id)
         except HTBError as error:
             if not isinstance(error, ReplyMismatch):  # a mismatch is logged once per text (_note_reply_mismatches)
                 self._event("htb_error", text=f"team solves (category names): {error}", method="team_solves")
-            return None, None
+            return
         seen_at = self.clock()
         self._observe_team_solves(solved, seen_at)  # at once: the rows are recorded after the categories (below)
         ids = dict(getattr(solved, "categories", {}) or {})
@@ -2312,7 +2313,6 @@ class Controller:
                     ids.setdefault(category_id, name)
         self._learn(ids, challenges, "team solves")
         self._note_team_solves(solved, seen_at)  # the rows that exist already, with the time the reply arrived
-        return solved, seen_at
 
     def learn_from_all_solves(self, solves: list) -> None:
         """The scoreboard loop's all-solves reply: each solve names its challenge and category; a name that matches

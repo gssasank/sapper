@@ -1277,9 +1277,10 @@ def test_a_team_solve_seen_before_a_flag_supersedes_it_and_nothing_is_sent(h):
     a = h.attempt()
     h.found(a, FLAG)
     g.intake(a)
+    record = g.fold.flags["F1"]  # superseded at intake, before any send-time check
+    assert (record["status"], record["reason"]) == ("superseded", "team_solved")
     h.drive(g, 2)
-    record = g.fold.flags["F1"]
-    assert (record["status"], record["reason"]) == ("superseded", "team_solved") and not h.sends()
+    assert not h.sends()
     assert g.is_solved("web-1") and "web-1" not in g.fold.solved  # solved by the team, not by a flag of ours
 
 
