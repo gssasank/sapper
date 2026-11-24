@@ -36,6 +36,8 @@ import time
 import uuid
 from typing import Annotated, Any, Literal
 
+from pathlib import Path
+
 import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
@@ -361,7 +363,7 @@ def build(event: str | None = None) -> MCPServer:
         return await call("flag_approve", flag_id=flag_id, confirm_stale_instance=confirm_stale_instance)
 
     for command in htb_commands.COMMANDS:  # defined once for the CLI and the MCP (htb/commands.py)
-        tool(name=command.name, annotations=ACTION,
+        tool(name=command.name, annotations=ACTION if command.owner_only else READ,
              description=command.help + (" " + OWNER_ONLY if command.owner_only else ""))(_command_tool(command, call))
 
     return server
@@ -374,7 +376,7 @@ def _command_tool(command: htb_commands.Command, call):
 
     parameters = []
     for arg in command.args:
-        kind = Literal[arg.choices] if arg.choices else arg.kind
+        kind = Literal[arg.choices] if arg.choices else (str if arg.kind is Path else arg.kind)
         if arg.required:
             parameters.append(inspect.Parameter(arg.name, inspect.Parameter.KEYWORD_ONLY,
                                                 annotation=Annotated[kind, Field(description=arg.help)]))

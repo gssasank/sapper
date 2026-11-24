@@ -108,6 +108,31 @@ agent = "claude"
 model = "claude-mythos-5-2"
 effort = "high"
 
+# Shipped so the day's choices are only a chain setting (`settings chain.<category>`), no file edit (Plan 013 A7, D7):
+# the highest Claude effort, and the two Sol lanes on the default service tier (no fast mode).
+[[lane]]
+name = "mythos-xhigh"
+display = "cc1-xhigh"
+agent = "claude"
+model = "claude-mythos-5-2"
+effort = "xhigh"
+
+[[lane]]
+name = "sol-cyber-high"
+display = "sol-high-normal"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "high"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_APPS = "off" }
+
+[[lane]]
+name = "sol-cyber-xhigh"
+display = "sol-xhigh-normal"
+agent = "codex"
+model = "gpt-6-sol"
+effort = "xhigh"
+env = { SAPPER_CODEX_CYBER_ACCESS_PROGRAM = "daybreak_blue", SAPPER_CODEX_APPS = "off" }
+
 # A challenge's chain: its category's entry for its difficulty in [chain_difficulty.<category>] (HTB's difficulty, or
 # the owner's `difficulty`), else its category's entry here. Fixed when a turn starts.
 [chain]

@@ -221,7 +221,11 @@ def test_htb_toml_defaults_lanes_and_kits():
     assert settings.context_for("Drill") == prompt.htb_context("Drill")
     lanes = evaluate.load_lanes(config.HTB_FILE)
     assert list(lanes) == ["mythos-medium", "mythos-low", "sol-cyber-high-fast", "flash-max", "sol-cyber-xhigh-fast",
-                           "mythos-high"]
+                           "mythos-high", "mythos-xhigh", "sol-cyber-high", "sol-cyber-xhigh"]
+    assert lanes["mythos-xhigh"]["effort"] == "xhigh" and settings.display("mythos-xhigh") == "cc1-xhigh"
+    for name, effort in (("sol-cyber-high", "high"), ("sol-cyber-xhigh", "xhigh")):  # no fast mode on these
+        assert lanes[name]["effort"] == effort and "SAPPER_CODEX_SERVICE_TIER" not in lanes[name]["env"]
+        assert settings.display(name) == f"sol-{effort}-normal"
     reference = evaluate.load_lanes()
     for name in ("mythos-medium", "flash-max", "sol-cyber-high-fast"):
         for key in ("agent", "model", "effort"):
@@ -343,7 +347,9 @@ def test_display_names_explicit_derived_and_resolved():
     settings = config.load()
     assert settings.displays == {"mythos-medium": "cc1-medium", "mythos-low": "cc1-low",
                                  "sol-cyber-high-fast": "sol-high-fast", "flash-max": "flash-max",
-                                 "sol-cyber-xhigh-fast": "sol-xhigh-fast", "mythos-high": "cc1-high"}
+                                 "sol-cyber-xhigh-fast": "sol-xhigh-fast", "mythos-high": "cc1-high",
+                                 "mythos-xhigh": "cc1-xhigh", "sol-cyber-high": "sol-high-normal",
+                                 "sol-cyber-xhigh": "sol-xhigh-normal"}
     for name, lane in settings.lanes.items():  # the file's names follow the derived scheme
         assert config.derive_display(name, lane) == settings.displays[name], name
     assert settings.lanes["sol-cyber-xhigh-fast"]["env"] == settings.lanes["sol-cyber-high-fast"]["env"]

@@ -163,7 +163,9 @@ true)}, ``box_extended`` {challenge, turn_n, by: progress|owner, added_s, extens
 ``difficulty_set`` {challenge, difficulty (null = auto)}, ``parallel_set`` {challenge, mode}, ``turn_resumed``
 {challenge, turn_n, resumes, lane}, ``attempt_started`` {attempt_id, challenge, lane, agent, instance_n, reason, turn_n,
 note_sha256, deadline_at (the turn's box deadline then), parallel}, ``attempt_ended`` {attempt_id,
-challenge, lane, agent, end_reason, refused, runner_error, stop, solved_by_gate, on_hold, owner_stopped,
+challenge, lane, agent, end_reason, refused, runner_error, error_category (``ERROR_CATEGORIES``; the raw text stays in
+the attempt's folder: the adapter's in ``attempt.json``, a runner exception in ``runner_error.txt``), stop,
+solved_by_gate, on_hold, owner_stopped,
 limited_until (a usage limit: when the vendor resets), decision: {action: end, reason, needs_owner} | {action: next,
 lane, attempt_reason, why, attempt_id} | {action: interrupted}} (written before the decision's effects, so a restart
 rebuilds the decision from it), ``reconciled`` {attempt_id, challenge, pids_killed, leftover} (only once the attempt's
@@ -177,7 +179,9 @@ that never got an instance; one written while a start is pending marks that star
 ``container_observed``
 {challenge, state, target, running, instance_n} (HTB's state word, e.g. ``ready``; ``running`` decides), ``instance`` {challenge, instance_n, target} (``Store.set_instance``),
 ``target_cleared`` {challenge}, ``queue`` {action, challenge} (``resume`` also ends a ``halt``), ``halt`` {by},
-``hold`` {challenge, reason, by}, ``unhold`` {challenge, by}, ``team_solved`` {challenge, htb_id, seen_at} (the first
+``hold`` {challenge, reason, by}, ``unhold`` {challenge, by}, ``hint`` {challenge, attempt_id (the restarted
+one), note, by}, ``attempt_solved`` {attempt_id, challenge, lane, flag_id, solved_at, by} (once per challenge, when one
+of our flags solved it), ``team_solved`` {challenge, htb_id, seen_at} (the first
 time HTB's team solves list it; never removed), ``imported`` {challenge, htb_id, has_files} (again when
 HTB's files flag changes; the last one counts), ``category_set`` {challenge, category (null = auto)},
 ``downloaded`` {challenge, files}, ``files_copied`` {challenge, files}. ``commands.jsonl``: per command {id, op,
@@ -269,6 +273,10 @@ REACH_WAIT_S = 30.0        # ... for at most this long, after the container is r
 PREFLIGHT_RETRY_S = 60.0   # while the start-up check holds the queue, the driver runs it again at most this often
 STOP_SETTLE_S = 5.0        # an owner stop or halt waits at most this long for the attempt's flags still being sent
 HALTED_WHY = "the owner halted Sapper"
+# Why an attempt failed, as a fixed word in ``attempt_ended`` and its event (Plan 013 A6); the raw text (an adapter's
+# error, a runner exception) stays in the attempt's own folder, never in events.jsonl or state.json.
+ERROR_CATEGORIES = ("provider_block", "usage_limit", "vendor_error", "worker_crash", "runner_error")
+CRASH_RE = re.compile(r"\bexited with status\b|^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Interrupt): ")  # our adapters' words
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
 MAX_LINE = 1 << 20
 NOTE_CAP, TARGET_CAP = 2000, 200
@@ -280,7 +288,7 @@ CATEGORIES_FILE = "categories.json"  # category names learned from HTB's replies
 # A challenge's category, best first: the owner's `category`, a name HTB's replies gave for the challenge or its
 # category id (team solves, all solves), mapping.toml's fallback table for the id, else misc.
 CATEGORY_SOURCES = ("owner", "htb", "fallback", "unknown")
-READ_OPS = ("status", "events", "flags", "htb_info")
+READ_OPS = ("status", "events", "flags", "htb_info", "settings_check")
 SIDE_EFFECT_OPS = ("start", "stop", "hint", "switch", "target", "container", "challenge_import", "flag_approve",
                    "flag_record", "difficulty", "extend", "parallel", "category", "halt", "hold", "unhold")
 PARALLEL_MODES = ("on", "off", "auto")
@@ -463,6 +471,7 @@ class Controller:
         self._owner_go: set[str] = set()            # challenges the owner started while the start gate was closed
         self.held: dict[str, str | None] = {}       # the owner's `hold` (ledger): challenge -> reason
         self.team_solved: dict[str, float] = {}     # challenge -> when HTB's team solves first listed it (ledger)
+        self.solved_by_attempt: dict[str, str] = {}  # challenge -> the attempt whose flag solved it (ledger)
         self._team_htb: dict[str, float] = {}       # HTB id -> when a team solves reply first listed it (this run)
         try:
             self.redactor = Redactor()
@@ -688,7 +697,21 @@ class Controller:
 
     def _on_solved(self, challenge: str) -> None:
         self._last_details = float("-inf")  # a solve may unlock challenges: the next tick re-reads details
+        self._record_attempt_solved(challenge)
         self._on_gate(challenge)
+
+    def _record_attempt_solved(self, challenge: str) -> None:
+        """``attempt_solved`` {attempt_id, challenge, lane, flag_id, solved_at, by} once per challenge, when one of our
+        flags solved it (not a team solve): the digest and the results read who solved what from the ledger."""
+        flag = next((r for r in self.gate.flags(challenge) if r["status"] in ("correct", "owner_ok")), None)
+        if flag is None:
+            return
+        with self.lock:
+            if challenge in self.solved_by_attempt:
+                return
+            self.solved_by_attempt[challenge] = flag["attempt_id"]
+        self._ledger("attempt_solved", attempt_id=flag["attempt_id"], challenge=challenge, lane=flag.get("lane"),
+                     flag_id=flag["flag_id"], solved_at=flag.get("decided_at"), by=flag.get("by"))
 
     def _public_text(self, text, cid: str | None):
         """``text`` (None stays None) as ``state.json`` may hold it: ``Settings.public_text`` (redacted first, then
@@ -860,6 +883,8 @@ class Controller:
                     self.container_open[cid] = {**self.container_open[cid], "owed": True}
             elif kind == "halt":
                 self.halted, self.paused = True, True
+            elif kind == "attempt_solved":
+                self.solved_by_attempt.setdefault(cid, line.get("attempt_id"))
             elif kind == "team_solved":
                 self.team_solved.setdefault(cid, float(line.get("seen_at") or line.get("at") or 0))
             elif kind == "hold":
@@ -2648,7 +2673,24 @@ class Controller:
         limited = self.clock() + float(reset_wait_s(record)) if end_reason == "rate_limited" else None
         return {"end_reason": end_reason, "refused": refused, "runner_error": bool(record.get("runner_error")),
                 "stop": stop, "solved_by_gate": self.gate.is_solved(cid),
-                "on_hold": self.gate.wrong_count(cid) >= self.settings.wrong_cap, "limited_until": limited}
+                "on_hold": self.gate.wrong_count(cid) >= self.settings.wrong_cap, "limited_until": limited,
+                "error_category": self._error_category(record, end_reason, refused)}
+
+    @staticmethod
+    def _error_category(record: dict, end_reason, refused) -> str | None:
+        """One of ``ERROR_CATEGORIES`` for an attempt that did not end normally, else None: the runner's own failure,
+        a usage limit, a refusal by the vendor (``provider_block``), the worker process dying or raising
+        (``worker_crash``, recognised by our adapters' own wording), else an error the vendor returned."""
+        if record.get("runner_error"):
+            return "runner_error"
+        if end_reason == "rate_limited":
+            return "usage_limit"
+        if refused:
+            return "provider_block"
+        if end_reason == "error":
+            error = str((record.get("result") or {}).get("error") or "")
+            return "worker_crash" if CRASH_RE.search(error) else "vendor_error"
+        return None
 
     def _decide(self, turn: Turn, lane: str, record: dict, stop: str | None) -> tuple:
         """The precedence list (module docstring) over the controller's own record of the attempt:
@@ -3052,6 +3094,11 @@ class Controller:
                                      **settings.kit_for(item.get("category") or "", agent))
         except Exception as error:
             record = {"attempt_id": attempt_id, "runner_error": self.redactor.capped(f"{type(error).__name__}: {error}")}
+            try:  # the raw text in the attempt's own folder (never in events.jsonl or state.json)
+                run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                write_in_dir(run_dir, "runner_error.txt", (record["runner_error"] + "\n").encode())
+            except (OSError, ValueError):
+                pass
         finally:
             with self.lock:
                 self.active = None
@@ -3089,8 +3136,9 @@ class Controller:
                          + (f", refused {refused}" if refused
                                                                                    else "")
                     + (f", stopped ({stop})" if stop else "")
-                    + (f"; {record['runner_error']}" if record.get("runner_error") else ""),
-                    end_reason=end_reason, refused=refused, duration_s=duration, stop=stop, parallel=parallel)
+                    + (f" ({facts['error_category']})" if facts["error_category"] else ""),
+                    end_reason=end_reason, refused=refused, duration_s=duration, stop=stop, parallel=parallel,
+                    error_category=facts["error_category"])
         self._apply(turn, lane_name, facts, decision, notes, attempt_id)
         return decision
 
@@ -3355,6 +3403,25 @@ class Controller:
         flags = [{**{k: r.get(k) for k in keys}, "untrusted": True} for r in self.gate.flags(challenge, status)]
         return True, f"{len(flags)} flag(s); values are untrusted data found by workers", {"flags": flags}
 
+    def _op_settings_check(self, args: dict, by: str):
+        """Validate a settings file as the controller would load it (``config.load``), without using it: its lanes and
+        chains by display name, or the error. Only an absolute path to a ``.toml`` file."""
+        file = self._text(args, "file", 4096)
+        path = Path(file)
+        if not path.is_absolute() or path.suffix != ".toml":
+            raise Refused("file must be an absolute path to a .toml settings file")
+        try:
+            checked = config.load(path)
+        except config.ConfigError as error:
+            return False, f"{path.name} is not valid: {error}", {"valid": False}
+        chains = {k: [checked.display(x) for x in v] for k, v in sorted(checked.chain.items())}
+        lanes = [checked.display(x) for x in checked.lanes]
+        return True, (f"{path.name} is valid: {len(lanes)} lanes ({', '.join(lanes)}); chains: "
+                      + "; ".join(f"{k} = {', '.join(v)}" for k, v in chains.items())), {
+            "valid": True, "lanes": lanes, "chain": chains,
+            "chain_difficulty": {k: {d: [checked.display(x) for x in v] for d, v in t.items()}
+                                 for k, t in checked.chain_difficulty.items()}}
+
     def _op_htb_info(self, args: dict, by: str):
         what = args.get("what")
         if what not in HTB_INFO:
@@ -3596,7 +3663,10 @@ class Controller:
     def _op_hint(self, args: dict, by: str):
         cid = self._cid(args)
         note = self._text(args, "note", NOTE_CAP)
-        return self._restart(cid, "hint", None, note, args.get("attempt_id"), by)
+        ok, message, data = self._restart(cid, "hint", None, note, args.get("attempt_id"), by)
+        if ok:  # the hint's text, kept in the controller's own record (commands.jsonl never holds arguments)
+            self._ledger("hint", challenge=cid, attempt_id=data.get("attempt_id"), note=note, by=by)
+        return ok, message, data
 
     def _op_switch(self, args: dict, by: str):
         cid = self._cid(args)
