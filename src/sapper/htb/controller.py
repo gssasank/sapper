@@ -2263,10 +2263,7 @@ class Controller:
         ``team_solved`` ledger line {challenge, htb_id, seen_at}, never removed (a stale reply cannot undo a solve), and
         counts as solved from then on (``Gate.is_solved``): the queue skips it, a running turn on it stops."""
         wanted = {str(x) for x in htb_ids}
-        seen = self.clock() if seen_at is None else seen_at  # when the reply arrived
-        with self.lock:  # an import that adds one of these rows later records its solve from here
-            for htb_id in wanted:
-                self._team_htb.setdefault(htb_id, seen)
+        self._observe_team_solves(wanted, self.clock() if seen_at is None else seen_at)
         new = []
         for item in self.store.challenges():
             htb_id = item.get("htb_id")
@@ -2277,6 +2274,7 @@ class Controller:
             with self.lock, self.gate.send_lock:
                 if item["id"] in self.team_solved:
                     continue
+                seen = self._team_htb[str(htb_id)]  # the first reply that listed it, whichever reader got it
                 self._ledger("team_solved", challenge=item["id"], htb_id=htb_id, seen_at=seen)
                 self.team_solved[item["id"]] = seen
             new.append(item["id"])
@@ -2284,6 +2282,13 @@ class Controller:
             self._event("team_solved", challenge=cid, text=f"{cid}: HTB lists it among our team's solves")
             self.gate.supersede_unsent(cid)
             self._on_solved(cid)
+
+    def _observe_team_solves(self, htb_ids, seen_at: float) -> None:
+        """Remember when a team solves reply first listed each HTB id (this run): every ``team_solved`` line and every
+        reconcile decision uses that first time, and an import that adds the row later records the solve from it."""
+        with self.lock:
+            for htb_id in htb_ids:
+                self._team_htb.setdefault(str(htb_id), seen_at)
 
     def _learn_from_team_solves(self, event_id):
         """HTB's team solves: our solves recorded at once with the reply's time (``_note_team_solves``), then category
@@ -2296,7 +2301,8 @@ class Controller:
             if not isinstance(error, ReplyMismatch):  # a mismatch is logged once per text (_note_reply_mismatches)
                 self._event("htb_error", text=f"team solves (category names): {error}", method="team_solves")
             return None, None
-        seen_at = self.clock()  # the solve time is the reply's; it is recorded after the categories (below)
+        seen_at = self.clock()
+        self._observe_team_solves(solved, seen_at)  # at once: the rows are recorded after the categories (below)
         ids = dict(getattr(solved, "categories", {}) or {})
         challenges = {}
         for htb_id, (category_id, name) in (getattr(solved, "named", {}) or {}).items():
