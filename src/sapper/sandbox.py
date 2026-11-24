@@ -1,7 +1,7 @@
 """A private view for each attempt: the vendor CLI starts inside ``bwrap``.
 
 Inside, the agent keeps everything it had before (the home folder with the CLIs' logins,
-the toolkit, the network, the Windows drives under ``/mnt``), except:
+the toolkit, the network), except:
 
 - ``/tmp`` is the attempt's own folder, ``/srv/sapper/work/<id>.tmp``, kept afterwards;
   ``/var/tmp`` and ``/dev/shm`` are empty and private;
@@ -11,21 +11,20 @@ the toolkit, the network, the Windows drives under ``/mnt``), except:
 - the Docker socket is replaced by ``/dev/null``;
 - a private process list (``--unshare-pid``), so another attempt's working folder is not
   reachable through ``/proc/<pid>/cwd``;
-- the Windows interop route closed (``interop_masks``): ``/run/WSL`` empty and ``WSL_INTEROP``
-  unset, so ``/init <a Windows program>`` or ``wsl.exe`` cannot start a process outside the view.
+- ``masks``, before the work, run and read-only binds, so that those stay visible however the
+  folders nest (Plan 008 for Hack The Box attempts; every attempt since Plan 015's decision E5):
 
-**Hack The Box attempts** (Plan 008; decided from the path: the run folder lies under
-``<data>/runs/htb``) also get, before the work, run and read-only binds, so that those stay
-visible however the folders nest:
-
-- ``~/.config/sapper`` (the HTB token, checker and DeepSeek keys) hidden by an empty tmpfs, when it
-  exists (nothing is created on the host), and ``~/.t3`` (T3 Code's threads and worktrees) likewise;
-- ``/mnt`` hidden (the Windows drives and their programs), with ``/mnt/wsl`` shown again read-only:
-  ``/etc/resolv.conf`` links into it, so DNS needs it;
-- the controller checkout (the repository this code runs from) shown read-only, also when it lies
-  under ``~/.t3``.
-
-Every other attempt's view is unchanged.
+  - ``~/.config/sapper`` (the HTB token, checker and DeepSeek keys) hidden by an empty tmpfs, when it
+    exists (nothing is created on the host), and ``~/.t3`` (T3 Code's threads and worktrees) likewise;
+  - ``/mnt`` hidden (the Windows drives and their programs), with ``/mnt/wsl`` shown again read-only:
+    ``/etc/resolv.conf`` links into it, so DNS needs it;
+  - the Windows interop route closed: ``/run/WSL`` empty and ``WSL_INTEROP`` unset, so
+    ``/init <a Windows program>`` or ``wsl.exe`` cannot start a process outside the view;
+- on a Hack The Box attempt only (``is_htb_run``: the run folder lies under ``<data>/runs/htb``), the
+  controller checkout (the repository this code runs from) shown read-only, also when it lies under
+  ``~/.t3``. An evaluation attempt does not need it: its kit and DeepSeek's runtime have their own binds;
+- the set's check-token file (``spec.check_token``, the only file ``sapper-submit`` reads in
+  ``~/.config/sapper``) shown again read-only, on an attempt graded by the checker.
 
 The agent keeps its user id. Nothing here changes the prompt or the after-the-fact audit.
 """
@@ -65,14 +64,8 @@ def checkout() -> Path | None:
     return root if (root / "src" / "sapper").is_dir() and (root / "pyproject.toml").is_file() else None
 
 
-def interop_masks() -> list[str]:
-    """The ``bwrap`` options that close the Windows interop route, on every attempt's view (see the module docstring)."""
-    argv = ["--tmpfs", "/run/WSL"] if Path("/run/WSL").is_dir() else []
-    return argv + ["--unsetenv", "WSL_INTEROP"]
-
-
-def htb_masks() -> list[str]:
-    """The extra ``bwrap`` options of a Hack The Box attempt's view, in order (see the module docstring)."""
+def masks() -> list[str]:
+    """The ``bwrap`` options that hide the owner's folders and close the interop route, in order (see the module docstring)."""
     home = Path.home()
     argv: list[str] = []
     for folder in (home / ".config" / "sapper", home / ".t3"):
@@ -82,10 +75,9 @@ def htb_masks() -> list[str]:
         argv += ["--tmpfs", "/mnt"]
         if Path("/mnt/wsl").is_dir():
             argv += ["--ro-bind", "/mnt/wsl", "/mnt/wsl"]
-    repo = checkout()
-    if repo is not None:
-        argv += ["--ro-bind", str(repo), str(repo)]
-    return argv
+    if Path("/run/WSL").is_dir():
+        argv += ["--tmpfs", "/run/WSL"]
+    return argv + ["--unsetenv", "WSL_INTEROP"]
 
 
 def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Path, ...] = ()) -> list[str]:
@@ -97,7 +89,8 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
     folder when its subagents are on: this attempt's session, and no earlier one).
     A tool-study attempt's kit (``spec.kit.read_only``: the kit folder, sapper's call recorders)
     is shown read-only too: under a frozen evaluation it lives inside the data folder.
-    A Hack The Box attempt (``is_htb_run``) also gets ``htb_masks``, before the work and run binds.
+    Every attempt gets ``masks``, then (Hack The Box only) the checkout read-only, then its check-token file
+    (``spec.check_token``) read-only, before the work and run binds.
     """
     bwrap = bwrap_path()
     if bwrap is None:
@@ -108,9 +101,12 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
     argv = [bwrap, "--dev-bind", "/", "/",
             "--unshare-pid", "--proc", "/proc",
             "--bind", str(tmp), "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
-            "--tmpfs", str(paths.data_dir())] + interop_masks()
-    if is_htb_run(run_dir):
-        argv += htb_masks()
+            "--tmpfs", str(paths.data_dir())] + masks()
+    repo = checkout()
+    if repo is not None and is_htb_run(run_dir):
+        argv += ["--ro-bind", str(repo), str(repo)]
+    if spec.check_token is not None and spec.check_token.is_file():
+        argv += ["--ro-bind", str(spec.check_token), str(spec.check_token)]
     argv += ["--bind", str(workdir), str(workdir), "--bind", str(run_dir), str(run_dir)]
     for path in read_only + (spec.kit.read_only if spec.kit else ()):
         argv += ["--ro-bind", str(path), str(path)]

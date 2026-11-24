@@ -389,7 +389,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             time_limit_s=time_limit_s, model=model, effort=effort,
             env={**FREEZE_ENV, **(kits.STUDY_ENV if kit and not htb else {}), **(agent_env or {}),
                  "PATH": _agent_path(bin_dir, kit_bin), procs.MARKER: attempt_id},
-            kit=kit_spec,
+            kit=kit_spec, check_token=None if no_checker else checker_env,
         )
         record["prompt"] = text
         record["prompt_sha256"] = hashlib.sha256(text.encode()).hexdigest()

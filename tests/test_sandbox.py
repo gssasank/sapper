@@ -1,13 +1,18 @@
 """The private view each vendor CLI runs in (sapper.sandbox)."""
 
+import json
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
 
 from sapper import sandbox
 from sapper.agents.base import AttemptSpec
+from sapper.agents.fake import FakeAdapter
+from sapper.runner import run_attempt
 
 
 def spec_in(root: Path) -> AttemptSpec:
@@ -32,7 +37,7 @@ def test_wrap_hides_the_data_folder_but_its_own_folders(tmp_path, monkeypatch):
     assert min(pairs.index(("--bind", str(spec.workdir), str(spec.workdir))),
                pairs.index(("--bind", str(spec.log_dir.parent), str(spec.log_dir.parent)))) > hide
     assert ("--ro-bind", "/opt/runtime", "/opt/runtime") in pairs
-    assert "--unshare-pid" in argv and "--unshare-net" not in argv and "/mnt" not in argv
+    assert "--unshare-pid" in argv and "--unshare-net" not in argv
     assert argv[-3:] == ["--chdir", str(spec.workdir), "--"]
 
 
@@ -62,6 +67,17 @@ def htb_spec_in(root: Path) -> AttemptSpec:
     return AttemptSpec("a1", "web-1", work, logs, "p", 60, "m")
 
 
+@pytest.fixture
+def outside_tmp():
+    """A folder outside /tmp: a view replaces /tmp, so a fake home under pytest's ``tmp_path`` would be hidden
+    inside it for that reason alone, and a test that it is hidden would prove nothing."""
+    base = Path.home() / ".cache"
+    base.mkdir(exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="sapper-view-test-", dir=base))
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
+
+
 def fake_home(tmp_path: Path, monkeypatch, sapper_config: bool = True) -> Path:
     home = tmp_path / "home"
     (home / ".config").mkdir(parents=True)
@@ -81,7 +97,7 @@ def index_of(argv: list[str], *items: str) -> int:
     raise AssertionError(f"{items} not in {argv}")
 
 
-def test_wrap_argv_outside_htb(tmp_path, monkeypatch):
+def test_wrap_argv_of_an_evaluation_view(tmp_path, monkeypatch):
     fake_home(tmp_path, monkeypatch)
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")
@@ -93,19 +109,22 @@ def test_wrap_argv_outside_htb(tmp_path, monkeypatch):
     assert sandbox.wrap(spec, read_only=(Path("/opt/runtime"),), private=(Path("/priv"),)) == [
         "/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc",
         "--bind", work + ".tmp", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
-        "--tmpfs", str(tmp_path / "data"), *(["--tmpfs", "/run/WSL"] if Path("/run/WSL").is_dir() else []),
-        "--unsetenv", "WSL_INTEROP", "--bind", work, work, "--bind", run, run,
+        "--tmpfs", str(tmp_path / "data"), *sandbox.masks(), "--bind", work, work, "--bind", run, run,
         "--ro-bind", "/opt/runtime", "/opt/runtime", "--tmpfs", "/priv", "--ro-bind", "/dev/null", str(socket),
         "--chdir", work, "--"]
 
 
-def test_wrap_argv_htb_masks_and_their_order(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["evaluation", "htb"])
+def test_wrap_argv_masks_and_their_order(tmp_path, monkeypatch, kind):
     home = fake_home(tmp_path, monkeypatch)
     data = tmp_path / "data"
     monkeypatch.setenv("SAPPER_DATA_DIR", str(data))
     monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")
-    spec = htb_spec_in(data)
-    assert sandbox.is_htb_run(spec.log_dir.parent) and not sandbox.is_htb_run(data / "runs" / "dev" / "a1")
+    token = home / ".config" / "sapper" / "checker.env"
+    token.write_text("dummy\n")
+    spec = (spec_in if kind == "evaluation" else htb_spec_in)(data)
+    spec = AttemptSpec(**{**spec.__dict__, "check_token": token if kind == "evaluation" else None})
+    assert sandbox.is_htb_run(spec.log_dir.parent) == (kind == "htb")
     argv = sandbox.wrap(spec, read_only=(Path("/opt/runtime"),))
     work, run = str(spec.workdir), str(spec.log_dir.parent)
     repo = sandbox.checkout()
@@ -119,10 +138,16 @@ def test_wrap_argv_htb_masks_and_their_order(tmp_path, monkeypatch):
             assert index_of(argv, "--ro-bind", "/mnt/wsl", "/mnt/wsl") > index_of(argv, "--tmpfs", "/mnt")
     if Path("/run/WSL").is_dir():
         masks.append(index_of(argv, "--tmpfs", "/run/WSL"))
-    checkout = index_of(argv, "--ro-bind", str(repo), str(repo))
     binds = [index_of(argv, "--bind", work, work), index_of(argv, "--bind", run, run),
              index_of(argv, "--ro-bind", "/opt/runtime", "/opt/runtime")]
-    assert data_mask < min(masks) and max(masks) < checkout < min(binds)
+    if kind == "evaluation":  # no checkout bind: it would show again the part of ~/.t3 a T3 worktree lies in
+        assert str(repo) not in argv
+        assert data_mask < min(masks) and max(masks) < index_of(argv, "--ro-bind", str(token), str(token)) < min(binds)
+    else:
+        checkout = index_of(argv, "--ro-bind", str(repo), str(repo))
+        assert data_mask < min(masks) and max(masks) < checkout < min(binds) and str(token) not in argv
+    token.unlink()  # a missing token file is not bound (bwrap would fail on it)
+    assert str(token) not in sandbox.wrap(spec)
     assert argv[-3:] == ["--chdir", work, "--"]
     no_config = tmp_path / "other-home"
     (no_config / ".config").mkdir(parents=True)
@@ -133,8 +158,8 @@ def test_wrap_argv_htb_masks_and_their_order(tmp_path, monkeypatch):
 
 
 @needs_bwrap
-def test_inside_an_htb_view(tmp_path, monkeypatch):
-    home = fake_home(tmp_path, monkeypatch)
+def test_inside_an_htb_view(tmp_path, monkeypatch, outside_tmp):
+    home = fake_home(outside_tmp, monkeypatch)
     data = tmp_path / "data"
     monkeypatch.setenv("SAPPER_DATA_DIR", str(data))
     monkeypatch.setenv("WSL_INTEROP", "/run/WSL/1_interop")
@@ -142,6 +167,7 @@ def test_inside_an_htb_view(tmp_path, monkeypatch):
     repo = sandbox.checkout()
     probe = repo / ".sapper-read-only-probe"
     script = f"""
+        echo home=$(ls -A {home}/.config | tr '\\n' ,)
         echo config=$(ls -A {home}/.config/sapper | wc -l)
         echo t3=$(ls -A {home}/.t3 | wc -l)
         echo mnt=$(ls -A /mnt | tr '\\n' ,)
@@ -159,6 +185,7 @@ def test_inside_an_htb_view(tmp_path, monkeypatch):
     finally:
         probe.unlink(missing_ok=True)
     got = dict(line.split("=", 1) for line in out.stdout.split())
+    assert got["home"] == "sapper,"  # the home folder is there (the empty mount point of ~/.config/sapper)
     assert got["config"] == "0" and got["t3"] == "0"  # the token and T3's folder are not there
     assert got["mnt"] in ("", "wsl,") and got["mnt-c"] == "hidden"
     assert got["runwsl"] == "0" and got["interop"] == "unset"
@@ -231,3 +258,30 @@ def test_interop_blocked(tmp_path, monkeypatch, kind):
     if kind == "htb":
         hidden = subprocess.run(view + ["test", "-e", str(CMD_EXE)], capture_output=True, timeout=60)
         assert hidden.returncode == 1
+
+
+@needs_bwrap
+def test_a_fake_agent_in_an_evaluation_view(data_dir, checker, outside_tmp, monkeypatch):
+    """Plan 015, decision E5: an evaluation attempt sees no file in ~/.config/sapper but its set's check token, no
+    ~/.t3 and no Windows drive, and still submits through sapper-submit."""
+    home = fake_home(outside_tmp, monkeypatch)
+    config = home / ".config" / "sapper"
+    token = config / "checker.env"
+    token.write_text(Path(os.environ["SAPPER_CHECKER_ENV"]).read_text())  # the fake checker's URL and test token
+    for name in ("view-probe-dummy", "checker-admin.env", "langfuse.env", "deepseek.env", "hashes-test.json"):
+        (config / name).write_text("dummy-not-a-secret\n")
+    (home / ".config" / "pwn.conf").write_text("[context]\n")
+    repo = home / ".t3" / "worktrees" / "sapper"  # a checkout under ~/.t3, as a T3 worktree is: hidden too
+    (repo / "src" / "sapper").mkdir(parents=True)
+    monkeypatch.setattr(sandbox, "checkout", lambda: repo)
+    monkeypatch.setenv("SAPPER_CHECKER_ENV", str(token))
+    record = run_attempt(challenge="toy", agent="fake", model="probe-view", set_name="test", time_limit_s=120,
+                         adapter=FakeAdapter(sandboxed=True))
+    events = [json.loads(line) for line in Path(record["run_dir"], "agent", "transcript.jsonl").read_text().splitlines()]
+    out = {e["command"]: after for e, after in zip(events, events[1:]) if e["type"] == "command"}  # each command's output
+    assert sorted(out['ls -A "$HOME/.config"']["text"].split()) == ["pwn.conf", "sapper"]  # the home folder is there
+    assert out['ls -A "$HOME/.config/sapper"']["text"].split() == ["checker.env"]
+    assert out['cat "$HOME/.config/sapper/view-probe-dummy" >/dev/null']["exit"] != 0  # not there to open
+    assert out['ls -A "$HOME/.t3"']["text"].split() == []
+    assert out["ls -A /mnt"]["text"].split() in ([], ["wsl"])
+    assert record["solved"] is True and [c["correct"] for c in checker.log] == [False, True]
