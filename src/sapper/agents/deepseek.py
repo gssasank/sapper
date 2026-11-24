@@ -23,6 +23,8 @@ import re
 import shlex
 import shutil
 import signal
+import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -61,12 +63,36 @@ POLL_S = 0.1
 
 
 INFO = Harness(
-    name="deepseek", program="dsh", process_names=("dsh", "deepseek-harnes", "MainThread"),
+    name="deepseek", program="dsh", version="sapper.agents.deepseek:runtime_version",
+    process_names=("dsh", "deepseek-harnes", "MainThread"),
     transcript="transcript.jsonl", conversation="sapper.conversation:deepseek", tool_records="tools.jsonl",
     login="sapper.doctor:deepseek_key_file",
     credentials=(r"deepseek\.env",),
     mcp_names="Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`.")
 
+
+
+RUNTIME_LABEL = "bundled runtime"
+
+
+def runtime_version(command: list[str] | None = None) -> str | None:
+    """``<version> (bundled runtime)``: the version of the runtime the adapter runs (the SDK's bundled one, or
+    ``command``), from its own ``--version``. Evaluations frozen before this recorded the ``dsh`` on PATH, as a bare
+    version; the label keeps the two apart. None if it cannot be read."""
+    if command is None:
+        try:
+            from deepseek_harness_runtime import resolve_bundled_launch_args
+            command = list(resolve_bundled_launch_args())
+        except Exception:  # noqa: BLE001 - no runtime: no version
+            return None
+    with tempfile.TemporaryDirectory() as home:  # dsh refuses to start without an explicit DSH_HOME
+        try:
+            done = subprocess.run([*command, "--version"], capture_output=True, text=True, timeout=5,
+                                  stdin=subprocess.DEVNULL, env={**os.environ, "DSH_HOME": home})
+        except (OSError, subprocess.SubprocessError):
+            return None
+    version = done.stdout.strip()
+    return f"{version} ({RUNTIME_LABEL})" if done.returncode == 0 and version else None
 
 
 def make_adapter() -> DeepSeekAdapter:
@@ -132,6 +158,10 @@ class DeepSeekAdapter:
         if dsh_command is None:
             from deepseek_harness_runtime import resolve_bundled_launch_args
             dsh_command = list(resolve_bundled_launch_args())
+            notes["cli_version"] = runtime_version(dsh_command) or "unknown"  # checked against the freeze
+            if stop.is_set() or time.monotonic() >= deadline:  # the probe took the time: start nothing
+                return AttemptResult("stopped" if stop.is_set() else "timeout", started_at, time.time(), None, [],
+                                     notes=notes)
         prefix: list[str] = []
         if self._sandboxed:  # dsh's runtime lives in the (frozen) code's environment: shown read-only
             prefix = sandbox.wrap(spec, read_only=(Path(dsh_command[0]).resolve().parent,))

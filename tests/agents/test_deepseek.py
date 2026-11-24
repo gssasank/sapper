@@ -469,3 +469,70 @@ def test_mcp_tool_calls_reach_commands_for_the_audit(tmp_path):
     from sapper import audit
     assert audit.kit_mcp_call(rec.commands()[0], {"toy": ("echo",)})
     assert not audit.kit_mcp_call(rec.commands()[0], {"other": None})
+
+
+# ---------------------------------------------------------------- the runtime version (Plan 015 PR 2)
+
+
+def _runtime_stub(tmp_path, version="0.9.9-rc.1"):
+    stub = tmp_path / "runtime-stub"
+    stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && [ -n "$DSH_HOME" ] && echo {version} && exit 0\nexit 3\n')
+    stub.chmod(0o755)
+    return stub
+
+
+def test_runtime_version_reads_the_runtime_it_is_given(tmp_path):
+    assert deepseek.runtime_version([str(_runtime_stub(tmp_path))]) == "0.9.9-rc.1 (bundled runtime)"
+    assert deepseek.runtime_version(["/bin/false"]) is None
+    assert deepseek.runtime_version([str(tmp_path / "missing")]) is None
+
+
+def test_the_freeze_records_the_bundled_runtime_not_the_dsh_on_path(tmp_path, monkeypatch):
+    import deepseek_harness_runtime
+    from sapper import evaluate
+
+    monkeypatch.setattr(deepseek_harness_runtime, "resolve_bundled_launch_args", lambda: [str(_runtime_stub(tmp_path))])
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")  # no dsh on PATH at all
+    assert evaluate.cli_version("deepseek") == "0.9.9-rc.1 (bundled runtime)"
+
+
+def test_the_freeze_reads_the_runtime_in_the_frozen_worktrees_environment(tmp_path, monkeypatch):
+    from sapper import evaluate
+
+    python = tmp_path / "code" / ".venv" / "bin" / "python"  # stands in for the frozen worktree's interpreter
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\n[ "$3" = sapper.agents.deepseek:runtime_version ] && echo "1.0.0 (bundled runtime)"\n')
+    python.chmod(0o755)
+    monkeypatch.setattr(evaluate, "cli_version", lambda agent: f"{agent} from here")
+    assert evaluate.frozen_version(tmp_path / "code", "deepseek") == "1.0.0 (bundled runtime)"
+    assert evaluate.frozen_version(tmp_path / "code", "codex") == "codex from here"  # a program: probed as before
+    python.write_text("#!/bin/sh\nexit 1\n")
+    assert evaluate.frozen_version(tmp_path / "code", "deepseek") is None
+
+
+def test_an_attempt_on_the_bundled_runtime_reports_its_version_for_the_drift_check(tmp_path, fake, monkeypatch):
+    import deepseek_harness_runtime
+    from sapper import evaluate
+
+    monkeypatch.setattr(deepseek_harness_runtime, "resolve_bundled_launch_args", lambda: fake._dsh_command)
+    monkeypatch.setattr(deepseek, "runtime_version", lambda command: "0.9.9-rc.1 (bundled runtime)")
+    bundled = deepseek.DeepSeekAdapter(key_file=fake._key_file)
+    result = bundled.run(_spec(tmp_path, "finish"), threading.Event())
+    assert result.end_reason == "finished", result.error
+    assert result.notes["cli_version"] == "0.9.9-rc.1 (bundled runtime)"
+    lane = {"name": "flash-max", "agent": "deepseek"}
+    record = {"result": {"notes": result.notes}}
+    same = {"freeze": {"cli_versions": {"deepseek": "0.9.9-rc.1 (bundled runtime)"}}}
+    newer = {"freeze": {"cli_versions": {"deepseek": "1.0.0 (bundled runtime)"}}}
+    assert evaluate.lane_drift(tmp_path, same, lane, record) is None
+    assert evaluate.lane_drift(tmp_path, newer, lane, record) == "deepseek CLI version changed during the attempt"
+    # A stop that arrives while the version is read: nothing is started.
+    stop = threading.Event()
+    monkeypatch.setattr(deepseek, "runtime_version", lambda command: stop.set() or "0.9.9-rc.1 (bundled runtime)")
+    (tmp_path / "stopped").mkdir()
+    stopped_spec = _spec(tmp_path / "stopped", "finish")
+    stopped = bundled.run(stopped_spec, stop)
+    assert stopped.end_reason == "stopped" and not (stopped_spec.log_dir / "dsh.pid").exists()
+    # A runtime given by hand (the tests' fake) is not the bundled one: no version claimed for it.
+    (tmp_path / "again").mkdir()
+    assert "cli_version" not in fake.run(_spec(tmp_path / "again", "finish"), threading.Event()).notes

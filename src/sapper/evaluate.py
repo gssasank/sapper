@@ -178,6 +178,24 @@ def cli_version(agent: str) -> str | None:
     return done.stdout.strip() or None
 
 
+def frozen_version(code: Path, agent: str) -> str | None:
+    """``cli_version`` as the slots will see it. A harness's version reader (``INFO.version``) reads a runtime that
+    lives in the Python environment, so it runs in the frozen worktree's environment, where ``sapper eval-slot``
+    runs and checks it again before each launch; a program's ``--version`` is the same from anywhere."""
+    info = registry.get(agent)
+    if not (info and info.version):
+        return cli_version(agent)
+    code_env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    try:
+        done = subprocess.run([str(code / ".venv" / "bin" / "python"), "-c",
+                               "import sys; from sapper.agents import registry; "
+                               "print(registry.resolve(sys.argv[1])() or '')", info.version],
+                              capture_output=True, text=True, timeout=120, env=code_env, cwd=code)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
 def challenge_freeze(set_name: str, cid: str) -> dict:
     folder = paths.benchmarks_dir(set_name) / cid
     meta, _ = prepare.load_challenge(set_name, cid)
@@ -902,7 +920,7 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
         lanes = {name: lane for name, lane in lanes.items() if name in only}
     agents = sorted({lane["agent"] for lane in lanes.values()})
     freeze = global_freeze(code, set_name)
-    freeze["cli_versions"] = {agent: cli_version(agent) for agent in agents}
+    freeze["cli_versions"] = {agent: frozen_version(code, agent) for agent in agents}
     freeze["challenges"] = {cid: challenge_freeze(set_name, cid) for cid in challenges}
     freeze["lanes_file"] = str(lanes_file)
     freeze["lanes_file_sha256"] = sha256_file(lanes_file)
