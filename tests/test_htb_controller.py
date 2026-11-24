@@ -4173,7 +4173,8 @@ def test_the_recorded_json_reply_solves_and_a_conflicting_one_stays_unknown(env)
     env.add_htb(671, "Shaped", "web", files=False)
     fake.set_knob(env.fake_path, "json_reply", {"extra": {"status": False}, "times": 1})
     c = env.serve()
-    wait_for(lambda: c.gate.is_solved("shaped"), 30, "the solve")
+    # the challenge may count as solved (team solves) a moment before the gate's reconcile credits the flag itself
+    wait_for(lambda: c.gate.fold.flags.get("F1", {}).get("status") == "correct", 30, "the flag credited")
     first = [f for f in read_jsonl(env.event_dir / "flags.jsonl") if f["flag_id"] == "F1"]
     assert "unknown" in [f["status"] for f in first]  # {"message": "Correct flag!", "points": 100, "status": false}
     assert first[-1]["status"] == "correct" and first[-1]["by"] == "reconcile"
