@@ -33,6 +33,10 @@ class Account:
     provider: str | None
     key_file: Path | None = None    # a declared api_key account's key file; the adapter reads it
     entry_sha256: str | None = None  # a declared account's entry in the accounts file; None for a built-in one
+    key_var: str | None = None      # a declared account: the variable its harness reads the key from
+    base_url: str | None = None     # a declared account: the provider's endpoint, when not the harness's default
+    api: str | None = None          # a declared account: the endpoint's API (e.g. "openai-completions")
+    cap_usd: float | None = None    # a declared account: the spending limit or prepaid balance set at the provider
 
     def record(self) -> dict:
         """What an attempt record holds: never a key, never a path."""

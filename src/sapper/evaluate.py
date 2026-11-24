@@ -609,6 +609,9 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
                 **({"kit": lane.get("kit") or kits.CONTROL, "card_only": bool(lane.get("card_only"))}
                    if frozen["set"] == "tools" else {}),
             )
+        if record.get("key_seen"):
+            log_event(eval_dir, name, "key_seen", challenge=cid, attempt_id=attempt_id)
+            say(name, f"{cid}: the key of account {record['account']['name']} is in the attempt's files; replace it")
         if record.get("interrupted"):
             log_event(eval_dir, name, "interrupted", challenge=cid, attempt_id=attempt_id)
             raise KeyboardInterrupt

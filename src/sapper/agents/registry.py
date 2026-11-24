@@ -37,6 +37,10 @@ class Harness:
     # Its built-in account (kind, provider), named after the harness and used by a lane that names no account;
     # None: a lane must name a declared account (sapper.accounts).
     account: tuple[str, str | None] | None = ("none", None)
+    # Declared accounts (sapper.accounts) it can use: their providers ("*": any) and, when it reads its key from one
+    # fixed variable, that variable (an account's key_var must name it).
+    key_providers: tuple[str, ...] = ()
+    key_var: str | None = None
 
 
 _registered: dict[str, ModuleType] = {}

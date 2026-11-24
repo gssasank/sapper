@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sapper import prices, sandbox
+from sapper import accounts, prices, sandbox
 from sapper.agents.base import AttemptResult, AttemptSpec, EndReason
 from sapper.agents.registry import Harness
 from sapper.agents.claude import suspected_refusal
@@ -67,7 +67,8 @@ INFO = Harness(
     process_names=("dsh", "deepseek-harnes", "MainThread"),
     transcript="transcript.jsonl", conversation="sapper.conversation:deepseek", tool_records="tools.jsonl",
     login="sapper.doctor:deepseek_key_file",
-    credentials=(r"deepseek\.env",), account=("api_key", "deepseek"),
+    credentials=(r"deepseek\.env",), account=("api_key", "deepseek"), key_providers=("deepseek",),
+    key_var="DEEPSEEK_API_KEY",
     mcp_names="Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`.")
 
 
@@ -133,10 +134,12 @@ class DeepSeekAdapter:
             notes["dsh_version"] = version("deepseek-harness-runtime-bin")
         except Exception as exc:  # noqa: BLE001 - reported, not raised
             return failed(f"DeepSeek Harness SDK unavailable: {exc}")
-        try:
-            api_key = _read_key(self._key_file)
+        declared = spec.account is not None and spec.account.key_file is not None
+        try:  # a declared account's key (sapper.accounts), else the built-in key file
+            api_key = accounts.read_key(spec.account) if declared else _read_key(self._key_file)
         except Exception as exc:  # noqa: BLE001
-            return failed(f"cannot read {self._key_file}: {type(exc).__name__}")
+            where = f"the key of account {spec.account.name}" if declared else str(self._key_file)
+            return failed(f"cannot read {where}: {type(exc).__name__}")
 
         marker = spec.env.get(MARKER_VAR) or spec.attempt_id
         env = {**spec.env, MARKER_VAR: marker, "DEEPSEEK_API_KEY": api_key}

@@ -24,6 +24,7 @@ folder also holds ``htb/candidates.jsonl`` and ``htb/verdicts.json`` (``sapper.s
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -314,8 +315,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         account = accounts.builtin(agent)
         if account is None:
             raise ValueError(f"harness {agent!r} has no built-in account; give the attempt one")
-    elif account != accounts.builtin(agent):  # until declared accounts exist, a harness uses only its own
-        raise ValueError(f"harness {agent!r} cannot use the {account.name!r} account")
+    elif why := accounts.usable(agent, account):
+        raise ValueError(why)
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
     runs_root = runs_root or paths.runs_dir(set_name)
@@ -445,6 +446,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             except Exception:
                 pass
     record["interrupted"] = interrupted.is_set()
+    if account.entry_sha256 is not None:  # a declared account: its key out of the result, and was it seen?
+        result = _guard_key(record, result, account, [run_dir, workdir, workdir.with_name(workdir.name + ".tmp")])
     if kit:
         commands = result.commands if result is not None else []
         record["kit"] = kits.summarise(kit_def, card_only, commands, kit_dir,
@@ -455,6 +458,25 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     allowed_mcp = kits.allowed_mcp(kit_def, card_only) if kit else {}
     return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, None if no_checker else checker_env,
                    runs_root, allowed_mcp, allowed_hosts if htb else None, internet=htb is not None)
+
+
+def _guard_key(record: dict, result: AttemptResult | None, account: Account, folders: list[Path]
+               ) -> AttemptResult | None:
+    """An attempt on a declared account: the key's value replaced by ``[key]`` in every string of the adapter's
+    result (it reaches attempts.jsonl and the lane log), and ``record["key_seen"]``: whether the exact key is in a
+    file of the attempt's run, work or /tmp folder (an agent that printed its environment). Files are not changed."""
+    try:
+        key = accounts.read_key(account)
+    except (OSError, ValueError) as error:
+        record["key_seen"] = None
+        record["key_check_error"] = f"{type(error).__name__}"
+        return result
+    if result is not None:
+        result = dataclasses.replace(result, **{f.name: accounts.redact(getattr(result, f.name), key)
+                                                for f in dataclasses.fields(result)
+                                                if isinstance(getattr(result, f.name), (str, list, dict))})
+    record["key_seen"] = accounts.search(key, folders)
+    return result
 
 
 def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5,
@@ -497,6 +519,9 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
         )
     else:
         record["audit"] = {"result": "incomplete", "flagged": [], "review": []}
+    if record.get("key_seen"):  # a note for the owner, who replaces the key
+        record["audit"]["review"].append({"index": None, "reason": "the account's key is in the attempt's files",
+                                          "command": ""})
     first = watcher.first_correct if watcher else None
     record["stopped_by"] = watcher.stopped_by if watcher else None
     record["stop_set_at"] = watcher.stop_set_at if watcher else None
