@@ -175,9 +175,9 @@ HTB_ENUMERATE = ", enumerate the target again"  # left out on a files-only chall
 # Plan 013 B4 (lessons of the 2026-11-18 event). The challenge's own checker is free to ask; HTB's flag submission is
 # not (three wrong flags put a challenge on hold), so this is about the challenge's service, never about flags.
 HTB_CHEAP_CHECK = (
-    "When the challenge's own service checks an answer and tells you at once whether it is right (a password, a key, "
-    "a passphrase), send it your best candidate early and again in every session instead of only reasoning about it; "
-    "this is about the challenge's own checker, not about flags.")
+    "When the challenge's own service checks an answer at no cost (no attempt limit, no lockout, no penalty) and tells "
+    "you at once whether it is right (a password, a key, a passphrase), send it your best candidate early and again in "
+    "every session instead of only reasoning about it; this is about the challenge's own checker, not about flags.")
 HTB_PWN = (
     "For this pwn challenge: early on, compare the remote target with your local copy (libc and its version, offsets, "
     "protections, how the service starts), and find out where the flag is on the target (its path, or how the "

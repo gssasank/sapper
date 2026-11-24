@@ -4530,3 +4530,36 @@ def test_every_vendor_blocked_holds_the_challenge_and_never_loops(env):
     assert c.held.get("walled") == "provider_block" and len(env.ledger("attempt_started", "walled")) == 1
     time.sleep(1.0)
     assert len(env.ledger("turn_started", "walled")) == 2  # held again: no loop of empty turns
+
+
+def test_a_crash_before_the_block_effects_rebuilds_them_from_the_decision(env):
+    env.write_settings(lanes=BLOCK_LANES, chains={"web": ["cc-a", "sol"], "misc": ["sol"]})
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("crashed", category="web")
+    store.append_ledger("turn_started", challenge="crashed", turn_n=0, box_start=time.time(), box_s=30,
+                        lanes=["cc-a", "sol"], reason="queue")
+    store.append_ledger("attempt_started", attempt_id="aid-cr-1", challenge="crashed", lane="cc-a", agent="claude",
+                        instance_n=1, reason="queue", turn_n=0)
+    store.append_ledger("attempt_ended", attempt_id="aid-cr-1", challenge="crashed", lane="cc-a", agent="claude",
+                        end_reason="error", refused=None, provider_block=True,
+                        decision={"action": "end", "reason": "provider_block", "needs_owner": True})
+    c = env.controller(client=DisabledClient("none", "off"))  # no vendor_blocked or hold line was written
+    assert c.vendor_blocked == {"crashed": {"claude"}} and c.held == {"crashed": "provider_block"}
+    c.shutdown()
+
+
+def test_switch_with_the_other_vendor_cooling_down_does_not_hold_and_the_queue_waits(env, monkeypatch):
+    monkeypatch.setattr(ctl, "reset_wait_s", lambda record: 600.0)
+    env.write_settings(lanes={**BLOCK_LANES, "lim": ("codex", "limit-after-0")},
+                       chains={"web": ["cc-a", "sol"], "lim": ["lim"], "misc": ["sol"]})
+    c = env.serve(load_adapter=claude_blocked)
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="cool", category="lim")["ok"]
+    assert env.call("start", challenge="cool")["ok"]  # codex hits its usage limit: codex cools down
+    wait_for(lambda: c._limited("codex", time.time()), 30, "the codex cooldown")
+    wait_for(lambda: c.busy is None, 30, "that turn to end")
+    assert env.call("challenge_add", id="guard2", category="web")["ok"]
+    assert env.call("start", challenge="guard2")["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "guard2"), 30, "the blocked turn")
+    assert env.ledger("turn_ended", "guard2")[0]["reason"] == "chain_exhausted" and "guard2" not in c.held
+    assert row(c, "guard2")["skip_reason"] == "cooldown"  # only blocked or cooling vendors left: it waits

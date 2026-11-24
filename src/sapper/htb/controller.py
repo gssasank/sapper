@@ -859,6 +859,13 @@ class Controller:
                     until = line.get("limited_until")
                     if until is not None and float(until) > (self.cooldowns.get(agent) or {}).get("until", 0):
                         self.cooldowns[agent] = {"until": float(until), "since": line.get("at"), "challenge": cid}
+                decided = (line.get("decision") or {}) if kind == "attempt_ended" else {}
+                if kind == "attempt_ended" and agent and (  # B2's effects, durable with the decision itself
+                        line.get("provider_block") or (line.get("refused") == "vendor" and (
+                            decided.get("attempt_reason") == "failover" or decided.get("reason") == "provider_block"))):
+                    self.vendor_blocked.setdefault(cid, set()).add(agent)
+                if kind == "attempt_ended" and decided.get("action") == "end" and decided.get("reason") == "provider_block":
+                    self.held.setdefault(cid, "provider_block")  # a later `unhold` line lifts it
                 turn = open_turns.get(cid)
                 if kind == "attempt_ended" and turn is not None and turn.last_attempt == line.get("attempt_id"):
                     turn.decision = line.get("decision") or {"action": "interrupted"}
@@ -1735,8 +1742,10 @@ class Controller:
                     or self._backoff.get(("target", cid), 0) > now):
                 return "no_target", None
         chain = [lane for lane in self._chain(item) if lane in self.settings.lanes]
-        if chain and all(self._limited(self._agent(lane), now) for lane in chain):
-            return "cooldown", min(self.cooldowns[self._agent(lane)]["until"] for lane in chain)
+        blocked = self.vendor_blocked.get(cid, set())
+        free = [lane for lane in chain if self._agent(lane) not in blocked]  # all blocked: its turn holds it again
+        if free and all(self._limited(self._agent(lane), now) for lane in free):
+            return "cooldown", min(self.cooldowns[self._agent(lane)]["until"] for lane in free)
         if not chain:
             return "no_target", None  # no lane can run it (no chain at all): nothing the queue can do
         return None, None
@@ -2819,8 +2828,10 @@ class Controller:
                                                      f"is off this challenge (block_failover {mode})",
                                              "block_failover": mode}))
             target = None if mode == "ask" else self._next_lane(turn, skip_agent=agent)
-            if target is None:  # ask, or every vendor of the chain is blocked: the owner decides (held)
-                return ("end", "provider_block", True), notes
+            if target is None and (mode == "ask" or self._all_blocked(cid, turn, also=agent)):
+                return ("end", "provider_block", True), notes  # ask, or every vendor blocked: the owner decides (held)
+            if target is None:  # other vendors are only cooling down or tried in this turn: the queue goes on
+                return ("end", "chain_exhausted", False), notes
             notes.append(("failover", {"text": f"{shown} was blocked; starting {self._show(target)}",
                                        "from_lane": lane, "to_lane": target, "from_display": shown,
                                        "to_display": self._show(target), "reason": "provider_block"}))
