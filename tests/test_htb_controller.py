@@ -3824,8 +3824,8 @@ def test_a_target_cleared_after_its_check_launches_no_worker(env, monkeypatch):
     c._new_instance("sample-challenge", f"127.0.0.1:{env.listener.port}", "owner")
     checked = c._launch_target
 
-    def check_then_owner_stop(cid):  # an owner `container stop` lands right after the connection test passed
-        why = checked(cid)
+    def check_then_owner_stop(cid, *captured):  # an owner `container stop` lands right after the connection test passed
+        why = checked(cid, *captured)
         c._clear_target(cid)
         return why
 
@@ -3879,8 +3879,8 @@ def test_no_worker_when_the_target_file_does_not_hold_the_checked_target(env, mo
     c._new_instance("sample-challenge", good, "owner")
     checked, workdir = c._launch_target, paths.htb_work_dir(EVENT, "sample-challenge")
     for content in ("", "203.0.113.7:31000"):
-        def check_then_rewrite(cid, content=content):  # the file differs from memory after the check passed
-            why = checked(cid)
+        def check_then_rewrite(cid, *captured, content=content):  # the file differs from memory after the check
+            why = checked(cid, *captured)
             state.write_target(workdir, content)
             return why
 
@@ -4440,3 +4440,16 @@ def test_an_owner_kind_change_after_the_target_check_never_launches_a_blind_work
     ended = wait_for(lambda: env.ended("switched"), 30, "the attempt to end")[0]
     assert ended["stop"] == "no_target"
     assert not (env.event_dir / "attempts" / ended["attempt_id"] / "attempt.json").exists()  # no worker ran
+
+
+def test_a_files_only_launch_hands_the_worker_no_old_target(env, monkeypatch):
+    c, turn, launched = _bare_controller(env, monkeypatch)
+    c._new_instance("sample-challenge", "127.0.0.1:1", "owner")  # an old target, never probed for this launch
+    c.kind_owner["sample-challenge"] = "files"
+    workdir = paths.htb_work_dir(EVENT, "sample-challenge")
+    seen = []
+    monkeypatch.setattr(ctl, "run_attempt", lambda **kwargs: seen.append((workdir / "TARGET").read_text()) or {})
+    c._attempt(turn, "solve", "queue", None, None)
+    assert seen == ["\n"]  # the worker's TARGET is empty: files only
+    del c.kind_owner["sample-challenge"]  # back to an instance: the next preparation writes the target from memory
+    assert c.targets["sample-challenge"] == "127.0.0.1:1"

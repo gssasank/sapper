@@ -2542,13 +2542,14 @@ class Controller:
             self._stopping.wait(min(REACH_EVERY_S, left))
         return None
 
-    def _launch_target(self, cid: str) -> str | None:
-        """Why no worker may start on ``cid`` now for want of a target (None = go on): a challenge HTB says has an
-        instance (or leaves that unknown) needs a non-empty target that accepts a TCP connection (``_reach``), whoever
-        set it (a container start or the owner's ``target``)."""
-        if not self._needs_target(cid):
+    def _launch_target(self, cid: str, needs: bool | None = None, target: str | None = None) -> str | None:
+        """Why no worker may start on ``cid`` now for want of a target (None = go on): a challenge that has an instance
+        (or whose kind is unknown) needs a non-empty target that accepts a TCP connection (``_reach``), whoever set it
+        (a container start or the owner's ``target``). ``needs`` and ``target`` given: the kind and target captured by
+        the caller (the attempt's launch check), never read again here."""
+        if not (self._needs_target(cid) if needs is None else needs):
             return None
-        return self._reach(self.targets.get(cid))
+        return self._reach(self.targets.get(cid) if target is None else target)
 
     def _target_file(self, cid: str) -> str | None:
         """The work folder's ``TARGET``, stripped (as ``write_target`` writes it); None when it cannot be read (no
@@ -3090,7 +3091,7 @@ class Controller:
                 with self.lock:  # the kind, target and instance the check below is about
                     needs = self._needs_target(cid)
                     checked = (self.targets.get(cid), self.instances.get(cid))
-                unreachable = self._reach(checked[0]) if needs else None
+                unreachable = self._launch_target(cid, needs, checked[0])
                 stop = self._stop_reason(attempt_id, cid, turn.deadline)
                 if stop is None and unreachable:
                     stop = "no_target"
@@ -3111,6 +3112,8 @@ class Controller:
                                            or not self.targets.get(cid)  # and in the TARGET file the worker reads
                                            or (self.targets.get(cid), self.instances.get(cid)) != checked
                                            or self._target_file(cid) != str(checked[0]).strip())
+                    if not moved and not needs_now and self._target_file(cid):  # files only: no target for the worker
+                        write_target(paths.htb_work_dir(self.slug, cid), "")
                     if not moved:
                         self._worker_until[attempt_id] = self.clock() + time_limit
                         self._launches += 1

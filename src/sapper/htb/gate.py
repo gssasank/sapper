@@ -460,32 +460,33 @@ class Gate:
         except re.error:
             mismatch = True
         why = checks.sanity(full)
-        decoy, reject, hold_decoy = None, None, False
+        decoy, reject, hold_decoy, proven = None, None, False, None
         if why:
             reject = "sanity"
         else:
             decoy = checks.decoy(value, self.store.files_dir(attempt.challenge))
-            rule = self._decoy_rule(attempt.challenge) if decoy == "found" else "allow"
-            hold_decoy = rule == "hold"  # held for the owner whatever the transcript shows: neither rejected nor sent
-            if rule == "reject":
-                reject = "decoy"
-            elif not hold_decoy and not self._provenance(attempt, entry, value, read_at):
-                reject = "no_provenance"
+            if decoy != "found" or self._decoy_rule(attempt.challenge) == "allow":  # (a hold needs no provenance)
+                proven = self._provenance(attempt, entry, value, read_at)
+                if not proven:
+                    reject = "no_provenance"
         notes = []
         if mismatch:
             notes.append("does not match the flag pattern (logged only)")
-        if hold_decoy and not reject:
-            notes.append("decoy check: the string is in the provided files and the challenge is not known to be files "
-                         "only: held for the owner")
-        elif decoy == "found" and not reject:
-            notes.append("decoy check: the string is in the provided files (file-only challenge: allowed)")
-        elif decoy == "incomplete":
+        if decoy == "incomplete":
             notes.append("decoy check incomplete: an archive in the provided files could not be read fully")
         with self._lock:
             if (attempt.attempt_id, request_id) in self.fold.requests:
                 return 0
-            if decoy == "found" and reject in (None, "no_provenance") and self._decoy_rule(attempt.challenge) != "allow":
-                hold_decoy, reject = True, None  # the kind changed during the provenance wait: the owner decides
+            if decoy == "found":  # decided with the kind as it is now (it may have changed during the provenance wait)
+                rule = self._decoy_rule(attempt.challenge)
+                if rule == "reject":
+                    reject = "decoy"
+                elif rule == "hold" or proven is None:  # a hold, or allowed now but never checked for provenance
+                    hold_decoy, reject = True, None
+                    notes.append("decoy check: the string is in the provided files and the challenge is not known to "
+                                 "be files only: held for the owner")
+                elif not reject:
+                    notes.append("decoy check: the string is in the provided files (file-only challenge: allowed)")
             cid, aid = attempt.challenge, attempt.attempt_id
             record = {"flag_id": f"F{self.fold.next_n}", "challenge": cid, "attempt_id": aid,
                       "request_id": request_id, "instance_n": int(entry.get("instance_n") or attempt.instance_n),
