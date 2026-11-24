@@ -4593,23 +4593,26 @@ def test_digest_shows_solved_running_and_waiting_on_one_screen_redacted(env):
                        chains={**CHAINS, "idle": ["mythos-medium"]})
     env.add_htb(901, "Done One", "web", files=False, solves=50)  # first in the queue
     env.add_htb(902, "Busy One", "idle", files=False)
+    env.add_htb(903, "Kept Off", "idle", files=False, solves=1)
     c = env.serve()
     wait_for(lambda: c.gate.is_solved("done-one"), 30, "the solve")
+    assert env.call("hold", challenge="kept-off", reason="Opus said cyber, mythos notes")["ok"]
     active = running(c, "busy-one")
-    with open(active.run_dir / "agent" / "transcript.jsonl", "a") as log:  # two steps; one prints a flag shape
-        for command, output in (("nmap -p- target", "22/tcp open"), (f"echo {FLAG} # cyber", FLAG)):
+    with open(active.run_dir / "agent" / "transcript.jsonl", "a") as log:  # steps: a flag shape, then a note write
+        for command, output in ((f"echo {FLAG} HTB{{xy}} # cyber", FLAG), ("echo 'secret plan' >> NOTES.md", "")):
             log.write(json.dumps({"time": time.time(), "type": "command", "command": command}) + "\n")
             log.write(json.dumps({"time": time.time(), "type": "output", "text": output, "exit": 0}) + "\n")
     reply = env.call("digest", by="mcp")
     assert reply["ok"], reply
-    text = reply["message"]
+    text, data = reply["message"], reply["data"]
     lines = text.splitlines()
     assert lines[0].startswith(f"{EVENT} at ") and "queue running" in lines[0] and "provider block: switch" in lines[0]
-    assert "Solved 1 of 2: done-one (" in text and "Running busy-one on cc1-medium" in text
-    assert "nmap -p- target" in text and FLAG not in text and "echo [redacted]" in text  # a known flag: redacted
-    assert not any(w in text.lower() for w in ("mythos", "opus", "cyber"))
-    assert "Waiting for you:" in lines[-1]
-    data = reply["data"]
-    assert [s["challenge"] for s in data["solved"]] == ["done-one"] and data["running"][0]["lane"] == "cc1-medium"
+    assert lines[1].startswith("Waiting for you:") and "kept-off: held (by you; `unhold kept-off`)" in lines[1]
+    assert "Running busy-one on cc1-medium" in text and lines[-1].startswith("Solved 1 of 3: done-one (flag, ")
+    assert "echo [redacted] HTB{••••}" in text and "(writes or reads NOTES.md; not shown)" in text
+    blob = (text + json.dumps(data)).lower()
+    assert FLAG.lower() not in blob and "htb{xy}" not in blob and "secret plan" not in blob
+    assert not any(w in blob for w in ("mythos", "opus", "cyber"))
+    assert [x["challenge"] for x in data["solved"]] == ["done-one"] and data["running"][0]["lane"] == "cc1-medium"
     assert len(data["running"][0]["steps"]) == 2 and isinstance(data["read_at"], float)
     assert cli.main(["htb", "digest", "--event", EVENT]) == 0
