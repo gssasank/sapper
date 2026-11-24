@@ -87,7 +87,7 @@ def runtime_version(command: list[str] | None = None) -> str | None:
             return None
     with tempfile.TemporaryDirectory() as home:  # dsh refuses to start without an explicit DSH_HOME
         try:
-            done = subprocess.run([*command, "--version"], capture_output=True, text=True, timeout=60,
+            done = subprocess.run([*command, "--version"], capture_output=True, text=True, timeout=10,
                                   stdin=subprocess.DEVNULL, env={**os.environ, "DSH_HOME": home})
         except (OSError, subprocess.SubprocessError):
             return None

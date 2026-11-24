@@ -496,6 +496,20 @@ def test_the_freeze_records_the_bundled_runtime_not_the_dsh_on_path(tmp_path, mo
     assert evaluate.cli_version("deepseek") == "0.9.9-rc.1 (bundled runtime)"
 
 
+def test_the_freeze_reads_the_runtime_in_the_frozen_worktrees_environment(tmp_path, monkeypatch):
+    from sapper import evaluate
+
+    python = tmp_path / "code" / ".venv" / "bin" / "python"  # stands in for the frozen worktree's interpreter
+    python.parent.mkdir(parents=True)
+    python.write_text('#!/bin/sh\n[ "$3" = sapper.agents.deepseek:runtime_version ] && echo "1.0.0 (bundled runtime)"\n')
+    python.chmod(0o755)
+    monkeypatch.setattr(evaluate, "cli_version", lambda agent: f"{agent} from here")
+    assert evaluate.frozen_version(tmp_path / "code", "deepseek") == "1.0.0 (bundled runtime)"
+    assert evaluate.frozen_version(tmp_path / "code", "codex") == "codex from here"  # a program: probed as before
+    python.write_text("#!/bin/sh\nexit 1\n")
+    assert evaluate.frozen_version(tmp_path / "code", "deepseek") is None
+
+
 def test_an_attempt_on_the_bundled_runtime_reports_its_version_for_the_drift_check(tmp_path, fake, monkeypatch):
     import deepseek_harness_runtime
     from sapper import evaluate
