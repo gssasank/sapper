@@ -26,6 +26,20 @@ class KitSpec:
 
 
 @dataclass(frozen=True)
+class Account:
+    """The credential an attempt uses and whose limits it spends (``sapper.accounts``). Never holds a key's value."""
+    name: str                       # a public label, [a-z][a-z0-9-]*
+    kind: str                       # "subscription" | "api_key" | "none"
+    provider: str | None
+    key_file: Path | None = None    # a declared api_key account's key file; the adapter reads it
+    entry_sha256: str | None = None  # a declared account's entry in the accounts file; None for a built-in one
+
+    def record(self) -> dict:
+        """What an attempt record holds: never a key, never a path."""
+        return {"name": self.name, "kind": self.kind, "provider": self.provider}
+
+
+@dataclass(frozen=True)
 class AttemptSpec:
     attempt_id: str
     challenge: str            # challenge name
@@ -38,6 +52,7 @@ class AttemptSpec:
     env: dict[str, str] = field(default_factory=dict)  # added to the agent's environment
     kit: KitSpec | None = None  # the tool study only; None for every other attempt
     check_token: Path | None = None  # the set's check-token file, shown read-only in the view; None without a checker
+    account: Account | None = None   # the attempt's account (the runner always sets it)
 
 
 @dataclass

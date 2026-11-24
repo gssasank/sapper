@@ -96,6 +96,7 @@ def _watch(args) -> int:
 
 
 def _run(args) -> int:
+    from . import accounts
     from .runner import run_attempt
 
     if args.set == "ctftiny" and not args.extra:
@@ -111,7 +112,7 @@ def _run(args) -> int:
             raise ValueError(f"{args.prompt_note}: the prompt note is empty")
         extra = {**(extra or {}), "prompt_note": {"file": Path(args.prompt_note).name,
                                                  "sha256": hashlib.sha256(raw).hexdigest()}}
-    agent, model, effort, variant = args.agent, args.model, args.effort, None
+    agent, model, effort, variant, account = args.agent, args.model, args.effort, None, None
     kit, card_only = args.kit, args.card_only
     if (kit or card_only) and args.set != "tools":
         raise ValueError("--kit and --card-only are for the tool study (--set tools)")
@@ -132,6 +133,7 @@ def _run(args) -> int:
         if service_tier(lane):
             os.environ["SAPPER_CODEX_SERVICE_TIER"] = service_tier(lane)
         extra = {**(extra or {}), "lane_definition": args.lane}
+        account = accounts.for_lane(lane)
     elif not args.agent:
         raise ValueError("name an --agent or a --lane")
     time_limit = args.time_limit
@@ -140,7 +142,7 @@ def _run(args) -> int:
     study = {"kit": kit, "card_only": card_only} if args.set == "tools" else {}
     record = run_attempt(challenge=args.challenge, agent=agent, model=model, effort=effort,
                          time_limit_s=time_limit, set_name=args.set, extra=extra, prompt_note=note, prompt_variant=variant,
-                         runs_root=paths.runs_dir(args.set) / "extra" if args.extra else None, **study)
+                         runs_root=paths.runs_dir(args.set) / "extra" if args.extra else None, account=account, **study)
     result = record.get("result") or {}
     print(f"attempt   {record['attempt_id']}" + ("  (extra: outside every evaluation)" if args.extra else ""))
     if record.get("prompt_note"):

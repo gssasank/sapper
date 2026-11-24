@@ -388,6 +388,9 @@ def targets_for(agents: list[str] | None, lanes: list[str] | None, model: str | 
         missing = [name for name in lanes if name not in defined]
         if missing:
             raise ValueError(f"no lanes {missing} in {TOOLS_LANES_FILE}")
+        named = [name for name in lanes if "account" in defined[name]]
+        if named:  # a Target copies named fields and would drop the account
+            raise ValueError(f"lanes {named} name an account; sapper kits check runs built-in accounts only")
         return [Target(defined[n]["agent"], defined[n]["model"], defined[n]["effort"], defined[n]["env"], n) for n in lanes]
     kit_agents = [h.name for h in registry.harnesses() if h.mcp_names]  # the harnesses that take a kit's MCP server
     agents = agents or kit_agents

@@ -413,7 +413,7 @@ def load(path: Path | str | None = None, overrides: dict | None = None) -> Setti
     overrides = dict(overrides or {})
     data = _apply(data, overrides)
     try:
-        lanes = evaluate.load_lanes(source)
+        lanes = evaluate.load_lanes(source, accounts_allowed=False)
     except ValueError as error:
         raise ConfigError(str(error)) from None
     values = {}

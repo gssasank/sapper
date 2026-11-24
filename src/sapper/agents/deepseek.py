@@ -67,7 +67,7 @@ INFO = Harness(
     process_names=("dsh", "deepseek-harnes", "MainThread"),
     transcript="transcript.jsonl", conversation="sapper.conversation:deepseek", tool_records="tools.jsonl",
     login="sapper.doctor:deepseek_key_file",
-    credentials=(r"deepseek\.env",),
+    credentials=(r"deepseek\.env",), account=("api_key", "deepseek"),
     mcp_names="Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`.")
 
 

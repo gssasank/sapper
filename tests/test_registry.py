@@ -73,7 +73,8 @@ def _toy_adapter_module(program):
     module.read = read
     module.INFO = registry.Harness(name="toy", program=str(program), transcript="toy.jsonl",
                                    conversation=f"{module.__name__}:read",
-                                   credentials=(r"(?i)\.toyrc\b",))  # inline flags must not break the audit
+                                   credentials=(r"(?i)\.toyrc\b",),  # inline flags must not break the audit
+                                   account=("none", None))  # its built-in account (a lane names no other)
     return module
 
 
