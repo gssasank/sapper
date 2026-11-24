@@ -533,7 +533,6 @@ def build_row(ctx: _Ctx, c: dict) -> dict:
         "attempt_started_at": started, "attempt_deadline_at": _num(c.get("attempt_deadline_at")),
         "time_limit_s": _int(c.get("time_limit_s")), "last_activity_at": _past(c.get("last_activity_at"), now),
         "solved_at": solved_at, "solved_by": _str(c.get("solved_by")),
-        "challenge_kind": _str(c.get("kind")),  # files | instance | null ("kind" is the display tone above)
         "kind_label": "files only (guessed from HTB's reply)" if c.get("kind_source") == "inferred" else None,
         "solved_after_s": (solved_at - started) if solved_at is not None and started is not None
         and solved_at >= started else None,

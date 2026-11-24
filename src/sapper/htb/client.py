@@ -519,8 +519,8 @@ class Replies:
             f = self._fields("details", item)
             docker = _lookup(item, row["fields"]["has_container"])  # an explicit null, kept apart from a missing key
             machine = _lookup(item, row["fields"]["has_machine"]) if "has_machine" in row["fields"] else _MISSING
-            files_only = (docker is None and machine is not _MISSING and not isinstance(machine, (dict, list))
-                          and machine in (None, 0, False, "") and _yes_no(f.get("has_files")) is True)
+            empty_machine = machine is None or machine is False or machine == "" or (type(machine) is int and machine == 0)
+            files_only = docker is None and empty_machine and _yes_no(f.get("has_files")) is True
             out.append(Challenge(self._ident(f.get("htb_id")), self._text(f.get("name")), self._text(f.get("category")),
                                  self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
                                  _yes_no(f.get("has_container")), _yes_no(f.get("has_files")),

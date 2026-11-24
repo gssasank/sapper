@@ -386,6 +386,7 @@ const SapperPage = (() => {
     if (running) { parts.push(['run', dur(grow(row.run_s, delta))]); parts.push(['quiet', dur(grow(row.quiet_s, delta))]); }
     if (isNum(row.solved_after_s)) parts.push(['solved in', dur(row.solved_after_s)]);
     if (row.target) parts.push(['target', str(row.target)]);
+    if (row.kind_label) parts.push(['kind', str(row.kind_label)]);
     if (isNum(row.instance_n)) parts.push(['instance', String(row.instance_n)]);
     if (isNum(row.wrong_flags) && row.wrong_flags) parts.push(['wrong flags', String(row.wrong_flags), 'c-bad']);
     if (isNum(row.held_flags) && row.held_flags) parts.push(['held flags', String(row.held_flags), 'c-warn']);

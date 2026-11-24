@@ -10,8 +10,8 @@ socket thread. It is thread-safe; no lock is held during an HTB call or a proven
 ``intake.json``; a request id already folded is ignored; the challenge and attempt come from the ``Attempt``, never
 from the line). Each value is registered with the redactor and gets the next ``F<n>``; then, in order: **sanity** →
 ``rejected`` (``sanity``); **decoy** → ``rejected`` (``decoy``) on a challenge with a container (on a file-only
-challenge it is only logged; on one only inferred files only, ``kind`` source ``inferred``, it is ``held``
-``decoy_file_only`` for the owner after the other checks); **provenance** (retried for up to ``provenance_wait_s`` after the batch was read, for
+challenge the owner or HTB says is files only it is only logged; on one inferred files only, or of unknown kind, it is
+``held`` ``decoy_file_only`` for the owner, before the provenance check, and again at send time if the kind changed); **provenance** (retried for up to ``provenance_wait_s`` after the batch was read, for
 transcript flush lag) → ``rejected`` (``no_provenance``); **dedupe** on (challenge, exact value) against every earlier
 flag that was not rejected → ``duplicate``; challenge already solved (by a flag, or by the team:
 ``team_solved(challenge)``, the controller's record of HTB's team solves) →
@@ -148,6 +148,15 @@ class Gate:
         """Without a controller: the challenge record's container flag decides (instance, else files)."""
         record = self.store.challenge(challenge) or {}
         return ("instance" if record.get("has_container") else "files"), "htb"
+
+    def _decoy_rule(self, challenge: str) -> str:
+        """What a flag found in the challenge's own files gets: ``reject`` on an instance, ``allow`` on a challenge
+        the owner or HTB says is files only, else ``hold`` (files only only by inference, or the kind is unknown: a real
+        flag may sit in plain text in the files, a sample may too; the owner decides)."""
+        kind, source = self.kind(challenge)
+        if kind == "instance":
+            return "reject"
+        return "allow" if kind == "files" and source != "inferred" else "hold"
 
     def is_solved(self, challenge: str) -> bool:
         """Solved by one of our flags (``flags.jsonl``) or by the team (HTB's team solves, kept by the controller)."""
@@ -452,23 +461,22 @@ class Gate:
             mismatch = True
         why = checks.sanity(full)
         decoy, reject, hold_decoy = None, None, False
-        kind, kind_source = self.kind(attempt.challenge)
         if why:
             reject = "sanity"
         else:
             decoy = checks.decoy(value, self.store.files_dir(attempt.challenge))
-            # files only only by inference: a real flag may sit in plain text in the files, a sample may too; the owner
-            # decides (held), it is neither rejected nor sent
-            hold_decoy = decoy == "found" and kind == "files" and kind_source == "inferred"
-            if decoy == "found" and kind == "instance":
+            rule = self._decoy_rule(attempt.challenge) if decoy == "found" else "allow"
+            hold_decoy = rule == "hold"  # held for the owner whatever the transcript shows: neither rejected nor sent
+            if rule == "reject":
                 reject = "decoy"
-            elif not self._provenance(attempt, entry, value, read_at):
+            elif not hold_decoy and not self._provenance(attempt, entry, value, read_at):
                 reject = "no_provenance"
         notes = []
         if mismatch:
             notes.append("does not match the flag pattern (logged only)")
         if hold_decoy and not reject:
-            notes.append("decoy check: the string is in the provided files of a challenge inferred files only: held")
+            notes.append("decoy check: the string is in the provided files and the challenge is not known to be files "
+                         "only: held for the owner")
         elif decoy == "found" and not reject:
             notes.append("decoy check: the string is in the provided files (file-only challenge: allowed)")
         elif decoy == "incomplete":
@@ -518,6 +526,8 @@ class Gate:
         hold = self._hold_reason(challenge, override=bool(record.get("override")))
         if hold:
             return "held", hold
+        if record.get("decoy") == "found" and not record.get("override") and self._decoy_rule(challenge) != "allow":
+            return "held", "decoy_file_only"  # the kind changed since intake: the owner decides
         if int(record.get("instance_n") or 1) != self.store.current_instance(challenge) and not record.get(
                 "confirmed_stale"):
             return "held", "stale_instance"

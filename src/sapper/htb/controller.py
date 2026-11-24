@@ -2198,7 +2198,7 @@ class Controller:
                 suffix = re.sub(r"[^a-z0-9]", "", key.lower())[:8] or secrets.token_hex(2)
                 cid = next(c for c in (base, f"{base}-{suffix}", f"htb-{secrets.token_hex(3)}")
                            if c not in taken and ID_RE.fullmatch(c))
-                with self.lock:  # the row and its team solve together: the queue never sees it unsolved
+                with self.lock:  # the row with its kind facts and team solve: the queue never sees a partial record
                     self.store.add_challenge(cid, category=DEFAULT_CATEGORY, name=remote.name or cid,
                                              description=remote.description or "", htb_id=remote.htb_id, source="htb",
                                              has_container=bool(remote.has_container), points=remote.points,
@@ -2206,13 +2206,12 @@ class Controller:
                     seen = self._team_htb.get(str(remote.htb_id))  # any import's reply that listed it
                     if seen is not None:
                         self._note_team_solves([remote.htb_id], seen)  # imported already solved: never queued
-                if difficulty is not None:
-                    self.store.update_challenge(cid, htb_difficulty=difficulty)
-                self._refresh_difficulty(cid)
-                self._ledger("imported", challenge=cid, htb_id=remote.htb_id, has_files=bool(remote.has_files))
-                with self.lock:
+                    if difficulty is not None:
+                        self.store.update_challenge(cid, htb_difficulty=difficulty)
+                    self._refresh_difficulty(cid)
+                    self._ledger("imported", challenge=cid, htb_id=remote.htb_id, has_files=bool(remote.has_files))
                     self.imported[cid] = {"htb_id": remote.htb_id, "has_files": bool(remote.has_files)}
-                self._refresh_htb_flags(cid, remote, new=True)
+                    self._refresh_htb_flags(cid, remote, new=True)
                 taken.add(cid)
                 added.append(cid)
                 item = self.store.challenge(cid) or {}
@@ -3105,9 +3104,11 @@ class Controller:
                 if settings.ends_at is not None:
                     time_limit = max(1, min(time_limit, int(settings.ends_at - self.clock())))
                 with self.lock:  # the commit point: the target checked is still the challenge's target, in memory
-                    moved = needs and (not self.targets.get(cid)  # and in the TARGET file the worker reads
-                                       or (self.targets.get(cid), self.instances.get(cid)) != checked
-                                       or self._target_file(cid) != str(checked[0]).strip())
+                    needs_now = self._needs_target(cid)  # an owner `kind` may have changed since the check
+                    moved = needs_now and (not needs or checked is None  # no reach check was made for it
+                                           or not self.targets.get(cid)  # and in the TARGET file the worker reads
+                                           or (self.targets.get(cid), self.instances.get(cid)) != checked
+                                           or self._target_file(cid) != str(checked[0]).strip())
                     if not moved:
                         self._worker_until[attempt_id] = self.clock() + time_limit
                         self._launches += 1
