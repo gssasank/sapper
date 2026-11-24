@@ -30,6 +30,7 @@ from typing import Any
 
 from sapper import prices, sandbox
 from sapper.agents.base import AttemptResult, AttemptSpec, EndReason
+from sapper.agents.registry import Harness
 from sapper.agents.claude import suspected_refusal
 
 DEFAULT_MODEL = "deepseek-flash"  # owner's decision (2026-11-10): the latest flash model only
@@ -57,6 +58,14 @@ MCP_CLIENT = "@deepseek-ai/dsh-mcp-client"  # dsh's bundled MCP client plugin, o
 KILL_GRACE_S = 5.0  # SIGTERM, then SIGKILL this long after
 DRAIN_S = 2.0  # how long to wait for the SDK to drain after a kill
 POLL_S = 0.1
+
+
+INFO = Harness(
+    name="deepseek", program="dsh", process_names=("dsh", "deepseek-harnes", "MainThread"),
+    conversation="sapper.conversation:deepseek", login="sapper.doctor:deepseek_key_file",
+    credentials=(r"deepseek\.env",),
+    mcp_names="Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`.")
+
 
 
 def make_adapter() -> DeepSeekAdapter:

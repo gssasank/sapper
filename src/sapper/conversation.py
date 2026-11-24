@@ -370,10 +370,11 @@ def deepseek(agent_dir: Path, prompt: str | None) -> tuple[list[dict], dict]:
     return _finish(steps), info
 
 
-READERS = {"claude": claude, "codex": codex, "deepseek": deepseek}
-
-
 def read(run_dir: Path, agent: str, prompt: str | None) -> tuple[list[dict], dict]:
-    """``(steps, info)`` for one attempt; ``([], {})`` for an agent without a reader (e.g. ``fake``)."""
-    reader = READERS.get(agent)
+    """``(steps, info)`` for one attempt, from the harness's reader (``INFO.conversation``, e.g. ``claude`` above);
+    ``([], {})`` for an agent without one (e.g. ``fake``)."""
+    from .agents import registry
+
+    info = registry.get(agent)
+    reader = registry.resolve(info.conversation) if info and info.conversation else None
     return reader(run_dir / "agent", prompt) if reader else ([], {})

@@ -29,17 +29,27 @@ import uuid
 from pathlib import Path
 
 from . import paths, submit
+from .agents import registry
 from .runner import mem_available_bytes
 
-VENDORS = {  # agent -> (CLI, login status command)
-    "claude": ("claude", ["claude", "auth", "status"]),
-    "codex": ("codex", ["codex", "login", "status"]),
-    "deepseek": ("dsh", None),
-}
 DEEPSEEK_KEY = Path(os.environ.get("SAPPER_DEEPSEEK_KEY_FILE", Path.home() / ".config/sapper/deepseek.env"))
 MIN_AVAILABLE_GB = 8
 MIN_HOST_FREE_GB = 30
 HOST_DRIVE = "/mnt/c"
+
+
+def _vendors() -> list[tuple[str, str, tuple[str, ...] | str | None]]:
+    """(agent, program, login check) for each harness with a program (sapper.agents.registry)."""
+    return [(h.name, h.program, h.login) for h in registry.harnesses() if h.program]
+
+
+def deepseek_key_file() -> tuple[str, bool, str]:
+    """DeepSeek's readiness check (its INFO.login): the key file exists with mode 0600."""
+    try:
+        mode = stat.S_IMODE(DEEPSEEK_KEY.stat().st_mode)
+    except OSError:
+        return "key file present", False, f"{DEEPSEEK_KEY} missing"
+    return "key file mode 0600", mode == 0o600, f"{DEEPSEEK_KEY} mode {mode:o}"
 
 
 def _run(command: list[str], timeout: float = 30, env: dict | None = None) -> tuple[int, str]:
@@ -151,7 +161,7 @@ def checks(selected: str | None = None, set_name: str | None = None) -> list[tup
         add("fail", f"{paths.data_dir()} writable", type(error).__name__)
 
     working = []
-    for agent, (cli, login) in VENDORS.items():
+    for agent, cli, login in _vendors():
         required = agent == selected
         missing = "fail" if required else "warn"
         if shutil.which(cli) is None:
@@ -161,19 +171,14 @@ def checks(selected: str | None = None, set_name: str | None = None) -> list[tup
             code, version = _run([cli, "--version"], env={**os.environ, "DSH_HOME": home})
         add("pass" if code == 0 else missing, f"{agent}: {cli} present", version)
         ok = code == 0
-        if login:
-            status = _status_only(login)
+        if isinstance(login, tuple):
+            status = _status_only(list(login))
             add("pass" if status == 0 else missing, f"{agent}: logged in", f"exit {status}")
             ok = ok and status == 0
-        else:
-            try:
-                mode = stat.S_IMODE(DEEPSEEK_KEY.stat().st_mode)
-                good = mode == 0o600
-                add("pass" if good else missing, f"{agent}: key file mode 0600", f"{DEEPSEEK_KEY} mode {mode:o}")
-                ok = ok and good
-            except OSError:
-                add(missing, f"{agent}: key file present", f"{DEEPSEEK_KEY} missing")
-                ok = False
+        elif login:
+            name, good, detail = registry.resolve(login)()
+            add("pass" if good else missing, f"{agent}: {name}", detail)
+            ok = ok and good
         if ok:
             working.append(agent)
     if not working:
@@ -232,8 +237,8 @@ def main(selected: str | None = None, set_name: str | None = None, with_kits: bo
     if with_kits:  # one forced call per harness x kit, for the harnesses that passed above
         from .kitcheck import doctor_rows
 
-        ready = [agent for agent in VENDORS if any(level == "pass" and name == f"{agent}: {VENDORS[agent][0]} present"
-                                                   for level, name, _ in results)]
+        ready = [agent for agent, cli, _ in _vendors() if any(level == "pass" and name == f"{agent}: {cli} present"
+                                                               for level, name, _ in results)]
         results += doctor_rows([agent for agent in ready if agent == selected or selected is None])
     for level, name, detail in results:
         print(f"{level.upper():5} {name}" + (f"  ({detail})" if detail else ""))

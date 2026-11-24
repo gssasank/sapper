@@ -28,6 +28,7 @@ from typing import Any, Callable
 
 from sapper import prices, sandbox
 from sapper.agents.base import Adapter, AttemptResult, AttemptSpec, EndReason, is_placeholder_model
+from sapper.agents.registry import Harness
 
 KILL_GRACE_S = 5.0    # SIGTERM, then SIGKILL this long after
 DRAIN_TIMEOUT_S = 2.0  # how long to wait for stdout to reach EOF after the kill
@@ -723,6 +724,15 @@ class ClaudeAdapter:
             model_resolved=stream.model_resolved(), refused=refused, refused_evidence=evidence,
             infra_retry_s=round(stream.infra_retry_s, 3),
             **prices.usage_fields(by_model, usage_complete and complete, usage_source))
+
+
+INFO = Harness(
+    name="claude", program="claude", process_names=("claude",), conversation="sapper.conversation:claude",
+    login=("claude", "auth", "status"), credentials=(r"\.claude(/|\b)",),
+    mcp_names=("Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`. If they are "
+               "listed only by name, load them first with ToolSearch, query "
+               "`select:mcp__pwndbg__load_executable,mcp__pwndbg__breakpoint_set,mcp__pwndbg__debug_run,mcp__pwndbg__context`."))
+
 
 
 def make_adapter() -> Adapter:

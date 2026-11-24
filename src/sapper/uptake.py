@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import kits, paths, runner
+from .agents import registry
 
 STUDY_FILE = kits.KITS_DIR / "uptake" / "study.toml"
 CRYPTO_TARGETS = ("rsa-try", "RsaCtfTool", "sage")
@@ -47,15 +48,9 @@ OK_EXITS = {"rsa-try": (0, 1)}  # rsa-try exits 1 when it ran and no attack work
 MCP_FAILURE = re.compile(r"No such file or directory|No executable file|No symbol table|No symbol \S+ in current context|"
                          r"file format not recognized|not in executable format|There is no file loaded|"
                          r"The program is not being run|Cannot access memory|not found|^\s*error", re.I | re.M)
-# How each harness names the pwndbg MCP tools (for the directive card's `{mcp_names}`), checked 2026-11-12.
-MCP_NAMES = {
-    "claude": ("Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`. If they are "
-               "listed only by name, load them first with ToolSearch, query "
-               "`select:mcp__pwndbg__load_executable,mcp__pwndbg__breakpoint_set,mcp__pwndbg__debug_run,mcp__pwndbg__context`."),
-    "codex": ("Its tools are in the `mcp__pwndbg` namespace, for example `mcp__pwndbg.load_executable`. If they are not "
-              "in your direct tool list, find them in ALL_TOOLS (your tool search) and call them from there."),
-    "deepseek": "Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`.",
-}
+# How each harness names the pwndbg MCP tools (for the directive card's `{mcp_names}`), checked 2026-11-12:
+# each adapter's INFO.mcp_names (sapper.agents.registry).
+MCP_NAMES = {h.name: h.mcp_names for h in registry.harnesses() if h.mcp_names}
 
 
 def load_study(path: Path = STUDY_FILE) -> dict:

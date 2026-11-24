@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from sapper import evaluate, report
+from sapper.agents import registry
 from sapper.evaluate import is_done
 
 
@@ -195,7 +196,7 @@ def test_lanes_file_is_valid():
     assert {"opus-high", "sol-cyber-high", "flash-max", "opus-medium", "daybreak-blue-high", "mythos-high",
             "mythos-medium"} <= set(lanes)
     assert list(lanes)[-2:] == ["mythos-high", "mythos-medium"]  # the Mythos lanes run last
-    assert {lane["agent"] for lane in lanes.values()} <= set(evaluate.SLOT_CPUS)
+    assert {lane["agent"] for lane in lanes.values()} <= {h.name for h in registry.harnesses()}
 
 
 def test_slots_group_lanes_by_vendor():

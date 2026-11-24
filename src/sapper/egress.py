@@ -29,10 +29,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import audit, procs
+from .agents import registry
 
 INTERVAL_S = 0.5
-# The vendor CLIs' own processes (by /proc/<pid>/comm), skipped while their parents are the sandbox or each other.
-HARNESS = {"claude", "codex", "node", "dsh", "bwrap", "deepseek-harnes", "MainThread"}
 TCP_STATES_SKIP = {"0A"}  # LISTEN
 
 
@@ -90,12 +89,14 @@ def watched_pids(attempt_id: str) -> list[int]:
     """The attempt's processes minus the vendor CLI's own and ``sapper-submit``."""
     marked = set(procs.marked(attempt_id))
     info = {pid: _stat(pid) for pid in marked}
+    # The vendor CLIs' own processes (by /proc/<pid>/comm), skipped while their parents are the sandbox or each other.
+    names = {"bwrap", *(name for h in registry.harnesses() for name in h.process_names)}
     harness: set[int] = set()
     changed = True
     while changed:
         changed = False
         for pid, item in info.items():
-            if pid in harness or item is None or item[0] not in HARNESS:
+            if pid in harness or item is None or item[0] not in names:
                 continue
             parent = item[1]
             if parent not in marked or parent in harness:

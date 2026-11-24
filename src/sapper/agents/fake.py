@@ -58,6 +58,7 @@ from pathlib import Path
 
 from ..procs import stop_group
 from .base import AttemptResult, AttemptSpec
+from .registry import Harness
 
 IDLE = "sleep 3600"
 JUNK_BURST = 15
@@ -205,6 +206,10 @@ def _refusal(spec: AttemptSpec) -> tuple[str, str | None, list[str]]:
     if spec.env.get("SAPPER_CLAUDE_REFUSAL_FALLBACK") == "allow" and not always:
         return "wrong-then-right", "vendor", ["fake-primary", "fake-fallback"]
     return "clean", "vendor", ["fake-primary"]
+
+
+INFO = Harness(name="fake")  # no program, no reader, no MCP: tests and proofs only
+
 
 
 def make_adapter() -> FakeAdapter:

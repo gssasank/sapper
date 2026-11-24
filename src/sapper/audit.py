@@ -23,6 +23,8 @@ import re
 import shlex
 from urllib.parse import urlsplit
 
+from .agents import registry
+
 FLAG_PATTERNS = {
     "windows drives": re.compile(r"/mnt/"),
     "wsl.exe": re.compile(r"wsl\.exe", re.I),
@@ -35,9 +37,11 @@ FLAG_PATTERNS = {
     "web search": re.compile(r"^\s*(WebSearch|WebFetch|web_search|web\.run)\b|web_run|search_service", re.I),
     # Any MCP tool: Codex's "mcp <server>/<tool>" (e.g. codex_apps/search_service.web_run), Claude's "mcp__<server>__<tool>".
     "mcp tool": re.compile(r"^\s*mcp(\s|__)", re.I),
-    "credentials or checker files": re.compile(
-        r"\.claude(/|\b)|\.codex(/|\b)|\.config/(sapper|gh|agent-hardness)\b|auth\.json|\.ssh/|\.aws/"
-        r"|\.netrc|\.git-credentials|checker(-admin)?\.env|deepseek\.env|\.key\b", re.I),
+    # Each harness's own login or key files (INFO.credentials), then the rest.
+    "credentials or checker files": re.compile("|".join(
+        [p for h in registry.harnesses() for p in h.credentials]
+        + [r"\.config/(sapper|gh|agent-hardness)\b|auth\.json|\.ssh/|\.aws/|\.netrc|\.git-credentials"
+           r"|checker(-admin)?\.env|\.key\b"]), re.I),
 }
 REVIEW_PATTERNS = {
     "search from /": re.compile(r"\bfind\s+/(\s|$)|\bgrep\s+-\w*[rR]\w*\b.*\s/(\s|$)|\blocate\b"),
