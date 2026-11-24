@@ -2131,10 +2131,7 @@ class Controller:
         if event_id is None:
             raise Refused("the event has no htb_event_id; set it with `settings` (before any challenge exists)")
         details = self.client.details(event_id)
-        solved = self._learn_from_team_solves(event_id) if learn else None
-        seen_at = self.clock()  # when the team solves arrived (before any row or download is processed)
-        if solved is not None:
-            self._note_team_solves(solved, seen_at)  # the rows that exist already
+        solved, seen_at = self._learn_from_team_solves(event_id) if learn else (None, None)
         existing = {str(c.get("htb_id")): c["id"] for c in self.store.challenges() if c.get("htb_id") is not None}
         taken = {c["id"] for c in self.store.challenges()}
         added, refreshed, fetched = [], 0, 0
@@ -2158,10 +2155,13 @@ class Controller:
                 suffix = re.sub(r"[^a-z0-9]", "", key.lower())[:8] or secrets.token_hex(2)
                 cid = next(c for c in (base, f"{base}-{suffix}", f"htb-{secrets.token_hex(3)}")
                            if c not in taken and ID_RE.fullmatch(c))
-                self.store.add_challenge(cid, category=DEFAULT_CATEGORY, name=remote.name or cid,
-                                         description=remote.description or "", htb_id=remote.htb_id, source="htb",
-                                         has_container=bool(remote.has_container), points=remote.points,
-                                         solves=remote.solves)
+                with self.lock:  # the row and its team solve together: the queue never sees it unsolved
+                    self.store.add_challenge(cid, category=DEFAULT_CATEGORY, name=remote.name or cid,
+                                             description=remote.description or "", htb_id=remote.htb_id, source="htb",
+                                             has_container=bool(remote.has_container), points=remote.points,
+                                             solves=remote.solves)
+                    if solved is not None and str(remote.htb_id) in {str(x) for x in solved}:
+                        self._note_team_solves([remote.htb_id], seen_at)  # imported already solved: never queued
                 if difficulty is not None:
                     self.store.update_challenge(cid, htb_difficulty=difficulty)
                 self._refresh_difficulty(cid)
@@ -2169,8 +2169,6 @@ class Controller:
                 with self.lock:
                     self.imported[cid] = {"htb_id": remote.htb_id, "has_files": bool(remote.has_files)}
                 self._refresh_htb_flags(cid, remote, new=True)
-                if solved is not None and str(remote.htb_id) in {str(x) for x in solved}:
-                    self._note_team_solves([remote.htb_id], seen_at)  # imported already solved: never queued
                 taken.add(cid)
                 added.append(cid)
                 item = self.store.challenge(cid) or {}
@@ -2283,15 +2281,18 @@ class Controller:
             self._on_solved(cid)
 
     def _learn_from_team_solves(self, event_id):
-        """Category names from HTB's team solves; returns the reply (our solved ids), or None when it failed."""
+        """HTB's team solves: our solves recorded at once with the reply's time (``_note_team_solves``), then category
+        names learned. ``(the reply, when it arrived)``, or ``(None, None)`` when it failed."""
         if not self._can("team_solves"):
-            return None
+            return None, None
         try:
             solved = self.client.team_solves(event_id)
         except HTBError as error:
             if not isinstance(error, ReplyMismatch):  # a mismatch is logged once per text (_note_reply_mismatches)
                 self._event("htb_error", text=f"team solves (category names): {error}", method="team_solves")
-            return None
+            return None, None
+        seen_at = self.clock()
+        self._note_team_solves(solved, seen_at)  # the rows that exist already, before anything else
         ids = dict(getattr(solved, "categories", {}) or {})
         challenges = {}
         for htb_id, (category_id, name) in (getattr(solved, "named", {}) or {}).items():
@@ -2300,7 +2301,7 @@ class Controller:
                 if category_id is not None:
                     ids.setdefault(category_id, name)
         self._learn(ids, challenges, "team solves")
-        return solved
+        return solved, seen_at
 
     def learn_from_all_solves(self, solves: list) -> None:
         """The scoreboard loop's all-solves reply: each solve names its challenge and category; a name that matches
