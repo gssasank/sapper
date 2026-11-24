@@ -3,7 +3,10 @@
 ``load()`` validates the file. A structural error raises ``ValueError``; a bad submit verdict rule (unanchored, has a
 wildcard, does not compile, misses its own examples, matches the other rule's or an ``unknown_examples`` entry)
 disables ``submit`` only. ``correct_when`` is required; ``incorrect_when`` (with ``incorrect_examples``) is optional:
-without it no reply is ever ``incorrect`` (it stays unknown, reconciled through team solves). ``check(mapping, tools)``
+without it no reply is ever ``incorrect`` (it stays unknown, reconciled through team solves). A structured reply is
+judged only in the recorded shape (``shape_keys``: exactly these keys; ``shape_message``: the text the rules judge;
+``shape_number``: a number, never a boolean); any other object stays unknown. Every example is run through the same
+parser the client uses (``judge``), JSON examples parsed first. ``check(mapping, tools)``
 compares the rows with a ``tools/list`` result: a tool that is absent, or whose input schema lacks an argument we send
 or requires one we do not, disables that method with ``mapping mismatch: <method> → <tool>: <what>``. Nothing guesses.
 
@@ -15,6 +18,8 @@ A row's ``convert`` table names how a field becomes a yes/no (``CONVERSIONS``); 
 
 from __future__ import annotations
 
+import json
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -80,8 +85,72 @@ def _wildcard(rule: str) -> bool:
     return False
 
 
+def _shape_problem(row: dict) -> str | None:
+    keys = row.get("shape_keys")
+    if keys is None and row.get("shape_message") is None and row.get("shape_number") is None:
+        return None
+    if (not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys)
+            or len(set(keys)) != len(keys) or row.get("shape_message") not in keys
+            or row.get("shape_number") not in keys or row.get("shape_message") == row.get("shape_number")):
+        return "shape_keys needs distinct key names that include shape_message and shape_number"
+    return None
+
+
+def message_of(row: dict, payload, text: str) -> str | None:
+    """The reply text the verdict rules judge, or None when the reply cannot be judged. With ``shape_keys``, an object
+    counts only if its keys are exactly those, its ``shape_message`` is a string and its ``shape_number`` a finite
+    number (not a boolean); any other object is None. Without it: the ``message_key`` value if it is a string, else the
+    whole text. A JSON string counts as its value."""
+    if isinstance(payload, dict):
+        keys = row.get("shape_keys")
+        if keys:
+            if set(payload) != set(keys):
+                return None
+            number = payload.get(row["shape_number"])
+            if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number):
+                return None
+            message = payload.get(row["shape_message"])
+            return message if isinstance(message, str) else None
+        message = get(payload, row["message_key"]) if row.get("message_key") else None
+        return message if isinstance(message, str) else text
+    return payload if isinstance(payload, str) else text
+
+
+def judge(row: dict, correct_re, incorrect_re, payload, text: str, mask=lambda value: value) -> str | None:
+    """``correct`` / ``incorrect`` on an unambiguous match of the submit row's rules (a typed status key first, else
+    the whole-message rules over ``message_of``), with ``mask`` applied to the judged text first; else None."""
+    key = row.get("status_key")
+    if key and isinstance(payload, dict) and get(payload, key) is not None:
+        value = get(payload, key)
+        if isinstance(value, bool):
+            return "correct" if value else "incorrect"
+        value = mask(str(value)).strip().lower()
+        good = value in {str(v).lower() for v in row.get("correct_values", [])}
+        bad = value in {str(v).lower() for v in row.get("incorrect_values", [])}
+        return "correct" if good and not bad else "incorrect" if bad and not good else None
+    if correct_re is None:
+        return None
+    message = message_of(row, payload, text)
+    if message is None:
+        return None
+    message = mask(message)
+    good = bool(correct_re.fullmatch(message))
+    bad = bool(incorrect_re is not None and incorrect_re.fullmatch(message))
+    return "correct" if good and not bad else "incorrect" if bad and not good else None
+
+
+def _example(example: str):
+    """An example as the client would parse a one-text reply: its JSON value if it is JSON, else the text."""
+    try:
+        return json.loads(example)
+    except ValueError:
+        return example
+
+
 def _verdict_rules(row: dict) -> tuple[re.Pattern | None, re.Pattern | None, str | None]:
     """The compiled verdict rules, or the reason submit is disabled."""
+    if shape := _shape_problem(row):
+        return None, None, shape
     key = row.get("status_key")
     if key is not None:
         good = {str(v).lower() for v in row.get("correct_values", [])}
@@ -108,18 +177,26 @@ def _verdict_rules(row: dict) -> tuple[re.Pattern | None, re.Pattern | None, str
     good_examples, bad_examples = row.get("correct_examples", []), row.get("incorrect_examples", [])
     if not good_examples or ("incorrect_when" in compiled) != bool(bad_examples):
         return None, None, "correct_examples are needed, and incorrect_examples exactly when incorrect_when is set"
+    def text(example):  # the text the rules see for this example (None: an object that cannot be judged)
+        return message_of(row, _example(example), example)
+
     for name, own, other in (("correct_when", good_examples, bad_examples),
                              ("incorrect_when", bad_examples, good_examples)):
         rule = compiled.get(name)
         if rule is None:
             continue
-        if missed := [e for e in own if not rule.fullmatch(e)]:
+        if missed := [e for e in own if text(e) is None or not rule.fullmatch(text(e))]:
             return None, None, f"{name} does not match its own example {missed[0]!r}"
-        if hit := [e for e in other if rule.fullmatch(e)]:
+        if hit := [e for e in other if text(e) is not None and rule.fullmatch(text(e))]:
             return None, None, f"{name} also matches the other rule's example {hit[0]!r}"
-        if hit := [e for e in row.get("unknown_examples", []) if rule.fullmatch(e)]:
+        if hit := [e for e in row.get("unknown_examples", []) if text(e) is not None and rule.fullmatch(text(e))]:
             return None, None, f"{name} matches the unknown example {hit[0]!r}"
-    return compiled["correct_when"], compiled.get("incorrect_when"), None
+    good, bad = compiled["correct_when"], compiled.get("incorrect_when")
+    for examples, expected in ((good_examples, "correct"), (bad_examples, "incorrect"),
+                               (row.get("unknown_examples", []), None)):  # the client's own parser agrees
+        if wrong := [e for e in examples if judge(row, good, bad, _example(e), e) != expected]:
+            return None, None, f"the example {wrong[0]!r} is not judged {expected or 'unknown'}"
+    return good, bad, None
 
 
 def load(path: Path | None = None) -> Mapping:

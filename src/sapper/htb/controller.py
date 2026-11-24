@@ -177,7 +177,8 @@ that never got an instance; one written while a start is pending marks that star
 ``container_observed``
 {challenge, state, target, running, instance_n} (HTB's state word, e.g. ``ready``; ``running`` decides), ``instance`` {challenge, instance_n, target} (``Store.set_instance``),
 ``target_cleared`` {challenge}, ``queue`` {action, challenge} (``resume`` also ends a ``halt``), ``halt`` {by},
-``hold`` {challenge, reason, by}, ``unhold`` {challenge, by}, ``imported`` {challenge, htb_id, has_files} (again when
+``hold`` {challenge, reason, by}, ``unhold`` {challenge, by}, ``team_solved`` {challenge, htb_id, seen_at} (the first
+time HTB's team solves list it; never removed), ``imported`` {challenge, htb_id, has_files} (again when
 HTB's files flag changes; the last one counts), ``category_set`` {challenge, category (null = auto)},
 ``downloaded`` {challenge, files}, ``files_copied`` {challenge, files}. ``commands.jsonl``: per command {id, op,
 args_sha256, by, received_at}, then {id, ack, done_at} (never the arguments; read-only ops log only ok and message).
@@ -461,6 +462,7 @@ class Controller:
         self.start_gate = False                     # queue.start_paused: nothing acts after this launch until resume
         self._owner_go: set[str] = set()            # challenges the owner started while the start gate was closed
         self.held: dict[str, str | None] = {}       # the owner's `hold` (ledger): challenge -> reason
+        self.team_solved: dict[str, float] = {}     # challenge -> when HTB's team solves first listed it (ledger)
         try:
             self.redactor = Redactor()
             install_redaction(self.redactor)
@@ -472,7 +474,8 @@ class Controller:
             self.client = client if client is not None else self._make_client()
             self._check_client()
             self.gate = Gate(self.store, self.client, redactor=self.redactor, on_solved=self._on_solved,
-                             on_hold=self._on_gate, paused=self._gated, clock=clock, **(gate_options or {}))
+                             on_hold=self._on_gate, paused=self._gated, team_solved=self.team_solved.get,
+                             saw_team_solves=self._note_team_solves, clock=clock, **(gate_options or {}))
         except BaseException:
             self._release_lock()
             raise
@@ -856,6 +859,8 @@ class Controller:
                     self.container_open[cid] = {**self.container_open[cid], "owed": True}
             elif kind == "halt":
                 self.halted, self.paused = True, True
+            elif kind == "team_solved":
+                self.team_solved.setdefault(cid, float(line.get("seen_at") or line.get("at") or 0))
             elif kind == "hold":
                 self.held[cid] = line.get("reason")
             elif kind == "unhold":
@@ -2247,6 +2252,26 @@ class Controller:
             if item.get("source") == "htb":
                 self._refresh_category(item["id"])
 
+    def _note_team_solves(self, htb_ids) -> None:
+        """HTB's team solves (any reader: the import, the gate's reconcile): a challenge listed for the first time gets a
+        ``team_solved`` ledger line {challenge, htb_id, seen_at}, never removed (a stale reply cannot undo a solve), and
+        counts as solved from then on (``Gate.is_solved``): the queue skips it, a running turn on it stops."""
+        wanted = {str(x) for x in htb_ids}
+        new = []
+        for item in self.store.challenges():
+            htb_id = item.get("htb_id")
+            if htb_id is None or str(htb_id) not in wanted:
+                continue
+            with self.lock:
+                if item["id"] in self.team_solved:
+                    continue
+                self.team_solved[item["id"]] = seen = self.clock()
+            self._ledger("team_solved", challenge=item["id"], htb_id=htb_id, seen_at=seen)
+            new.append(item["id"])
+        for cid in new:
+            self._event("team_solved", challenge=cid, text=f"{cid}: HTB lists it among our team's solves")
+            self._on_solved(cid)
+
     def _learn_from_team_solves(self, event_id) -> None:
         if not self._can("team_solves"):
             return
@@ -2256,6 +2281,7 @@ class Controller:
             if not isinstance(error, ReplyMismatch):  # a mismatch is logged once per text (_note_reply_mismatches)
                 self._event("htb_error", text=f"team solves (category names): {error}", method="team_solves")
             return
+        self._note_team_solves(solved)
         ids = dict(getattr(solved, "categories", {}) or {})
         challenges = {}
         for htb_id, (category_id, name) in (getattr(solved, "named", {}) or {}).items():
@@ -3104,7 +3130,8 @@ class Controller:
                     "eligible": row["eligible"], "skip_reason": row["skip_reason"],
                     "target_ok": probe.get("ok"), "target_checked_at": probe.get("checked_at"),
                     "difficulty": difficulty, "difficulty_source": difficulty_source,
-                    "box_extensions": turn.extensions if turn else 0, "parallel": parallel}
+                    "box_extensions": turn.extensions if turn else 0, "parallel": parallel,
+                    "team_solved_at": self.team_solved.get(cid)}
             vendors = {}
             for agent, cooldown in self.cooldowns.items():
                 if cooldown["until"] > now:

@@ -515,7 +515,9 @@ class Store:
         limited_until, since, challenge}}, ``queue`` {state, pinned, current, box_deadline_at, next}, ``challenges``
         {id: {state, lane, attempt_id, attempt_n, instance_n, resumes, turns, time_limit_s, attempt_started_at,
         attempt_deadline_at, last_activity_at, retry_after, target, last_note, last_end, eligible, skip_reason,
-        target_ok, target_checked_at, difficulty, difficulty_source, box_extensions, parallel}}. Without them a row's
+        target_ok, target_checked_at, difficulty, difficulty_source, box_extensions, parallel, team_solved_at}}. A row
+        is solved by one of our flags (``solved_by`` "flag") or, when HTB's team solves listed it (``team_solved_at``),
+        by the team (``solved_by`` "team", ``solved_at`` = when that was first seen). Without them a row's
         difficulty is the challenge record's (else ``default_difficulty``, source ``default``), ``box_extensions`` 0
         and ``parallel`` false. Each row's ``lane`` (the internal id) has its display name in ``lane_display``, and the
         top-level ``lanes`` lists every lane of the settings as {id, display, agent} (no model id)."""
@@ -546,7 +548,9 @@ class Store:
             live = live_all.get(cid) or {}
             wrong = fold.wrong.get(cid, 0)
             turns = int(live.get("turns") or 0)
-            if cid in fold.solved:
+            team_at = live.get("team_solved_at")
+            solved_by = "flag" if cid in fold.solved else "team" if team_at is not None else None
+            if solved_by:
                 state = "solved"
             elif wrong >= settings.wrong_cap:
                 state = "on_hold"
@@ -563,7 +567,8 @@ class Store:
                    "time_limit_s": int(live.get("time_limit_s") or settings.queue.time_box_s),
                    "attempt_started_at": live.get("attempt_started_at"),
                    "attempt_deadline_at": live.get("attempt_deadline_at"),
-                   "last_activity_at": live.get("last_activity_at"), "solved_at": fold.solved.get(cid),
+                   "last_activity_at": live.get("last_activity_at"),
+                   "solved_at": fold.solved.get(cid) if solved_by == "flag" else team_at, "solved_by": solved_by,
                    "retry_after": live.get("retry_after"), "target": live.get("target"),
                    "auto_submit": settings.submit_mode == "auto" and client_ok and hold is None,
                    "hold_reason": hold, "turns": turns, "solves": item.get("solves"), "points": item.get("points"),

@@ -12,7 +12,9 @@ from the line). Each value is registered with the redactor and gets the next ``F
 ``rejected`` (``sanity``); **decoy** → ``rejected`` (``decoy``) on a challenge with a container (on a file-only
 challenge it is only logged); **provenance** (retried for up to ``provenance_wait_s`` after the batch was read, for
 transcript flush lag) → ``rejected`` (``no_provenance``); **dedupe** on (challenge, exact value) against every earlier
-flag that was not rejected → ``duplicate``; challenge already solved → ``superseded``; the per-attempt cap →
+flag that was not rejected → ``duplicate``; challenge already solved (by a flag, or by the team:
+``team_solved(challenge)``, the controller's record of HTB's team solves) →
+``superseded`` (reason ``team_solved`` when only the team solved it); the per-attempt cap →
 ``held`` (``candidate_cap``); wrong count at ``wrong_cap``, the controller's start gate (``paused(challenge)``: after a
 launch with ``queue.start_paused`` or a ``halt``, until ``queue resume``), manual mode, or no usable client / no HTB id
 → ``held`` (``wrong_cap`` | ``paused`` | ``manual_mode`` | ``client_unavailable``); else ``queued``. A value that does not match
@@ -32,7 +34,9 @@ not before a ``retry_after``; the oldest queued flag (owner-approved ones first)
 supersedes its other queued flags; ``incorrect`` counts, and at ``wrong_cap`` calls ``on_hold`` and holds its queued
 flags; ``not_sent`` goes back to ``queued`` (at most 3 tries, then ``held`` ``client_unavailable``), never counted;
 ``unknown`` is never counted: ``team_solves`` is asked at once and again ``reconcile_s`` later (in later ticks);
-solved → ``correct``; unsolved after ``no_reply`` → one automatic resend; anything else → ``held`` (``unknown``).
+solved → ``correct`` only if that team solve was first seen after the flag was sent and no later flag of the challenge
+was sent (else ``superseded``, reason ``team_solved``: the team solved it, this flag is not confirmed; this is safe
+only while the controller is the team's only submitter); unsolved after ``no_reply`` → one automatic resend; anything else → ``held`` (``unknown``).
 Concurrent ticks are safe: the send is reserved under the lock (``_in_flight`` and the fsynced ``sending`` line are set
 in one critical section, so a second tick sees a send in flight and the flag is no longer ``queued``), and the unknown
 flags a tick reconciles are reserved too (another tick skips them; an answer is applied only to the exact record it
@@ -94,11 +98,13 @@ class Attempt:
 
 class Gate:
     def __init__(self, store: Store, client, settings=None, redactor=None, *, on_solved=None, on_hold=None,
-                 paused=None, clock=time.time, sleep=time.sleep, provenance_wait_s: float = PROVENANCE_WAIT_S,
-                 reconcile_s: float = RECONCILE_S):
+                 paused=None, team_solved=None, saw_team_solves=None, clock=time.time, sleep=time.sleep,
+                 provenance_wait_s: float = PROVENANCE_WAIT_S, reconcile_s: float = RECONCILE_S):
         self.store, self.client = store, client
         self._settings = settings
         self.paused = paused or (lambda challenge: False)  # the controller's start gate: hold, never send
+        self.team_solved = team_solved or (lambda challenge: None)  # when HTB's team solves first listed it
+        self.saw_team_solves = saw_team_solves or (lambda htb_ids: None)  # a team solves read: the controller notes it
         self.redactor = redactor or store.redactor
         self.on_solved = on_solved or (lambda challenge: None)
         self.on_hold = on_hold or (lambda challenge: None)
@@ -136,7 +142,17 @@ class Gate:
         self.client = client
 
     def is_solved(self, challenge: str) -> bool:
-        return challenge in self.fold.solved
+        """Solved by one of our flags (``flags.jsonl``) or by the team (HTB's team solves, kept by the controller)."""
+        return challenge in self.fold.solved or self.team_solved(challenge) is not None
+
+    def _credited(self, record: dict) -> bool:
+        """Whether a team solve may confirm this ``unknown`` flag: the solve was first seen after the flag was sent and
+        no later flag of the challenge was sent. Safe only while the controller is the team's only submitter."""
+        seen, sent = self.team_solved(record["challenge"]), record.get("sent_at")
+        if seen is not None and (sent is None or seen < sent):
+            return False
+        return not any(r["challenge"] == record["challenge"] and r["flag_id"] != record["flag_id"]
+                       and (r.get("sent_at") or 0) > (sent or 0) for r in self.fold.flags.values())
 
     def wrong_count(self, challenge: str) -> int:
         return self.fold.wrong.get(challenge, 0)
@@ -206,6 +222,8 @@ class Gate:
             message, final = self._message(earlier)  # decided: no flag id in these messages
             return f"already tried: {message}", final
         if status == "superseded":
+            if record.get("reason") == "team_solved":
+                return "already solved by the team; this flag is not confirmed", True
             return "already solved: the challenge was solved with another flag; not sent", True
         return status, True
 
@@ -432,8 +450,8 @@ class Gate:
                 status, reason = "rejected", reject
             elif (earlier := self.fold.dedupe.get((cid, value))) is not None:
                 status, reason = "duplicate", earlier
-            elif cid in self.fold.solved:
-                status, reason = "superseded", None
+            elif self.is_solved(cid):
+                status, reason = "superseded", None if cid in self.fold.solved else "team_solved"
             elif self.fold.per_attempt.get(aid, 0) >= settings.candidates_per_attempt:
                 status, reason = "held", "candidate_cap"
             elif (hold := self._hold_reason(cid, override=False)) is not None:
@@ -455,8 +473,8 @@ class Gate:
         challenge = record["challenge"]
         if (owner := self._same_value_owner(record)) is not None:
             return "duplicate", owner["flag_id"]  # another flag already has this value: never a second send
-        if challenge in self.fold.solved:
-            return "superseded", None
+        if self.is_solved(challenge):
+            return "superseded", None if challenge in self.fold.solved else "team_solved"
         hold = self._hold_reason(challenge, override=bool(record.get("override")))
         if hold:
             return "held", hold
@@ -549,6 +567,7 @@ class Gate:
             if event_id is None:
                 raise HTBError("the event has no HTB event id")
             solved_ids, ok = {str(x) for x in self.client.team_solves(event_id)}, True
+            self.saw_team_solves(solved_ids)  # recorded (first seen now) before any flag is credited from it
         except Exception as error:
             solved_ids, ok = set(), False
             self.store.log_event("htb_error", text=f"team solves for reconciling failed: {error}",
@@ -561,7 +580,11 @@ class Gate:
                     continue
                 htb_id = (self.store.challenge(record["challenge"]) or {}).get("htb_id")
                 if ok and htb_id is not None and str(htb_id) in solved_ids:
-                    self._solve(record, "correct", "reconcile", callbacks)
+                    if self._credited(record):
+                        self._solve(record, "correct", "reconcile", callbacks)
+                    else:  # solved by the team before this flag left, or a later flag of ours was sent
+                        self._transition(record, "superseded", reason="team_solved",
+                                         text="the team solved it; this flag is not confirmed")
                     continue
                 n = int(record.get("checks") or 0) + 1
                 unconfirmed = bool(record.get("unconfirmed")) or not ok
@@ -604,7 +627,7 @@ class Gate:
             if status not in ("held", "rejected"):
                 raise Refused(f"{flag_id} is {status}; only held or rejected flags can be approved")
             self._refuse_same_value(record, "approve")
-            if challenge in self.fold.solved:
+            if self.is_solved(challenge):
                 raise Refused(f"{challenge} is already solved")
             wrong, ceiling = self.fold.wrong.get(challenge, 0), self.settings.wrong_ceiling
             if wrong >= ceiling:
