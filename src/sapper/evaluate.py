@@ -287,9 +287,13 @@ def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> None:
         changed.append(f"{lane['agent']} CLI version")
     if challenge_freeze(frozen["set"], cid) != frozen["freeze"]["challenges"].get(cid):
         changed.append(f"prepared challenge {cid}")
-    account = accounts.for_lane(lane)
-    if "accounts" in frozen["freeze"] and frozen["freeze"]["accounts"].get(account.name) != accounts.freeze(account):
-        changed.append(f"account {account.name}")
+    try:
+        account = accounts.for_lane(lane)
+    except ValueError as error:  # an entry removed or broken since the freeze: the lane stops, the slot goes on
+        changed.append(f"account: {error}")
+    else:
+        if "accounts" in frozen["freeze"] and frozen["freeze"]["accounts"].get(account.name) != accounts.freeze(account):
+            changed.append(f"account {account.name}")
     kit = lane.get("kit")
     if kit and kit != kits.CONTROL and kits.kit_sha256(code / "tools" / kit) != frozen["freeze"]["kits"][kit]["sha256"]:
         changed.append(f"kit {kit}")

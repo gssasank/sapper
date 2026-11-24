@@ -160,6 +160,9 @@ def test_the_freeze_catches_a_changed_entry(no_real_keys, keyholder, tmp_path, m
     write_accounts(no_real_keys, {"eval-a": entry(provider="other")}, {})
     with pytest.raises(evaluate.FreezeMismatch, match="account eval-a"):
         evaluate.check_freeze(eval_dir, frozen, frozen["lanes"]["k"], "toy")
+    write_accounts(no_real_keys, {}, {})  # the entry removed: the lane stops, nothing crashes
+    with pytest.raises(evaluate.FreezeMismatch, match="no account named 'eval-a'"):
+        evaluate.check_freeze(eval_dir, frozen, frozen["lanes"]["k"], "toy")
 
 
 def test_doctor_rows_name_each_account_and_warn_about_built_in_evaluation_lanes(no_real_keys):
