@@ -23,6 +23,8 @@ then removes the socket and releases the lock; ``serve`` returns 0. Threads:
 - **probe**: while a challenge with a TCP target runs, a TCP connect to it every ``probe_s`` (20 s, 2 s timeout);
   ``target_ok`` turns false only after 3 failures in a row (``target_down``), true on a success (``target_up`` after a
   down), null with no TCP target or no probe yet, and is reset when the target or instance changes. Display only;
+- **import**: every ``queue.import_s`` (0 = off), HTB's challenge list whatever the queue's state: new challenges
+  imported, nothing downloaded, no container; team solves only every ``solves_refresh_s``;
 - **progress**: every ``progress_s`` (10 s) while a turn runs, the read-only progress signals of the worker-writable
   folders (``_sample_progress``): NOTES.md's size and mtime (no link followed, not a regular file or over 1 MB: no
   signal) and the commands new in the running attempt's transcripts (``checks.new_commands``, read on from the last
@@ -115,6 +117,21 @@ target is stopped again. Once a shutdown has begun no container starts (checked 
 HTB), and a start already at HTB then is stopped again before the shutdown settles its helpers. A turn's container is
 stopped **before** ``turn_ended`` is written, so a crash in between leaves the turn open (cleanup still pending).
 
+**Start gate, halt and hold** (Plan 013 A-1). With ``queue.start_paused`` every launch of the controller (a crash
+restart included) leaves Sapper waiting for the owner's start: the queue is paused, the recovered turn waits, and the
+gate holds every flag (``paused``: queued, recovered from a killed worker, re-sends) until ``queue resume``; reading HTB
+(imports, settling flags already sent) and cleanup of containers the controller owes go on. An owner ``start <c>`` is a
+start for ``c`` only: its turn runs and its flags may leave (a recovered turn of ``c`` is closed first); after a ``halt``
+``start`` is refused. Even an owner-approved flag waits. The owner's own ``import`` and ``container`` commands stay
+owner actions. ``halt`` is the
+stop word: it stops the running attempt (or the one awaiting its verdicts), drops a pending start, hint or switch,
+gives up a container start in progress (stopped again), holds every queued flag and returns to the same waiting state,
+kept in the ledger until ``queue resume``; its reply lists the flags already sent (they cannot be called back).
+``queue pause`` only stops new turns: the running turn goes on and may start new sessions. ``hold <c>`` keeps Sapper off
+``c`` until ``unhold``: the queue skips it (``held``), no turn starts on it (an owner ``start`` too) and a running attempt
+on it is stopped (turn end ``held``). An owner stop (``stop``, ``halt``, ``hold``) is decided only after the attempt's
+flags still on their way are answered (at most ``STOP_SETTLE_S``), so a stop that races a correct flag ends ``solved``.
+
 **Helpers** (Codex lanes only; ``parallel`` in the ledger, events and read model): the owner's per-challenge
 ``parallel`` on/off, else (``auto``) the rule: ``queue.helpers`` and the challenge's category not in
 ``queue.helpers_off``, for every difficulty and from the first attempt. Decided when the attempt is published (under the
@@ -159,7 +176,8 @@ it), ``container_stop_owed`` {challenge, by} (recovery stops it whoever started 
 that never got an instance; one written while a start is pending marks that start's end line as not the owner's),
 ``container_observed``
 {challenge, state, target, running, instance_n} (HTB's state word, e.g. ``ready``; ``running`` decides), ``instance`` {challenge, instance_n, target} (``Store.set_instance``),
-``target_cleared`` {challenge}, ``queue`` {action, challenge}, ``imported`` {challenge, htb_id, has_files} (again when
+``target_cleared`` {challenge}, ``queue`` {action, challenge} (``resume`` also ends a ``halt``), ``halt`` {by},
+``hold`` {challenge, reason, by}, ``unhold`` {challenge, by}, ``imported`` {challenge, htb_id, has_files} (again when
 HTB's files flag changes; the last one counts), ``category_set`` {challenge, category (null = auto)},
 ``downloaded`` {challenge, files}, ``files_copied`` {challenge, files}. ``commands.jsonl``: per command {id, op,
 args_sha256, by, received_at}, then {id, ack, done_at} (never the arguments; read-only ops log only ok and message).
@@ -211,7 +229,7 @@ from urllib.parse import urlsplit
 from .. import agents, evaluate, paths, procs, prompt
 from ..agents.claude import SUBAGENTS_ENV
 from ..runner import HtbAttempt, new_attempt_id, run_attempt
-from . import checks, config, control, mapping as mapping_mod, scoreboard
+from . import checks, commands as htb_commands, config, control, mapping as mapping_mod, scoreboard
 from . import preflight as preflight_mod
 from .client import DEADLINE_S, DisabledClient, HTBError, ReplyMismatch, make_client
 from .gate import Attempt, Gate, Refused
@@ -248,6 +266,8 @@ TARGET_WAIT_S = 2.0        # `target` waits this long for a container action on 
 REACH_EVERY_S = 2.0        # a target's first port is tried this often (a TCP connect) ...
 REACH_WAIT_S = 30.0        # ... for at most this long, after the container is ready and before each worker launch
 PREFLIGHT_RETRY_S = 60.0   # while the start-up check holds the queue, the driver runs it again at most this often
+STOP_SETTLE_S = 5.0        # an owner stop or halt waits at most this long for the attempt's flags still being sent
+HALTED_WHY = "the owner halted Sapper"
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
 MAX_LINE = 1 << 20
 NOTE_CAP, TARGET_CAP = 2000, 200
@@ -261,7 +281,7 @@ CATEGORIES_FILE = "categories.json"  # category names learned from HTB's replies
 CATEGORY_SOURCES = ("owner", "htb", "fallback", "unknown")
 READ_OPS = ("status", "events", "flags", "htb_info")
 SIDE_EFFECT_OPS = ("start", "stop", "hint", "switch", "target", "container", "challenge_import", "flag_approve",
-                   "flag_record", "difficulty", "extend", "parallel", "category")
+                   "flag_record", "difficulty", "extend", "parallel", "category", "halt", "hold", "unhold")
 PARALLEL_MODES = ("on", "off", "auto")
 HTB_INFO = ("events", "details", "scores", "team_solves", "container_status")
 COMMAND_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
@@ -414,7 +434,7 @@ def _connect(endpoint: tuple[str, int], timeout: float) -> bool:
 class Controller:
     OPS = ("status", "events", "flags", "htb_info", "challenge_add", "challenge_import", "start", "stop", "hint",
            "switch", "target", "container", "settings", "queue", "flag_approve", "flag_record", "difficulty", "extend",
-           "parallel", "category")
+           "parallel", "category", *htb_commands.NAMES)
 
     def __init__(self, event: str, *, name: str | None = None, htb_event_id: int | None = None,
                  settings_path=None, client=None, load_adapter=None, clock=time.time, probe_s: float = PROBE_S,
@@ -437,6 +457,10 @@ class Controller:
             if self.root.is_symlink() or not self.root.is_dir():
                 raise ControllerError(f"{self.root} is not a folder") from None
         self._lock_fd = self._take_lock()
+        self.halted = False                         # the owner's `halt` (ledger), until `queue resume`
+        self.start_gate = False                     # queue.start_paused: nothing acts after this launch until resume
+        self._owner_go: set[str] = set()            # challenges the owner started while the start gate was closed
+        self.held: dict[str, str | None] = {}       # the owner's `hold` (ledger): challenge -> reason
         try:
             self.redactor = Redactor()
             install_redaction(self.redactor)
@@ -448,7 +472,7 @@ class Controller:
             self.client = client if client is not None else self._make_client()
             self._check_client()
             self.gate = Gate(self.store, self.client, redactor=self.redactor, on_solved=self._on_solved,
-                             on_hold=self._on_gate, clock=clock, **(gate_options or {}))
+                             on_hold=self._on_gate, paused=self._gated, clock=clock, **(gate_options or {}))
         except BaseException:
             self._release_lock()
             raise
@@ -482,6 +506,7 @@ class Controller:
         self._category_warned: set = set()          # unknown category ids already warned about (this process)
         self._polling: set[str] = set()             # challenges whose container start waits for `ready`
         self._abort_ready: set[str] = set()         # ... and whose wait an owner container stop ends
+        self._halt_abort: set[str] = set()          # ... or a `halt` ends (the container is stopped again)
         self._start_why: dict[str, str] = {}        # why the last container start of a challenge failed
         self._no_target: dict[str, str] = {}        # why its last start or launch had no reachable target (an alert)
         self._preflight_hold: str | None = None     # the start-up check failed: the queue is held (an alert)
@@ -526,6 +551,10 @@ class Controller:
         self._orphans: dict[str, dict] = {}
         self._open_turns: list[Turn] = []
         self._fold_ledger()
+        if self.settings.queue.start_paused:  # every launch waits for the owner's `queue resume` (not in the ledger)
+            self.start_gate = True
+        if self._gated():
+            self.paused = True
 
     # ------------------------------------------------------------ lock, client, small helpers
 
@@ -670,6 +699,14 @@ class Controller:
     def _agent(self, lane: str) -> str | None:
         definition = self.settings.lanes.get(lane)
         return definition["agent"] if definition else None
+
+    def _gated(self, cid: str | None = None) -> str | None:
+        """Why Sapper waits for the owner's start (``queue resume``): ``halt`` (the owner's ``halt``) or ``launch``
+        (``queue.start_paused``, after every launch); None when it may act. A challenge the owner started meanwhile
+        (``start``, ``_owner_go``) may act. Also the gate's ``paused`` hold: it reads plain fields, never a lock."""
+        if cid is not None and cid in self._owner_go:
+            return None
+        return "halt" if self.halted else "launch" if self.start_gate else None
 
     def _limited(self, agent: str | None, now: float) -> bool:
         cooldown = self.cooldowns.get(agent or "")
@@ -817,10 +854,18 @@ class Controller:
                 self.container_by.pop(cid, None)
                 if cid in self.container_open:  # a pending start's outcome, written before its end line
                     self.container_open[cid] = {**self.container_open[cid], "owed": True}
+            elif kind == "halt":
+                self.halted, self.paused = True, True
+            elif kind == "hold":
+                self.held[cid] = line.get("reason")
+            elif kind == "unhold":
+                self.held.pop(cid, None)
             elif kind == "queue":
                 action = line.get("action")
                 if action in ("pause", "resume"):
                     self.paused = action == "pause"
+                    if action == "resume":
+                        self.halted = False
                 elif action == "pin":
                     self.pinned = cid
                 elif action == "unpin":
@@ -976,6 +1021,8 @@ class Controller:
             why = "auto_resume is off"
         elif cid in self.owner_stopped:
             why = "the owner stopped it"
+        elif cid in self.held:
+            why = "the owner holds it"
         elif self.gate.is_solved(cid):
             why = "it is solved"
         elif self.gate.wrong_count(cid) >= self.settings.wrong_cap:
@@ -1056,7 +1103,8 @@ class Controller:
         self._serving = True
         for name, target in (("driver", self._drive), ("socket", self._accept), ("gate", self._gate_loop),
                              ("heartbeat", self._heartbeat), ("probe", self._probe_loop),
-                             ("scoreboard", self._scoreboard_loop), ("progress", self._progress_loop)):
+                             ("scoreboard", self._scoreboard_loop), ("progress", self._progress_loop),
+                             ("import", self._import_loop)):
             thread = threading.Thread(target=target, name=f"htb-{name}", daemon=True)
             self._threads.append(thread)
             thread.start()
@@ -1295,6 +1343,21 @@ class Controller:
             except Exception as error:  # never an event here: a broken sample must not spin the log
                 sys.stderr.write(self.redactor.capped(f"progress sample: {type(error).__name__}: {error}") + "\n")
 
+    def _import_loop(self) -> None:
+        """Every ``queue.import_s`` (0 = off; read each time, so a settings change applies), HTB's challenge list,
+        whatever the queue's state (paused, the start gate, a running turn): new challenges imported, nothing
+        downloaded and no container started (``_refresh_from_htb``, timed). Ends when the shutdown begins."""
+        last = float("-inf")
+        while not self._stopping.wait(0.25):
+            every = self.settings.queue.import_s
+            if every <= 0 or time.monotonic() - last < every:
+                continue
+            last = time.monotonic()
+            try:
+                self._refresh_from_htb(self.clock(), wait=False, timed=True)
+            except Exception as error:  # noqa: BLE001 - a broken read must not end the timer
+                self._event("controller_error", text=f"import timer: {type(error).__name__}: {error}")
+
     def _sample_progress(self) -> None:
         """One sample of the current turn's progress (its own thread; never the driver, socket or heartbeat): NOTES.md
         changed since the last sample (size and mtime; ``_notes_signature``), or the running attempt's transcripts
@@ -1340,9 +1403,6 @@ class Controller:
             self._startup_preflight()
         except Exception as error:  # noqa: BLE001 - logged; the hold then rests on what was set
             self._event("controller_error", text=f"start-up check: {type(error).__name__}: {error}")
-        if self._resume is not None:
-            turn, self._resume = self._resume, None
-            self._guarded_turn({"challenge": turn.challenge, "reason": "resume", "resume": turn})
         idle = 0.0  # the backoff after turns that ran out of box before launching a worker: never a spin
         while not self._stopping.is_set():
             self._wake.clear()  # a request or state change from here on cuts the waits below short
@@ -1454,7 +1514,7 @@ class Controller:
                         self._prepared = cid
                     if self._prepare(cid, self.store.challenge(cid)):
                         self._event("prepare", challenge=cid, action="prepared", text=f"{cid}: ready for its turn")
-                    elif not self._stopping.is_set():
+                    elif not self._stopping.is_set() and self._start_why.get(cid) != HALTED_WHY:
                         with self.lock:
                             self._prepared = None if self._prepared == cid else self._prepared
                             self._prepare_off = True
@@ -1498,6 +1558,10 @@ class Controller:
         with self.lock:
             if self.blocked:
                 return None
+            if self._resume is not None and self._gated() is None:  # the recovered turn first, once the owner starts
+                turn, self._resume = self._resume, None
+                self.busy = turn.challenge
+                return {"challenge": turn.challenge, "reason": "resume", "resume": turn}
             if self._pending_start is not None:
                 job, self._pending_start = self._pending_start, None
                 self.busy = job["challenge"]
@@ -1550,23 +1614,27 @@ class Controller:
             self._event("htb_client", text=f"the HTB client is back ({client.state})")
             self.gate.release("client_unavailable")
 
-    def _refresh_from_htb(self, now: float, wait: bool = True) -> None:
+    def _refresh_from_htb(self, now: float, wait: bool = True, timed: bool = False) -> None:
         if self._refresh_lock.acquire(blocking=wait):  # wait=False: another thread's read in progress, skipped
             try:
                 if not self._stopping.is_set():  # a shutdown that began during the wait: no new read
-                    self._refresh_details(now)
+                    self._refresh_details(now, timed)
             finally:
                 self._refresh_lock.release()
 
-    def _refresh_details(self, now: float) -> None:
+    def _refresh_details(self, now: float, timed: bool = False) -> None:
+        """HTB's event details → new challenges imported, known ones refreshed (no download, no container). The
+        driver and ``_prepare_next`` read at most every ``DETAILS_IDLE_S`` / ``DETAILS_EVERY_S``; the import timer
+        (``timed``, every ``queue.import_s``) reads team solves only every ``solves_refresh_s``."""
         if self.store.event.get("htb_event_id") is None or not self._can("details"):
             return
-        if now - self._last_details < (DETAILS_IDLE_S if self.current is None else DETAILS_EVERY_S):
+        if not timed and now - self._last_details < (DETAILS_IDLE_S if self.current is None else DETAILS_EVERY_S):
             return
         self._last_details = now
         refresh = now - self._last_solves >= self.settings.queue.solves_refresh_s
         try:
-            self._import("all", download=False, add=self.settings.queue.auto_import, refresh=refresh)
+            self._import("all", download=False, add=self.settings.queue.auto_import, refresh=refresh,
+                         learn=refresh or not timed)
             if refresh:
                 self._last_solves = now
         except (HTBError, Refused) as error:
@@ -1582,6 +1650,8 @@ class Controller:
             return "on_hold", None
         if cid in self.owner_stopped:
             return "owner_stopped", None
+        if cid in self.held:
+            return "held", None
         limit = self.settings.queue.max_turns_per_challenge
         if turn_limit and limit and self.turns.get(cid, 0) >= limit and self.pinned != cid:
             return "max_turns", None
@@ -1650,10 +1720,12 @@ class Controller:
                                                          "for HTB to say", method="details")
             return False
         if self.imported.get(cid, {}).get("has_files") and not item.get("files") and cid not in self.downloaded:
-            if not self._can("download"):
+            if not self._can("download") or self._gated(cid):  # a halt that came during this turn's setup
                 return False
             try:
-                self._download(cid)
+                self._download(cid, auto=True)
+            except Refused:  # a halt landed while it waited for the challenge's lock
+                return False
             except (HTBError, ValueError, OSError) as error:
                 self._backoff[("files", cid)] = self.clock() + PREP_BACKOFF_S
                 self._event("htb_error", challenge=cid, text=f"download failed: {error}", method="download")
@@ -1666,14 +1738,19 @@ class Controller:
             except Refused:  # the controller is stopping
                 return False
             if not started:
-                self._backoff[("target", cid)] = self.clock() + PREP_BACKOFF_S
+                if self._start_why.get(cid) != HALTED_WHY:  # a halt is not the challenge's failure
+                    self._backoff[("target", cid)] = self.clock() + PREP_BACKOFF_S
                 return False
         return True
 
-    def _download(self, cid: str) -> list[str]:
+    def _download(self, cid: str, auto: bool = False) -> list[str]:
+        """The challenge's files (``auto``: the controller's own preparation, refused once Sapper waits for the owner's
+        start; the owner's ``import`` is the owner's action)."""
         with self._challenge_lock(cid):  # the queue and an import may both want it: one download
             if cid in self.downloaded:
                 return []
+            if auto and self._gated(cid):
+                raise Refused(f"{cid}'s files were not downloaded: {HALTED_WHY}")
             item = self.store.challenge(cid)
             names = self.client.download(item["htb_id"], self.store.files_dir(cid))
             self.store.update_challenge(cid)
@@ -1718,13 +1795,27 @@ class Controller:
                               "the target with `target` first")
             if self._stopping.is_set():  # the shutdown's container cleanup may already be done: nothing starts now
                 raise Refused(f"the controller is stopping; the container of {cid} was not started")
-            with self.lock:
+            with self.lock:  # one step with `halt`: it either sees this start in _polling or this check sees it
+                if by != "owner" and self._gated(cid):
+                    self._start_why[cid] = HALTED_WHY
+                    raise Refused(f"the container of {cid} was not started: {HALTED_WHY}")
                 self._polling.add(cid)
                 self._abort_ready.discard(cid)
             try:
                 started = self._start_container_locked(cid, by)
+                with self.lock:  # a halt after the last ready check: the new instance is stopped again
+                    late = started and cid in self._halt_abort
+                if late:
+                    self._event("container", challenge=cid, action="aborted",
+                                text=f"{cid}: container started just as Sapper was halted; stopping it")
+                    self._ledger("container_stop_owed", challenge=cid, by="halt")  # a crash now: recovery stops it
+                    with self.lock:
+                        self.container_by.pop(cid, None)
+                    self._release_container(cid, by)
+                    self._start_why[cid] = HALTED_WHY
+                    started = False
                 why = self._start_why.get(cid)
-                if not started and why and why != "the owner stopped it":
+                if not started and why and why not in ("the owner stopped it", HALTED_WHY):
                     with self.lock:
                         self._no_target[cid] = why  # the alert stays while its last start failed
                 return started
@@ -1732,6 +1823,7 @@ class Controller:
                 with self.lock:
                     self._polling.discard(cid)
                     self._abort_ready.discard(cid)
+                    self._halt_abort.discard(cid)
 
     def _start_container_locked(self, cid: str, by: str) -> bool:
         item = self.store.challenge(cid) or {}
@@ -1745,7 +1837,7 @@ class Controller:
                 if value == "the controller is stopping":
                     raise Refused(f"the controller is stopping; the container of {cid} was not started")
                 self._start_why[cid] = f"could not tell whether a container already runs ({value}); not started"
-                if value != "the owner stopped it":
+                if value not in ("the owner stopped it", HALTED_WHY):
                     self._event("htb_error", challenge=cid, text=f"container status before the start: {value}; not "
                                 "started", method="container_status")
                 return False
@@ -1788,16 +1880,22 @@ class Controller:
             self._abandon_start(cid, by, adopted, release="shutdown")
             raise Refused(f"the controller began stopping while the container of {cid} was starting; it was "
                           "stopped again")
-        with self.lock:  # an owner stop accepted during the start wins over a late `ready`
+        with self.lock:  # an owner stop (or a halt) accepted during the start wins over a late `ready`
             if target and cid in self._abort_ready:
                 target, why = None, "the owner stopped it"
+            elif target and cid in self._halt_abort:
+                target, why = None, HALTED_WHY
         if not target:
             self._start_why[cid] = why
             if why == "the owner stopped it":
                 self._abandon_start(cid, by, adopted, release=None)  # the owner's stop, waiting for this lock, runs next
                 return False
-            self._event("htb_error", challenge=cid, text=f"the container never became ready ({why}); stopping it",
-                        method="container_status")
+            if why == HALTED_WHY:
+                self._event("container", challenge=cid, action="aborted",
+                            text=f"{cid}: container start given up ({why}); stopping it")
+            else:
+                self._event("htb_error", challenge=cid, text=f"the container never became ready ({why}); stopping it",
+                            method="container_status")
             self._abandon_start(cid, by, adopted, release=by)
             return False
         n = self._new_instance(cid, target, by, action="container_start")
@@ -1824,6 +1922,8 @@ class Controller:
         with self.lock:
             if cid in self._abort_ready:
                 return "the owner stopped it"
+            if cid in self._halt_abort:
+                return HALTED_WHY
         if time.monotonic() >= deadline:
             return timeout_why
         return None
@@ -2011,18 +2111,21 @@ class Controller:
             write_in_dir(workdir, "NOTES.md", NOTES_TEMPLATE.format(name=item.get("name") or cid).encode())
         return workdir
 
-    def _import(self, which="all", *, download: bool, add: bool = True, refresh: bool = True) -> str:
+    def _import(self, which="all", *, download: bool, add: bool = True, refresh: bool = True,
+                learn: bool = True) -> str:
         """HTB's event details → challenges. New ones are added (``add``); every known one gets HTB's container and
         files flags and category id each time (a challenge imported before the real reply keys were known corrects
         itself here), and solves, points and difficulty when ``refresh``. A container or files flag HTB leaves null
         or out is unknown, never "no": the challenge keeps the field in ``htb_unknown`` (the queue skips it as
         ``no_target`` / ``no_files``) and a warning event names it. Category names are learned from team solves
-        first (``_learn_from_team_solves``), then each challenge's category is resolved (``_refresh_category``)."""
+        first (``_learn_from_team_solves``; not with ``learn`` false), then each challenge's category is resolved
+        (``_refresh_category``)."""
         event_id = self.store.event.get("htb_event_id")
         if event_id is None:
             raise Refused("the event has no htb_event_id; set it with `settings` (before any challenge exists)")
         details = self.client.details(event_id)
-        self._learn_from_team_solves(event_id)
+        if learn:
+            self._learn_from_team_solves(event_id)
         existing = {str(c.get("htb_id")): c["id"] for c in self.store.challenges() if c.get("htb_id") is not None}
         taken = {c["id"] for c in self.store.challenges()}
         added, refreshed, fetched = [], 0, 0
@@ -2314,6 +2417,10 @@ class Controller:
             return "it is solved"
         if self.gate.wrong_count(cid) >= settings.wrong_cap:
             return "it is on hold"
+        if cid in self.held:
+            return "the owner holds it (`unhold` it first)"
+        if self._gated(cid):
+            return "Sapper waits for the owner's start (`queue resume`)"
         if reason in ("queue", "pin"):
             if self.paused or not settings.queue.enabled or self._preflight_hold:
                 return "the queue is paused"
@@ -2380,8 +2487,10 @@ class Controller:
         self._event("turn_skipped", challenge=cid, text=f"{cid} not started ({reason}): {problem}", reason=reason)
 
     def _run_turn(self, challenge: str, reason: str, lane: str | None = None, note: str | None = None,
-                  attempt_id: str | None = None, resume: Turn | None = None) -> None:
+                  attempt_id: str | None = None, resume: Turn | None = None, replaces: Turn | None = None) -> None:
         cid = challenge
+        if replaces is not None:  # the owner started the challenge whose recovered turn waited for the start gate
+            self._end_turn(replaces, "controller_restart", text="not resumed: the owner started a new turn")
         with self.lock:
             reused, self._reuse = self._reuse == cid, None  # its container outlived its previous turn (_end_turn)
         item = self.store.challenge(cid)
@@ -2524,6 +2633,10 @@ class Controller:
             return ("next", nxt["lane"], nxt["kind"], why, nxt["attempt_id"]), notes
         if stop == "owner_stopped":
             return ("end", "owner_stopped", False), notes
+        if stop == "halt":
+            return ("end", "halted", False), notes
+        if stop == "held":
+            return ("end", "held", False), notes
         if stop == "on_hold" or self.gate.wrong_count(cid) >= settings.wrong_cap:
             return ("end", "on_hold", False), notes
         if stop == "event_ended":
@@ -2569,6 +2682,10 @@ class Controller:
         ``finished`` (an owner stop that landed after the worker ended: ``owner_stopped``)."""
         if turn.challenge in self.owner_stopped:  # a stop that landed after the worker ended: the owner's stop wins
             return ("end", "owner_stopped", False), notes
+        if self._gated(turn.challenge):  # so does a halt or a hold
+            return ("end", "halted", False), notes
+        if turn.challenge in self.held:
+            return ("end", "held", False), notes
         if not self._continue_allowed(turn) or self._unjudged(turn.challenge, turn.last_attempt):
             # flags still unjudged: the wait ended for too little box (``_await_verdicts``); a box grown since (an
             # owner `difficulty`) does not start a continue that would race their verdicts
@@ -2586,6 +2703,17 @@ class Controller:
         decision, notes = self._failover(turn, lane, "finished_unsolved",
                                          f"{shown} stopped without a correct flag {used + 1} times", notes)
         return (("end", "finished", False) if decision[0] == "end" else decision), notes
+
+    def _settle_stop(self, cid: str, attempt_id: str) -> None:
+        """Before an owner stop (``stop``, ``halt``, ``hold``) is decided: wait at most ``STOP_SETTLE_S`` while a flag
+        of the attempt is on its way (``queued``, ``sending``, or ``unknown`` and being reconciled; after a ``halt``
+        nothing is queued: the gate holds it), so a stop that raced a correct flag ends the turn ``solved`` (``_choose``
+        asks the gate first)."""
+        deadline = time.monotonic() + STOP_SETTLE_S
+        while (not self._stopping.is_set() and not self.gate.is_solved(cid) and time.monotonic() < deadline
+               and any(r.get("attempt_id") == attempt_id and r["status"] in ("queued", "sending", "unknown")
+                       for r in self.gate.flags(cid))):
+            self._stopping.wait(0.1)
 
     def _unjudged(self, cid: str, attempt_id: str | None) -> bool:
         """Whether a flag the attempt handed in still awaits its verdict (queued, sending or unknown)."""
@@ -2663,7 +2791,7 @@ class Controller:
     def _keeps_container(self, cid: str, reason: str) -> bool:
         """At the end of a driver turn: the queue would pick this same challenge next (nothing else waits, so its next
         turn starts at once), so its running container is kept for that turn."""
-        if reason in ("solved", "on_hold", "owner_stopped", "event_ended") or self._stopping.is_set():
+        if reason in ("solved", "on_hold", "owner_stopped", "event_ended", "halted", "held") or self._stopping.is_set():
             return False
         settings, now = self.settings, self.clock()
         with self.lock:
@@ -2735,6 +2863,10 @@ class Controller:
             return "shutdown"
         if cid in self.owner_stopped:  # a `stop` that landed between two attempts of the turn
             return "owner_stopped"
+        if self._gated(cid):  # a `halt` (or the start gate) that landed between two attempts of the turn
+            return "halt"
+        if cid in self.held:
+            return "held"
         if self.gate.is_solved(cid):
             return "solved"
         if self.gate.wrong_count(cid) >= self.settings.wrong_cap:
@@ -2887,6 +3019,8 @@ class Controller:
         if (stop is None and result.get("end_reason") == "finished" and not result.get("refused")
                 and not record.get("runner_error")):
             stop = self._await_verdicts(turn, attempt)  # a continue (rule 7) may follow: never race a verdict
+        if stop in ("owner_stopped", "halt", "held"):
+            self._settle_stop(cid, attempt_id)  # a stop that raced a correct flag is decided as solved
         facts = self._facts(cid, record, stop)
         decision, notes = self._choose(turn, lane_name, facts)
         self._ledger("attempt_ended", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
@@ -2986,7 +3120,7 @@ class Controller:
                 queue_state = "idle"
             else:
                 queue_state = "running"
-            queue = {"state": queue_state, "pinned": self.pinned, "current": self.busy,
+            queue = {"state": queue_state, "pinned": self.pinned, "current": self.busy, "start_gate": self._gated(),
                      "box_deadline_at": self.current.deadline if self.current else None,
                      "next": [cid for cid in order if cid != self.busy][:5]}
             client_state, client_reason = getattr(self.client, "state", "down"), getattr(self.client, "reason", None)
@@ -3105,6 +3239,16 @@ class Controller:
         except config.ConfigError as error:
             raise Refused(str(error)) from None
 
+    def _drop_pending_start(self, cid: str | None = None) -> None:
+        """Drop the pending owner start (of ``cid`` only, if given); a recovered turn it was to replace waits again.
+        Hold ``self.lock``."""
+        job = self._pending_start
+        if job is None or (cid is not None and job["challenge"] != cid):
+            return
+        self._pending_start = None
+        if job.get("replaces") is not None and self._resume is None:
+            self._resume = job["replaces"]
+
     def _busy_message(self) -> str | None:
         if self._pending_start is not None:
             return f"a start of {self._pending_start['challenge']} is pending"
@@ -3129,7 +3273,9 @@ class Controller:
                           "parallel": bool((self.live.get(a.challenge) or {}).get("parallel"))}
         held = sum(c["held_flags"] for c in snap["challenges"])
         queue, ctl = snap["queue"], snap["controller"]
-        message = (f"{self.slug}: queue {queue['state']}; "
+        gate_text = {"launch": " (waiting for the owner's start: `queue resume`)",
+                     "halt": " (HALTED: nothing starts and no flag is sent until `queue resume`)"}
+        message = (f"{self.slug}: queue {queue['state']}{gate_text.get(queue.get('start_gate'), '')}; "
                    + (f"running {active['challenge']} on {active['lane_display']}" if active else
                       f"preparing {queue['current']}" if queue["current"] else "nothing running")
                    + f"; HTB client {ctl['htb_client']} {ctl['htb_client_state']}"
@@ -3254,11 +3400,15 @@ class Controller:
                 raise Refused(f"{busy}; use `queue pin {cid}` to run it next, or `stop` the running attempt first")
             if self.blocked:
                 raise Refused(f"no attempt can start: {self.blocked}")
+            if self.halted:
+                raise Refused("Sapper is halted: nothing starts until `queue resume`")
             if self.gate.is_solved(cid):
                 raise Refused(f"{cid} is solved")
             if self.gate.wrong_count(cid) >= self.settings.wrong_cap:
                 raise Refused(f"{cid} is on hold ({self.gate.wrong_count(cid)} wrong flags); approve or record its "
                               "held flags instead")
+            if cid in self.held:
+                raise Refused(f"{cid} is held; `unhold {cid}` first")
             item = self.store.challenge(cid)
             order = self._rotation(item, self.turns.get(cid, 0))
             now = self.clock()
@@ -3270,11 +3420,20 @@ class Controller:
             if cid in self.owner_stopped:
                 self.owner_stopped.discard(cid)
                 cleared = True
+            gated = self._gated()
+            if gated:  # the owner's start of this challenge only: its turn runs and its flags may leave
+                self._owner_go.add(cid)
+            replaces = None
+            if self._resume is not None and self._resume.challenge == cid:  # its recovered turn waits: closed first
+                replaces, self._resume = self._resume, None
             self._pending_start = {"challenge": cid, "reason": "start", "lane": first, "note": note,
-                                   "attempt_id": attempt_id}
+                                   "attempt_id": attempt_id, "replaces": replaces}
         if cleared:
             self._ledger("owner_cleared", challenge=cid)
-        return True, f"starting {cid} on {self._show(first)} (attempt {attempt_id})", {
+        if gated:
+            self.gate.release("paused", challenge=cid)
+        return True, f"starting {cid} on {self._show(first)} (attempt {attempt_id})" + (
+            f"; only {cid}: the rest waits for `queue resume`" if gated else ""), {
             "attempt_id": attempt_id, "lane": first, "lane_display": self._show(first)}
 
     def _running_on(self, cid: str, attempt_id) -> Attempt | None:
@@ -3294,17 +3453,81 @@ class Controller:
         return active
 
     def _op_stop(self, args: dict, by: str):
+        """Stop the challenge's running attempt (``attempt_id`` optional: refused unless it names it) and keep the
+        challenge out of the queue until a ``start`` or ``pin``; with nothing running, only the latter (and a pending
+        start of it is dropped)."""
         cid = self._cid(args)
-        attempt_id = self._text(args, "attempt_id", 100)
+        attempt_id = self._text(args, "attempt_id", 100, required=False)
         with self.lock:
-            self._running_on(cid, attempt_id)
-            self._stops[attempt_id] = "owner_stopped"
+            active = self.active or self._awaiting
+            if attempt_id is None and active is not None and active.challenge == cid:
+                attempt_id = active.attempt_id
+            if attempt_id is not None:
+                self._running_on(cid, attempt_id)
+                self._stops[attempt_id] = "owner_stopped"
             self.owner_stopped.add(cid)
             if self._next is not None and self._next["challenge"] == cid:
                 self._next = None
+            self._drop_pending_start(cid)
         self._ledger("owner_stopped", challenge=cid, attempt_id=attempt_id)
+        if attempt_id is None:
+            return True, f"nothing runs on {cid}; it stays out of the queue until you start or pin it", {
+                "attempt_id": None}
         return True, f"stopping {attempt_id}; {cid} stays out of the queue until you start or pin it", {
             "attempt_id": attempt_id}
+
+    def _op_halt(self, args: dict, by: str):
+        """The stop word: the running attempt (or the one awaiting its verdicts) is stopped, a pending start, hint or
+        switch dropped, a container start in progress given up (its container stopped again), and no flag leaves
+        (the gate's ``paused`` hold; queued flags are held now). Kept in the ledger (``halt``) and read back at
+        start-up; only ``queue resume`` undoes it. Flags already sent (``sending``, ``unknown``) cannot be called back:
+        the reply lists them."""
+        with self.lock:
+            self.halted = self.paused = True
+            self._owner_go.clear()
+            stopping = [a.attempt_id for a in (self.active, self._awaiting) if a is not None]
+            for attempt_id in stopping:
+                self._stops.setdefault(attempt_id, "halt")
+            self._drop_pending_start()
+            self._next = None
+            self._halt_abort |= self._polling
+        self._ledger("halt", by=by)
+        held = sum(self.gate.hold_queued(item["id"], "paused") for item in self.store.challenges())
+        sent = [{"flag_id": r["flag_id"], "challenge": r["challenge"], "status": r["status"]}
+                for r in self.gate.flags() if r["status"] in ("sending", "unknown")]
+        message = ("halted: " + (f"stopping {', '.join(stopping)}; " if stopping else "nothing was running; ")
+                   + f"{held} queued flag(s) held; nothing starts and no flag is sent until `queue resume`"
+                   + (f"; already sent, cannot be called back: "
+                      + ", ".join(f"{f['flag_id']} ({f['challenge']}, {f['status']})" for f in sent) if sent else ""))
+        return True, message, {"stopping": stopping, "held_flags": held, "sent_flags": sent}
+
+    def _op_hold(self, args: dict, by: str):
+        """Keep Sapper off one challenge until ``unhold``: the queue skips it (``held``), no turn starts on it (an
+        owner ``start`` too) and a running attempt on it is stopped (the turn ends ``held``). Kept in the ledger."""
+        cid = self._cid(args)
+        reason = self._text(args, "reason", 200, required=False)
+        with self.lock:
+            if cid in self.held:
+                raise Refused(f"{cid} is already held")
+            self.held[cid] = reason
+            stopping = [a.attempt_id for a in (self.active, self._awaiting) if a is not None and a.challenge == cid]
+            for attempt_id in stopping:
+                self._stops.setdefault(attempt_id, "held")
+            if self._next is not None and self._next["challenge"] == cid:
+                self._next = None
+            self._drop_pending_start(cid)
+        self._ledger("hold", challenge=cid, reason=reason, by=by)
+        return True, (f"{cid} held" + (f"; stopping {stopping[0]}" if stopping else "")
+                      + f"; Sapper stays off it until `unhold {cid}`"), {"challenge": cid, "stopping": stopping}
+
+    def _op_unhold(self, args: dict, by: str):
+        cid = self._cid(args)
+        with self.lock:
+            if cid not in self.held:
+                raise Refused(f"{cid} is not held")
+            del self.held[cid]
+        self._ledger("unhold", challenge=cid, by=by)
+        return True, f"{cid} is no longer held; the queue may pick it", {"challenge": cid}
 
     def _restart(self, cid: str, kind: str, lane: str | None, note: str | None, attempt_id, by: str):
         with self.lock:
@@ -3429,6 +3652,8 @@ class Controller:
             cid = self._cid(args)
             if self.gate.is_solved(cid):
                 raise Refused(f"{cid} is solved")
+            if cid in self.held:
+                raise Refused(f"{cid} is held; `unhold {cid}` first")
         if action == "resume" and self._preflight_hold:  # held by the start-up check
             if self.settings.queue.preflight:  # the driver checks again now (never here: HTB may be slow)
                 self._preflight_at = float("-inf")  # no lock: a check in progress must not block this command
@@ -3436,9 +3661,14 @@ class Controller:
             else:  # the owner's override: queue.preflight = false
                 with self.lock:
                     self._preflight_hold = None
+        opened = None
         with self.lock:
             if action in ("pause", "resume"):
                 self.paused = action == "pause"
+                if action == "resume":  # the owner's start: the start gate and a halt open
+                    opened = self._gated()
+                    self.halted = self.start_gate = False
+                    self._owner_go.clear()
             elif action == "pin":
                 self.pinned = cid
                 cleared = cid in self.owner_stopped
@@ -3448,11 +3678,16 @@ class Controller:
         self._ledger("queue", action=action, challenge=cid)
         if cleared:
             self._ledger("owner_cleared", challenge=cid)
-        message = {"pause": "queue paused: the current turn finishes, nothing new starts",
+        if action == "resume":
+            self.gate.release("paused")
+        message = {"pause": "queue paused: nothing new starts, but the running turn goes on and may start new sessions "
+                            "(`halt` stops everything)",
                    "resume": ("queue resumes once the check of HTB's replies, running again now, passes (`status` "
                               "shows the result)" if checking else "queue running")
                              + ("" if self.settings.queue.enabled else " (but queue.enabled is false in settings)"),
                    "pin": f"{cid} runs next", "unpin": "no challenge pinned"}[action]
+        if opened:
+            message = f"Sapper started ({'after a halt' if opened == 'halt' else 'the start gate is open'}); " + message
         return True, message, {"queue": action, "pinned": self.pinned}
 
     def _op_flag_approve(self, args: dict, by: str):

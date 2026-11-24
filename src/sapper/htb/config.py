@@ -20,7 +20,10 @@ solve (the controller's ``continue``); ``container_poll_s`` (above 0, at most 60
 how often and how long a started container's status is asked until it is ready; ``preflight`` (default true) whether
 the controller's start-up check of HTB's replies (``sapper htb preflight``) may hold the queue (false: the owner's way
 past a check that is wrong); ``prepare_next`` (default true) whether the queue's next challenge gets its files and
-container while a turn runs (false: set up only when its turn comes). These keys may be left out of the file: then
+container while a turn runs (false: set up only when its turn comes); ``start_paused`` (default false) whether, after
+every launch of the controller, nothing acts (no turn, no recovered turn, no flag sent) until the owner's ``queue
+resume``; ``import_s`` (default 0 = off) how often HTB's challenge list is read and new challenges imported whatever the
+queue's state (no download, no container; team solves only every ``solves_refresh_s``). These keys may be left out of the file: then
 there is no table (every box is ``time_box_s``), no extension, no helper rule and no continue, as before.
 Unknown difficulty names, negative or non-finite numbers and unordered bound tables are a ``ConfigError``. The old key ``parallel_pwn`` (the pwn-only rule
 it replaced) is still read without error, from the file or an event's overrides: ``parallel_pwn = false`` means
@@ -65,7 +68,7 @@ QUEUE = {"enabled": bool, "time_box_s": int, "max_turns_per_challenge": int, "so
          "auto_import": bool, "box_s": dict, "extend_s": int, "progress_window_s": int, "max_extensions": int,
          "default_difficulty": str, "difficulty_points": dict, "difficulty_solves": dict, "helpers": bool,
          "helpers_off": list, "continue_min_left_s": int, "max_continues": int, "container_poll_s": float,
-         "container_ready_s": int, "preflight": bool, "prepare_next": bool}
+         "container_ready_s": int, "preflight": bool, "prepare_next": bool, "start_paused": bool, "import_s": int}
 LEGACY_QUEUE = {"parallel_pwn": bool}  # read without error (old event overrides); see the module docstring
 QUEUE_REQUIRED = ("enabled", "time_box_s", "max_turns_per_challenge", "solves_refresh_s", "auto_import")
 # [queue] keys a file may leave out: the old behaviour (one fixed box, no extension, no helper rule, no continue)
@@ -73,7 +76,7 @@ QUEUE_DEFAULTS = {"box_s": {}, "extend_s": 1800, "progress_window_s": 900, "max_
                   "default_difficulty": "medium", "difficulty_points": {}, "difficulty_solves": {},
                   "helpers": False, "helpers_off": [], "continue_min_left_s": 300, "max_continues": 0,
                   "container_poll_s": 3.0, "container_ready_s": 120, "preflight": True,
-                  "prepare_next": True}
+                  "prepare_next": True, "start_paused": False, "import_s": 0}
 DIFFICULTIES = ("easy", "medium", "hard", "insane")
 DIFFICULTY_WORDS = {"very easy": "easy", "easy": "easy", "medium": "medium", "normal": "medium", "hard": "hard",
                     "insane": "insane"}
@@ -109,6 +112,8 @@ class Queue:
     container_ready_s: int = 120                           # ... until it is ready, at most this long
     preflight: bool = True                                 # a failed start-up check of HTB's replies holds the queue
     prepare_next: bool = True                              # the next challenge's container starts during a turn
+    start_paused: bool = False                             # after each launch nothing acts until `queue resume`
+    import_s: int = 0                                      # HTB's challenge list read this often, paused or not (0: off)
 
     def box_for(self, difficulty: str | None) -> int:
         return int(self.box_s.get(difficulty or self.default_difficulty, self.time_box_s))
@@ -485,6 +490,8 @@ def _queue(raw: dict) -> Queue:
         raise ConfigError("queue: extend_s and progress_window_s must be positive, max_extensions >= 0")
     if queue.continue_min_left_s < 0 or queue.max_continues < 0:
         raise ConfigError("queue: continue_min_left_s and max_continues must not be negative")
+    if queue.import_s < 0:
+        raise ConfigError("queue.import_s must not be negative (0 = off)")
     if not 0 < queue.container_poll_s <= 60 or queue.container_ready_s < 1:
         raise ConfigError("queue: container_poll_s must be above 0 and at most 60, container_ready_s at least 1")
     if queue.default_difficulty not in DIFFICULTIES:

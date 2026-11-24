@@ -13,8 +13,9 @@ from the line). Each value is registered with the redactor and gets the next ``F
 challenge it is only logged); **provenance** (retried for up to ``provenance_wait_s`` after the batch was read, for
 transcript flush lag) → ``rejected`` (``no_provenance``); **dedupe** on (challenge, exact value) against every earlier
 flag that was not rejected → ``duplicate``; challenge already solved → ``superseded``; the per-attempt cap →
-``held`` (``candidate_cap``); wrong count at ``wrong_cap``, manual mode, or no usable client / no HTB id → ``held``
-(``wrong_cap`` | ``manual_mode`` | ``client_unavailable``); else ``queued``. A value that does not match
+``held`` (``candidate_cap``); wrong count at ``wrong_cap``, the controller's start gate (``paused(challenge)``: after a
+launch with ``queue.start_paused`` or a ``halt``, until ``queue resume``), manual mode, or no usable client / no HTB id
+→ ``held`` (``wrong_cap`` | ``paused`` | ``manual_mode`` | ``client_unavailable``); else ``queued``. A value that does not match
 ``flag_regex`` is marked ``pattern_mismatch`` and logged, never held or rejected for it.
 
 **One value, one decision.** The first flag of a (challenge, value) that was not rejected owns it (``FlagFold.dedupe``);
@@ -66,7 +67,7 @@ NOT_SENT_TRIES = 3
 RECONCILE_CHECKS = 2
 DRAIN_READS = 16
 REQUEST_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
-RELEASABLE = ("client_unavailable", "manual_mode")
+RELEASABLE = ("client_unavailable", "manual_mode", "paused")
 EVENT_TYPES = {"queued": "flag_queued", "sending": "flag_sent", "correct": "flag_correct",
                "incorrect": "flag_incorrect", "unknown": "flag_unknown", "held": "flag_held",
                "rejected": "flag_rejected", "duplicate": "flag_duplicate", "superseded": "flag_superseded",
@@ -93,10 +94,11 @@ class Attempt:
 
 class Gate:
     def __init__(self, store: Store, client, settings=None, redactor=None, *, on_solved=None, on_hold=None,
-                 clock=time.time, sleep=time.sleep, provenance_wait_s: float = PROVENANCE_WAIT_S,
+                 paused=None, clock=time.time, sleep=time.sleep, provenance_wait_s: float = PROVENANCE_WAIT_S,
                  reconcile_s: float = RECONCILE_S):
         self.store, self.client = store, client
         self._settings = settings
+        self.paused = paused or (lambda challenge: False)  # the controller's start gate: hold, never send
         self.redactor = redactor or store.redactor
         self.on_solved = on_solved or (lambda challenge: None)
         self.on_hold = on_hold or (lambda challenge: None)
@@ -151,6 +153,8 @@ class Gate:
         settings, wrong = self.settings, self.fold.wrong.get(challenge, 0)
         if wrong >= (settings.wrong_ceiling if override else settings.wrong_cap):
             return "wrong_cap"
+        if self.paused(challenge):  # even an approved flag: nothing leaves before the owner's start
+            return "paused"
         if not override and settings.submit_mode == "manual":
             return "manual_mode"
         if self._client_problem():
@@ -656,8 +660,8 @@ class Gate:
             return len(queued)
 
     def release(self, reason: str, challenge: str | None = None) -> int:
-        """Queue again the flags held for ``client_unavailable`` (the client is back) or ``manual_mode`` (auto again);
-        send-time checks still apply."""
+        """Queue again the flags held for ``client_unavailable`` (the client is back), ``manual_mode`` (auto again) or
+        ``paused`` (the owner's start); send-time checks still apply."""
         if reason not in RELEASABLE:
             raise Refused(f"only flags held for {RELEASABLE} are released automatically")
         with self._lock:

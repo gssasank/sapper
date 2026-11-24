@@ -789,7 +789,7 @@ def test_eligible_and_skip_reason_for_each_case(env):
     store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
     for cid, extra in (("s-solved", {}), ("s-hold", {}), ("s-stopped", {}), ("s-turns", {}),
                        ("s-files", {"htb_id": 9, "source": "htb"}), ("s-target", {"has_container": True}),
-                       ("s-ok", {})):
+                       ("s-held", {}), ("s-ok", {})):
         store.add_challenge(cid, category="fin", **extra)
     store.add_challenge("s-cool", category="lonly")
     lines = [{"flag_id": "F1", "challenge": "s-solved", "status": "owner_ok", "value": "HTB{a1}", "decided_at": 1.0}]
@@ -798,6 +798,7 @@ def test_eligible_and_skip_reason_for_each_case(env):
     for line in lines:
         store.append_flag({"attempt_id": "x", "request_id": line["flag_id"], **line})
     store.append_ledger("owner_stopped", challenge="s-stopped")
+    store.append_ledger("hold", challenge="s-held", reason="by hand")
     store.append_ledger("turn_started", challenge="s-turns", turn_n=0, box_start=1.0, box_s=30, lanes=["finish"])
     store.append_ledger("turn_ended", challenge="s-turns", turn_n=0, reason="finished")
     store.append_ledger("imported", challenge="s-files", htb_id=9, has_files=True)
@@ -810,7 +811,7 @@ def test_eligible_and_skip_reason_for_each_case(env):
     c = env.controller(client=DisabledClient("none", "off"))
     rows = {r["id"]: r for r in snapshot(c)["challenges"]}
     expected = {"s-solved": "solved", "s-hold": "on_hold", "s-stopped": "owner_stopped", "s-turns": "max_turns",
-                "s-files": "no_files", "s-target": "no_target", "s-cool": "cooldown", "s-ok": None}
+                "s-files": "no_files", "s-target": "no_target", "s-cool": "cooldown", "s-held": "held", "s-ok": None}
     assert {cid: r["skip_reason"] for cid, r in rows.items()} == expected
     assert {cid for cid, r in rows.items() if r["eligible"]} == {"s-ok"}
     assert rows["s-cool"]["retry_after"] == until and rows["s-cool"]["state"] == "stuck"
@@ -3931,3 +3932,208 @@ def test_an_owner_difficulty_change_changes_the_chain_from_the_next_turn_not_the
     assert [a["lane"] for a in env.ledger("attempt_started", "dc")] == ["idle-a", "idle-b"]
     assert env.call("stop", challenge="dc", attempt_id=second["data"]["attempt_id"])["ok"]
     wait_for(lambda: len(env.ledger("turn_ended", "dc")) == 2, 15, "the second turn to end")
+
+
+# ---------------------------------------------------------------- start gate, halt and hold (Plan 013 A-1)
+
+
+def running(c: Controller, cid: str, timeout: float = 30):
+    """The attempt running on ``cid`` once its worker's folders exist (``active`` is published before them)."""
+    def ready():
+        active = c.active
+        if active is not None and active.challenge == cid and (active.run_dir / "agent").is_dir() and (
+                active.run_dir / "htb").is_dir():
+            return active
+        return None
+    return wait_for(ready, timeout, f"the attempt on {cid}")
+
+
+def test_the_start_gate_holds_a_recovered_turn_and_every_flag_until_resume(env):
+    """queue.start_paused: after a launch nothing acts (no recovered turn, no container, no download, no flag sent,
+    neither a queued one nor one recovered from a killed worker) until `queue resume`."""
+    env.write_settings(queue={"start_paused": True, "time_box_s": 60})
+    env.add_htb(601, "Gate One", "idle", files=False)
+    env.add_htb(602, "Gate Two", "idle", files=False)
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("gate-one", category="idle", htb_id=601, source="htb", name="Gate One")
+    store.add_challenge("gate-two", category="idle", htb_id=602, source="htb", name="Gate Two")
+    aid = "20260101T000000Z-gate-one-claude-0001"
+    store.append_ledger("turn_started", challenge="gate-one", turn_n=0, box_start=time.time(), box_s=60,
+                        lanes=["idle-a", "idle-b"], reason="queue")
+    store.append_ledger("attempt_started", attempt_id=aid, challenge="gate-one", lane="idle-a", agent="claude",
+                        instance_n=1, reason="queue", turn_n=0, deadline_at=time.time() + 60)
+    run_dir = env.event_dir / "attempts" / aid
+    (run_dir / "agent").mkdir(parents=True)
+    (run_dir / "htb").mkdir()
+    printed_candidate(run_dir, FLAG)  # the killed worker's last candidate
+    store.append_flag({"flag_id": "F1", "challenge": "gate-two", "attempt_id": "older", "request_id": "r1",
+                       "status": "queued", "value": FLAG, "instance_n": 1, "override": True, "priority": 1})
+    # (approved by the owner before the restart: it still waits for the start)
+    c = env.serve()
+    wait_for(lambda: len([f for f in c.gate.flags() if f["status"] == "held"]) == 2, 15, "both flags held")
+    assert {f["reason"] for f in c.gate.flags()} == {"paused"}
+    time.sleep(0.5)
+    assert not fake.calls(env.fake_path, "submit") and not fake.calls(env.fake_path, "container_start")
+    assert not fake.calls(env.fake_path, "download")
+    assert [a["reason"] for a in env.ledger("attempt_started")] == ["queue"] and c._resume is not None
+    snap = snapshot(c)
+    assert snap["queue"]["state"] == "paused" and snap["queue"]["start_gate"] == "launch"
+    assert "waiting for the owner's start" in env.call("status")["message"]
+    assert "paused" in snap["flags"][0]["held_reason"]
+    reply = env.call("queue", action="resume")
+    assert reply["ok"] and reply["message"].startswith("Sapper started")
+    wait_for(lambda: c.gate.is_solved("gate-one") and c.gate.is_solved("gate-two"), 30, "both flags sent")
+    wait_for(lambda: env.ledger("turn_ended", "gate-one"), 30, "the recovered turn to end")
+    assert snapshot(c)["queue"]["start_gate"] is None
+
+
+def test_a_restart_after_a_resume_waits_again_and_imports_while_paused(env):
+    """The start gate does not read the ledger's last resume: every launch waits. The import timer reads HTB's
+    challenge list while paused, with no download and no container start."""
+    env.write_settings(queue={"start_paused": True, "import_s": 1})
+    env.add_htb(611, "First", "web", container=True)
+    c = env.serve()
+    wait_for(lambda: c.store.challenge("first"), 15, "the import while paused")
+    time.sleep(1.0)
+    assert not env.ledger("turn_started") and not fake.calls(env.fake_path, "download")
+    assert not fake.calls(env.fake_path, "container_start")
+    assert env.call("queue", action="resume")["ok"]
+    wait_for(lambda: c.gate.is_solved("first"), 30, "the solve after the resume")
+    c.shutdown()
+    env.add_htb(612, "Second", "web")
+    c2 = env.serve()
+    wait_for(lambda: c2.store.challenge("second"), 15, "the import after the restart")
+    time.sleep(1.0)
+    assert snapshot(c2)["queue"]["start_gate"] == "launch" and len(env.ledger("turn_started")) == 1
+    assert len(fake.calls(env.fake_path, "download")) == 1  # only First's, after the first resume
+
+
+def test_an_owner_start_while_gated_runs_only_that_challenge_and_sends_its_flags(env):
+    env.write_settings(queue={"start_paused": True})
+    env.add_htb(631, "Og One", "web", files=False)
+    env.add_htb(632, "Og Two", "web", files=False)
+    c = env.serve()
+    assert env.call("challenge_import", download=False)["ok"]
+    wait_for(lambda: c.store.challenge("og-one") and c.store.challenge("og-two"), 15, "the import")
+    reply = env.call("start", challenge="og-one")
+    assert reply["ok"] and "queue resume" in reply["message"]
+    wait_for(lambda: c.gate.is_solved("og-one"), 30, "the owner's start to solve")
+    time.sleep(0.5)
+    assert [t["challenge"] for t in env.ledger("turn_started")] == ["og-one"]
+    assert snapshot(c)["queue"]["start_gate"] == "launch"
+
+
+def test_halt_stops_the_turn_holds_flags_lists_sent_ones_and_survives_a_restart(env):
+    env.write_settings(spacing_s=60, queue={"time_box_s": 120})
+    env.add_htb(621, "Halted", "idle", files=False)
+    fake.set_knob(env.fake_path, "unparsed_reply", True)
+    c = env.serve()
+    active = running(c, "halted")
+    printed_candidate(active.run_dir, "HTB{wrong_but_sent}")  # sent; the reply says nothing clear: unknown
+    wait_for(lambda: [f for f in c.gate.flags("halted") if f["status"] == "unknown"], 15, "the unknown flag")
+    printed_candidate(active.run_dir, "HTB{wrong_and_queued}")  # spacing_s keeps it queued
+    wait_for(lambda: [f for f in c.gate.flags("halted") if f["status"] == "queued"], 15, "the queued flag")
+    reply = env.call("halt")
+    assert reply["ok"] and reply["data"]["stopping"] == [active.attempt_id] and reply["data"]["held_flags"] == 1
+    assert [f["status"] for f in reply["data"]["sent_flags"]] == ["unknown"]
+    assert "cannot be called back" in reply["message"]
+    wait_for(lambda: env.ledger("turn_ended", "halted"), 15, "the halted turn")
+    assert env.ledger("turn_ended", "halted")[0]["reason"] == "halted"
+    time.sleep(0.5)
+    assert len(env.ledger("turn_started")) == 1 and len(fake.calls(env.fake_path, "submit")) == 1
+    assert [f["reason"] for f in c.gate.flags("halted") if f["status"] == "held"] == ["paused"]
+    snap = snapshot(c)
+    assert snap["queue"]["start_gate"] == "halt" and snap["queue"]["state"] == "paused"
+    refused = env.call("start", challenge="halted")
+    assert not refused["ok"] and "halted" in refused["message"]
+    c.shutdown()
+    c2 = env.serve()  # start_paused is off: the halt in the ledger alone keeps Sapper waiting
+    time.sleep(1.0)
+    assert len(env.ledger("turn_started")) == 1 and snapshot(c2)["queue"]["start_gate"] == "halt"
+    assert "HALTED" in env.call("status")["message"]
+    assert env.call("queue", action="resume")["ok"]
+    wait_for(lambda: len(env.ledger("turn_started")) == 2, 30, "a new turn after the resume")
+    assert not [f for f in c2.gate.flags("halted") if f["status"] == "held" and f["reason"] == "paused"]
+
+
+def test_hold_keeps_sapper_off_a_challenge_until_unhold_across_a_restart(env):
+    c = env.serve()
+    assert env.call("challenge_add", id="hd1", category="idle")["ok"]
+    active = running(c, "hd1")
+    reply = env.call("hold", challenge="hd1", reason="the owner works it by hand")
+    assert reply["ok"] and reply["data"]["stopping"] == [active.attempt_id]
+    wait_for(lambda: env.ledger("turn_ended", "hd1"), 15, "the held turn")
+    assert env.ledger("turn_ended", "hd1")[0]["reason"] == "held" and row(c, "hd1")["skip_reason"] == "held"
+    refused = env.call("start", challenge="hd1")
+    assert not refused["ok"] and "unhold hd1" in refused["message"]
+    assert not env.call("queue", action="pin", challenge="hd1")["ok"]
+    assert not env.call("hold", challenge="hd1")["ok"]
+    time.sleep(0.5)
+    assert len(env.ledger("turn_started", "hd1")) == 1
+    c.shutdown()
+    c2 = env.serve()
+    time.sleep(0.5)
+    assert row(c2, "hd1")["skip_reason"] == "held" and len(env.ledger("turn_started", "hd1")) == 1
+    assert cli.main(["htb", "unhold", "hd1", "--event", EVENT]) == 0  # the command table's CLI parser
+    assert not env.call("unhold", challenge="hd1")["ok"]
+    wait_for(lambda: len(env.ledger("turn_started", "hd1")) == 2, 30, "the queue to pick it again")
+
+
+def test_stop_needs_no_attempt_id_and_a_stop_racing_a_correct_flag_is_solved(env):
+    env.add_htb(641, "Race", "idle", files=False)
+    c = env.serve()
+    active = running(c, "race")
+    submit = c.client.submit
+
+    def slow_submit(*args, **kwargs):  # HTB takes its time: the flag is `sending` while the owner's stop lands
+        time.sleep(3.0)
+        return submit(*args, **kwargs)
+
+    c.client.submit = slow_submit
+    printed_candidate(active.run_dir, FLAG)
+    wait_for(lambda: [f for f in c.gate.flags("race") if f["status"] == "sending"], 15, "the flag on its way")
+    assert env.call("stop", challenge="race")["ok"]  # no attempt id: the running one
+    wait_for(lambda: env.ledger("turn_ended", "race"), 15, "the stopped turn")
+    assert env.ledger("turn_ended", "race")[0]["reason"] == "solved"  # not owner_stopped: the flag was correct
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("challenge_add", id="st2", category="idle")["ok"]
+    reply = env.call("stop", challenge="st2")
+    assert reply["ok"] and reply["message"].startswith("nothing runs on st2")
+    assert row(c, "st2")["skip_reason"] == "owner_stopped"
+
+
+def test_halt_gives_up_a_container_start_in_progress_and_stops_it(env):
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 60})
+    env.add_htb(651, "Slow Box", "idle", container=True, files=False)
+    fake.set_knob(env.fake_path, "ready_after", 100000)  # never ready while the test runs
+    c = env.serve()
+    wait_for(lambda: "slow-box" in c._polling, 30, "the container start to wait for ready")
+    assert env.call("halt")["ok"]
+    wait_for(lambda: fake.calls(env.fake_path, "container_stop"), 15, "the started container to be stopped")
+    time.sleep(0.5)
+    assert not env.ledger("attempt_started") and not env.ledger("instance", "slow-box")
+    assert len(fake.calls(env.fake_path, "container_start")) == 1
+
+
+def test_a_halt_just_after_the_last_ready_check_still_stops_the_new_container(env):
+    env.add_htb(652, "Late Box", "idle", container=True, files=False)
+    c = env.serve(load_adapter=any_fake)
+    assert env.call("queue", action="pause")["ok"]
+    wait_for(lambda: c.store.challenge("late-box") or env.call("challenge_import", download=False) and False, 15,
+             "the import")
+    new_instance = c._new_instance
+
+    def halt_first(*args, **kwargs):  # the owner's halt lands between the ready check and the new instance
+        c.handle({"id": "late-halt-0001", "op": "halt", "args": {}, "by": "cli"})
+        return new_instance(*args, **kwargs)
+
+    c._new_instance = halt_first
+    reply = env.call("container", challenge="late-box", action="start", expect_instance=1)
+    assert reply["ok"]
+    wait_for(lambda: fake.calls(env.fake_path, "container_stop"), 30, "the late container to be stopped")
+    wait_for(lambda: any(e["data"].get("action") == "aborted" for e in env.events("container")), 15, "the event")
+    owed = env.ledger("container_stop_owed", "late-box")  # durable before the stop: a crash leaves it to recovery
+    assert owed and owed[0]["at"] <= fake.calls(env.fake_path, "container_stop")[0]["at"]
+    c.shutdown()
+    c2 = env.controller()
+    assert not c2.container_running.get("late-box")

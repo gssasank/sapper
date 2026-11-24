@@ -16,16 +16,20 @@ from pathlib import Path
 import anyio
 from mcp import Client, StdioServerParameters
 
-from sapper.htb import mcp_server
+import pytest
+
+from sapper import cli
+from sapper.htb import commands as htb_commands, mcp_server
+from sapper.htb.controller import Controller
 from tests.test_htb_controller import EVENT, FLAG, env, wait_for  # noqa: F401  (env is a fixture)
 
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = {"status", "events", "flags", "htb_info", "challenge_add", "challenge_import", "start", "stop", "hint",
          "switch", "target", "container", "settings", "queue", "flag_record", "flag_approve", "difficulty", "extend",
-         "parallel", "category"}
+         "parallel", "category", "halt", "hold", "unhold"}
 UNTRUSTED_TOOLS = ("status", "events", "flags", "htb_info")
 OWNER_ONLY_TOOLS = ("flag_approve", "flag_record", "container", "settings", "stop", "challenge_import", "difficulty",
-                    "extend", "parallel", "category")
+                    "extend", "parallel", "category", "halt", "hold", "unhold")
 ATTEMPT_TOOLS = ("stop", "hint", "switch", "extend")
 
 
@@ -95,6 +99,29 @@ def test_tools_list_is_exactly_the_plan_and_says_what_to_trust():
         assert too_many.is_error  # the published schema is enforced before anything reaches the controller
 
     session(test, params("--event", EVENT))
+
+
+def test_cli_mcp_and_controller_agree_on_the_command_table(capsys):
+    """Plan 013 D6: every command of the one table is a controller op, a CLI subcommand with the same arguments and an
+    MCP tool with the same required arguments; and the MCP's tools are exactly the controller's ops."""
+    assert set(htb_commands.NAMES) <= set(Controller.OPS) and set(TOOLS) == set(Controller.OPS)
+
+    async def test(client):
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        assert set(tools) == set(Controller.OPS)
+        for command in htb_commands.COMMANDS:
+            schema = tools[command.name].input_schema
+            assert set(schema["properties"]) == {a.name for a in command.args}, command.name
+            assert set(schema.get("required") or []) == {a.name for a in command.args if a.required}, command.name
+
+    in_memory(test)
+    for command in htb_commands.COMMANDS:
+        with pytest.raises(SystemExit) as done:
+            cli.main(["htb", command.name, "--help"])
+        assert done.value.code == 0
+        usage = capsys.readouterr().out.split("\n\n")[0]
+        for arg in command.args:
+            assert (arg.name if arg.required else "--" + arg.name.replace("_", "-")) in usage, (command.name, arg)
 
 
 def test_round_trips_owner_actions_and_flag_approve_against_a_live_controller(env):
@@ -222,7 +249,8 @@ def test_the_server_never_loads_the_token_or_the_htb_client(env, tmp_path):
                                                                "expect_status": "held"},
                  "flag_approve": {"flag_id": "F9"}, "difficulty": {"challenge": "nope", "difficulty": "hard"},
                  "extend": {"challenge": "nope", "minutes": 5, "attempt_id": "x"},
-                 "parallel": {"challenge": "nope", "mode": "on"}, "category": {"challenge": "nope", "category": "web"}}
+                 "parallel": {"challenge": "nope", "mode": "on"}, "category": {"challenge": "nope", "category": "web"},
+                 "hold": {"challenge": "nope"}, "unhold": {"challenge": "nope"}, "halt": {}}
         assert set(calls) == TOOLS
         for tool, args in calls.items():
             reply = await call(client, tool, **args)

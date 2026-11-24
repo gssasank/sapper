@@ -54,11 +54,12 @@ SOLVED = ("correct", "owner_ok")
 CHALLENGE_STATES = ("new", "running", "idle", "needs_owner", "stuck", "solved", "on_hold")
 FLAG_STATUSES = ("queued", "sending", "correct", "incorrect", "unknown", "not_sent", "held", "rejected", "duplicate",
                  "superseded", "owner_ok", "owner_bad")
-HELD_REASONS = ("manual_mode", "wrong_cap", "unknown", "client_unavailable", "candidate_cap", "stale_instance")
+HELD_REASONS = ("manual_mode", "wrong_cap", "unknown", "client_unavailable", "candidate_cap", "stale_instance",
+                "paused")
 REJECT_REASONS = ("sanity", "decoy", "no_provenance")
 UNKNOWN_KINDS = ("no_reply", "unparsed_reply")
 VENDORS = ("claude", "codex", "deepseek")
-SKIP_REASONS = ("solved", "on_hold", "max_turns", "no_files", "no_target", "owner_stopped", "cooldown")
+SKIP_REASONS = ("solved", "on_hold", "max_turns", "no_files", "no_target", "owner_stopped", "cooldown", "held")
 DIFFICULTY_SOURCES = ("owner", "htb", "points", "solves", "default")
 QUEUE_STATES = ("running", "paused", "idle")
 
