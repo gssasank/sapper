@@ -43,9 +43,20 @@ OTHER_CREDENTIALS = (r"\.config/(sapper|gh|agent-hardness)\b|auth\.json|\.ssh/|\
                      r"|checker(-admin)?\.env|\.key\b")
 
 
-def credentials_pattern() -> re.Pattern:
+class AnyOf:
+    """Patterns compiled one by one (a harness's own regex may carry inline flags); ``search`` finds the first hit."""
+
+    def __init__(self, patterns: list[re.Pattern]):
+        self.patterns = patterns
+
+    def search(self, text: str) -> re.Match | None:
+        return next((m for p in self.patterns if (m := p.search(text))), None)
+
+
+def credentials_pattern() -> AnyOf:
     """Each known harness's own login or key files (``INFO.credentials``), then the rest."""
-    return re.compile("|".join([p for h in registry.harnesses() for p in h.credentials] + [OTHER_CREDENTIALS]), re.I)
+    return AnyOf([re.compile(p, re.I) for h in registry.harnesses() for p in h.credentials]
+                 + [re.compile(OTHER_CREDENTIALS, re.I)])
 
 
 FLAG_PATTERNS[CREDENTIALS] = credentials_pattern()

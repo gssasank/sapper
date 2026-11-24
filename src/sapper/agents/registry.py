@@ -23,9 +23,11 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 @dataclass(frozen=True)
 class Harness:
     name: str                                   # the lanes' `agent` value and the adapter module's name
-    program: str | None = None                  # its program; the freeze records `<program> --version`
+    program: str | None = None                  # its program
+    version: str | None = None                  # "module:function"() -> its version; None: `<program> --version`
     process_names: tuple[str, ...] = ()         # its own processes' /proc/<pid>/comm (egress does not count them)
     conversation: str | None = None             # "module:function"(log_dir, prompt) -> (steps, info), for tracing
+    tool_records: str = "tool_calls.jsonl"      # its tool-record file in agent/ (new harnesses: the ToolCall shape)
     # sapper doctor's readiness check: a status command (exit 0 = logged in), or a "module:function"
     # returning (row name, ok, detail); None = the program check only.
     login: tuple[str, ...] | str | None = None

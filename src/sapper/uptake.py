@@ -66,7 +66,7 @@ def variant_settings(study: dict, harness: str, category: str, variant: str) -> 
     if variant not in cat["variants"]:
         raise ValueError(f"variant {variant!r} is not run for {category} (variants: {cat['variants']})")
     agent = study["harness"][harness]["agent"]
-    card = study["card"][category].strip().replace("{mcp_names}", MCP_NAMES.get(agent, ""))
+    card = study["card"][category].strip().replace("{mcp_names}", (getattr(registry.get(agent), "mcp_names", None) or ""))
     options: dict = {"record_programs": tuple(cat.get("record_programs") or ()), "record_heads": True}
     has_mcp = bool((kits.load(cat["kit"]).mcp))
     if variant == "A":

@@ -164,6 +164,8 @@ def git(code: Path, *args: str) -> str:
 
 def cli_version(agent: str) -> str | None:
     info = registry.get(agent)
+    if info and info.version:
+        return registry.resolve(info.version)()
     cli = info.program if info else None
     if cli is None or shutil.which(cli) is None:
         return None

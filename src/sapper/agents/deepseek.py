@@ -62,7 +62,7 @@ POLL_S = 0.1
 
 INFO = Harness(
     name="deepseek", program="dsh", process_names=("dsh", "deepseek-harnes", "MainThread"),
-    conversation="sapper.conversation:deepseek", login="sapper.doctor:deepseek_key_file",
+    conversation="sapper.conversation:deepseek", tool_records="tools.jsonl", login="sapper.doctor:deepseek_key_file",
     credentials=(r"deepseek\.env",),
     mcp_names="Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`.")
 

@@ -71,7 +71,7 @@ def _toy_adapter_module(program):
     module.make_adapter = ToyAdapter
     module.read = read
     module.INFO = registry.Harness(name="toy", program=str(program), conversation=f"{module.__name__}:read",
-                                   credentials=(r"\.toyrc\b",))
+                                   credentials=(r"(?i)\.toyrc\b",))  # inline flags must not break the audit
     return module
 
 
@@ -115,6 +115,16 @@ def test_a_harness_from_the_tests_folder_runs_with_no_other_edit(toy, data_dir, 
     assert tool["metadata"]["end_known"] is True  # its time came from the tool records
 
 
+def test_a_version_reader_replaces_the_program_probe(monkeypatch):
+    module = types.ModuleType("versioned_harness_for_tests")
+    module.make_adapter, module.runtime = (lambda: None), (lambda: "runtime 9.9")
+    module.INFO = registry.Harness(name="versioned", program="/nonexistent", version=f"{module.__name__}:runtime")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setattr(registry, "_registered", {})
+    registry.register(module)
+    assert evaluate.cli_version("versioned") == "runtime 9.9"
+
+
 def test_register_refuses_a_module_without_a_record_or_a_taken_name(monkeypatch):
     monkeypatch.setattr(registry, "_registered", {})
     with pytest.raises(ValueError, match="INFO"):
@@ -139,8 +149,9 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
     # (a start outside the sandbox) leaves a mark.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for program in ("claude", "codex", "dsh"):
-        stub = bin_dir / program
+    program = registry.get(name).program
+    for each in {h.program for h in registry.harnesses() if h.program}:
+        stub = bin_dir / each
         stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo stub && exit 0\necho "$@" > {outside}\nexit 1\n')
         stub.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
@@ -152,7 +163,7 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
         from sapper.agents import deepseek
         import deepseek_harness_runtime
         monkeypatch.setattr(deepseek, "_read_key", lambda path: "dummy-key")
-        monkeypatch.setattr(deepseek_harness_runtime, "resolve_bundled_launch_args", lambda: [str(bin_dir / "dsh")])
+        monkeypatch.setattr(deepseek_harness_runtime, "resolve_bundled_launch_args", lambda: [str(bin_dir / program)])
     adapter = load(name)
     work, logs = tmp_path / "work", tmp_path / "run" / "agent"
     work.mkdir()
@@ -168,4 +179,4 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
     finally:
         timer.cancel()
     assert seen.is_file() and not outside.exists(), f"{name} started its program outside sandbox.wrap"
-    assert str(bin_dir / ("dsh" if name == "deepseek" else name)) in seen.read_text()
+    assert str(bin_dir / program) in seen.read_text()
