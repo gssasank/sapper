@@ -3410,7 +3410,21 @@ class Controller:
 
     def _op_settings_check(self, args: dict, by: str):
         """Validate a settings file as the controller would load it (``config.load``), without using it: its lanes and
-        chains by display name, or the error. Only an absolute path to a ``.toml`` file."""
+        chains by display name, or the error. Only an absolute path to a regular ``.toml`` file. Every message (the
+        file's name included) is redacted and loses the words of ``config.FORBIDDEN_WORDS``."""
+        def scrub(text: str) -> str:
+            text = self.redactor.redact(text)
+            for word in config.FORBIDDEN_WORDS:
+                text = re.sub(re.escape(word), "[word]", text, flags=re.IGNORECASE)
+            return text
+
+        try:
+            ok, message, data = self._settings_check(args)
+        except Refused as error:
+            raise Refused(scrub(str(error))) from None
+        return ok, scrub(message), data
+
+    def _settings_check(self, args: dict):
         file = self._text(args, "file", 4096)
         path = Path(file)
         if not path.is_absolute() or path.suffix != ".toml":
@@ -3423,11 +3437,8 @@ class Controller:
             raise Refused(f"{path.name} is not a regular settings file")
         try:
             checked = config.load(path)
-        except config.ConfigError as error:
-            text = str(error)
-            for word in config.FORBIDDEN_WORDS:  # a display-name error quotes them: never in a reply
-                text = re.sub(re.escape(word), "[word]", text, flags=re.IGNORECASE)
-            return False, f"{path.name} is not valid: {text}", {"valid": False}
+        except config.ConfigError as error:  # a display-name error quotes the forbidden words: scrubbed by the caller
+            return False, f"{path.name} is not valid: {error}", {"valid": False}
         chains = {k: [checked.display(x) for x in v] for k, v in sorted(checked.chain.items())}
         lanes = [checked.display(x) for x in checked.lanes]
         return True, (f"{path.name} is valid: {len(lanes)} lanes ({', '.join(lanes)}); chains: "

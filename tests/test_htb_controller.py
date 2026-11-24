@@ -4347,7 +4347,7 @@ def test_recovery_backfills_attempt_solved_and_categories_need_a_vendor_signal(e
 
 def test_settings_check_never_quotes_forbidden_words_and_refuses_special_files(env, tmp_path):
     env.serve()
-    named = tmp_path / "named.toml"
+    named = tmp_path / "mythos-cyber.toml"  # a forbidden word in the name and in the error
     named.write_text(config.HTB_FILE.read_text().replace('display = "cc1-medium"', 'display = "mythos-medium"'))
     reply = env.call("settings_check", by="mcp", file=str(named))
     assert not reply["ok"] and not any(w in json.dumps(reply).lower() for w in FORBIDDEN_ON_PAGE)
