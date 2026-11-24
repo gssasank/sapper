@@ -277,7 +277,8 @@ REACH_WAIT_S = 30.0        # ... for at most this long, after the container is r
 PREFLIGHT_RETRY_S = 60.0   # while the start-up check holds the queue, the driver runs it again at most this often
 STOP_SETTLE_S = 5.0        # an owner stop or halt waits at most this long for the attempt's flags still being sent
 HALTED_WHY = "the owner halted Sapper"
-DIGEST_FLAG = re.compile(r"[A-Za-z0-9_]{2,16}\{[^\s{}]{1,200}\}")  # any flag shape, one character of body upwards
+DIGEST_CAP = 950  # the digest's text stays under the reply's 1000-character cap
+DIGEST_FLAG = re.compile(r"[A-Za-z0-9_]{1,16}\{[^\s{}]{1,200}\}")  # any flag shape, one character upwards
 # Why an attempt failed, as a fixed word in ``attempt_ended`` and its event (Plan 013 A6); the raw text (an adapter's
 # error, a runner exception) stays in the attempt's own folder, never in events.jsonl or state.json.
 ERROR_CATEGORIES = ("provider_block", "usage_limit", "vendor_error", "worker_crash", "runner_error")
@@ -480,6 +481,7 @@ class Controller:
         self.start_gate = False                     # queue.start_paused: nothing acts after this launch until resume
         self._owner_go: set[str] = set()            # challenges the owner started while the start gate was closed
         self.held: dict[str, str | None] = {}       # the owner's `hold` (ledger): challenge -> reason
+        self.held_by_controller: set[str] = set()   # ... those the controller placed itself (a provider block)
         self.team_solved: dict[str, float] = {}     # challenge -> when HTB's team solves first listed it (ledger)
         self.solved_by_attempt: dict[str, str] = {}  # challenge -> the attempt whose flag solved it (ledger)
         self._team_htb: dict[str, float] = {}       # HTB id -> when a team solves reply first listed it (this run)
@@ -867,7 +869,9 @@ class Controller:
                         line.get("blocks_vendor") or line.get("provider_block")):
                     self.vendor_blocked.setdefault(cid, set()).add(agent)
                 if kind == "attempt_ended" and decided.get("action") == "end" and decided.get("reason") == "provider_block":
-                    self.held.setdefault(cid, "provider_block")  # a later `unhold` line lifts it
+                    if cid not in self.held:  # a later `unhold` line lifts it
+                        self.held[cid] = "provider_block"
+                        self.held_by_controller.add(cid)
                 turn = open_turns.get(cid)
                 if kind == "attempt_ended" and turn is not None and turn.last_attempt == line.get("attempt_id"):
                     turn.decision = line.get("decision") or {"action": "interrupted"}
@@ -926,8 +930,11 @@ class Controller:
                 self.team_solved.setdefault(cid, float(line.get("seen_at") or line.get("at") or 0))
             elif kind == "hold":
                 self.held[cid] = line.get("reason")
+                if line.get("by") == "controller":
+                    self.held_by_controller.add(cid)
             elif kind == "unhold":
                 self.held.pop(cid, None)
+                self.held_by_controller.discard(cid)
             elif kind == "queue":
                 action = line.get("action")
                 if action in ("pause", "resume"):
@@ -3546,11 +3553,10 @@ class Controller:
                 text = re.sub(re.escape(word), "[word]", text, flags=re.IGNORECASE)
             return text
 
-        def step_text(step: dict, cid: str) -> str:  # an agent's command: never a note's text, never the words
-            tool, text = str(step.get("tool") or ""), str(step.get("text") or "")
-            if "notes.md" in text.lower():
-                return f"{tool} (writes or reads NOTES.md; not shown)".strip()
-            return no_words(clean(f"{tool} {text}".strip(), cid))[:160]
+        def step_text(step: dict, cid: str) -> str:  # the tool and the program only: never its arguments (a note's
+            # text, a flag or a secret can sit in them, and the reader may have cut them before NOTES.md shows)
+            program = (str(step.get("text") or "").split() or [""])[0][:40]
+            return no_words(clean(f"{step.get('tool') or ''} {program}".strip(), cid))
 
         def hm(t) -> str:
             try:
@@ -3561,6 +3567,7 @@ class Controller:
         rows, queue = snap["challenges"], snap["queue"]
         with self.lock:
             held_challenges = dict(self.held)
+            by_controller = set(self.held_by_controller)
             live = {a.challenge: a.attempt_id for a in (self.active, self._awaiting) if a is not None}
         solved = [{"challenge": r["id"], "by": r.get("solved_by") or "flag", "at": r.get("solved_at")}
                   for r in rows if r["state"] == "solved"]
@@ -3580,8 +3587,10 @@ class Controller:
                     reader.poll(now, live=False)
                     if reader.reader is None or not reader.reader.behind:
                         break
+                view = reader.view()
+                unavailable = bool(view.get("unavailable"))
                 steps = [{"at": st.get("at") if isinstance(st.get("at"), (int, float)) else None,
-                          "text": step_text(st, r["id"])} for st in reader.view()["steps"][-2:]]
+                          "text": step_text(st, r["id"])} for st in view["steps"][-2:]]
             except Exception:  # noqa: BLE001 - a transcript the reader cannot parse: the digest goes on without steps
                 unavailable = True
             started = r.get("attempt_started_at")
@@ -3603,7 +3612,7 @@ class Controller:
             if r["state"] == "solved":
                 continue
             if cid in held_challenges:
-                why = "a provider block" if held_challenges[cid] == "provider_block" else "by you"
+                why = "a provider block" if cid in by_controller else "by you"
                 waiting.append(f"{cid}: held ({why}; `unhold {cid}`)")
             elif r["state"] == "needs_owner":
                 waiting.append(f"{cid}: its last attempt ended in an error")
@@ -3627,13 +3636,26 @@ class Controller:
                 lines.append("  (its steps could not be read)")
         if not running:
             lines.append("Nothing running.")
-        shown = solved[:12]
-        lines.append(f"Solved {len(solved)} of {len(rows)}: " + (", ".join(
-            f"{x['challenge']} ({x['by']}, {hm(x['at'])})" for x in shown) or "none")
-            + (f", +{len(solved) - len(shown)} more" if len(solved) > len(shown) else ""))
-        message = clean("\n".join(lines))
+        budget = DIGEST_CAP - len(clean("\n".join(lines))) - 40  # the reply is capped: the solved list fits in what is left
+        head, items = f"Solved {len(solved)} of {len(rows)}: ", []
+        for x in solved:
+            item = f"{x['challenge']} ({x['by']}, {hm(x['at'])})"
+            if len(head) + len(", ".join(items + [item])) > budget:
+                break
+            items.append(item)
+        lines.append(head + (", ".join(items) or ("none" if not solved else ""))
+                     + (f"{', ' if items else ''}+{len(solved) - len(items)} more" if len(items) < len(solved) else ""))
+        message = clean("\n".join(lines))[:DIGEST_CAP]
+
+        def values(value):  # redact every value, never a key (the keys are this reply's fixed schema)
+            if isinstance(value, dict):
+                return {k: values(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [values(v) for v in value]
+            return self.redactor.redact(value) if isinstance(value, str) else value
+
         data = {"read_at": now, "waiting": [clean(w) for w in waiting], "running": running, "solved": solved}
-        return True, message, self.redactor.redact_obj(data)
+        return True, message, values(data)
 
     def _op_settings_check(self, args: dict, by: str):
         """Validate a settings file as the controller would load it (``config.load``), without using it: its lanes and
@@ -3924,6 +3946,7 @@ class Controller:
             if cid in self.held:
                 return
             self.held[cid] = reason
+            self.held_by_controller.add(cid)
         self._ledger("hold", challenge=cid, reason=reason, by="controller")
         self._event("needs_owner", challenge=cid, text=f"{cid} is held ({reason}): `unhold {cid}` continues it on a vendor "
                     "not blocked on it", reason=reason)
@@ -3934,6 +3957,7 @@ class Controller:
             if cid not in self.held:
                 raise Refused(f"{cid} is not held")
             del self.held[cid]
+            self.held_by_controller.discard(cid)
         self._ledger("unhold", challenge=cid, by=by)
         return True, f"{cid} is no longer held; the queue may pick it", {"challenge": cid}
 
