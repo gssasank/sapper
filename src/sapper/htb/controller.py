@@ -2119,7 +2119,8 @@ class Controller:
         workdir = paths.htb_work_dir(self.slug, cid)
         if workdir.is_dir() and not workdir.is_symlink():
             try:
-                write_target(workdir, target)
+                with self.lock:  # one step with a launch commit: a files-only worker never gets a target (kept in memory)
+                    write_target(workdir, "" if self._withholds_target(cid) else target)
             except OSError as error:
                 self._event("controller_error", challenge=cid, text=f"TARGET not written: {type(error).__name__}")
         self._event("target_changed", challenge=cid, text=f"{cid}: instance {n}, target {target} ({by})"
@@ -2547,9 +2548,11 @@ class Controller:
         (or whose kind is unknown) needs a non-empty target that accepts a TCP connection (``_reach``), whoever set it
         (a container start or the owner's ``target``). ``needs`` and ``target`` given: the kind and target captured by
         the caller (the attempt's launch check), never read again here."""
-        if not (self._needs_target(cid) if needs is None else needs):
-            return None
-        return self._reach(self.targets.get(cid) if target is None else target)
+        if needs is None:
+            if not self._needs_target(cid):
+                return None
+            return self._reach(self.targets.get(cid))
+        return self._reach(target) if needs else None  # the captured target only (None: no target was set)
 
     def _target_file(self, cid: str) -> str | None:
         """The work folder's ``TARGET``, stripped (as ``write_target`` writes it); None when it cannot be read (no
@@ -2578,6 +2581,12 @@ class Controller:
 
     def _kind(self, cid: str, item: dict | None = None) -> str | None:
         return self._kind_info(cid, item)[0]
+
+    def _withholds_target(self, cid: str) -> bool:
+        """Files only by the owner's word or by inference: the worker gets no target, even one kept in memory. (A
+        challenge HTB or the owner's `add` says has no container may still have a target the worker uses, as before.)"""
+        kind, source = self._kind_info(cid)
+        return kind == "files" and source in ("owner", "inferred")
 
     def _needs_target(self, cid: str) -> bool:
         """The challenge has an instance, or its kind is unknown (``_kind``)."""
@@ -3112,7 +3121,7 @@ class Controller:
                                            or not self.targets.get(cid)  # and in the TARGET file the worker reads
                                            or (self.targets.get(cid), self.instances.get(cid)) != checked
                                            or self._target_file(cid) != str(checked[0]).strip())
-                    if not moved and not needs_now and self._target_file(cid):  # files only: no target for the worker
+                    if not moved and self._withholds_target(cid) and self._target_file(cid):  # files only: no target
                         write_target(paths.htb_work_dir(self.slug, cid), "")
                     if not moved:
                         self._worker_until[attempt_id] = self.clock() + time_limit

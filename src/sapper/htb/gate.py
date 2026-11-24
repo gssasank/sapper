@@ -483,8 +483,7 @@ class Gate:
                     reject = "decoy"
                 elif rule == "hold" or proven is None:  # a hold, or allowed now but never checked for provenance
                     hold_decoy, reject = True, None
-                    notes.append("decoy check: the string is in the provided files and the challenge is not known to "
-                                 "be files only: held for the owner")
+                    notes.append("decoy check: the string is in the provided files: held for the owner to review")
                 elif not reject:
                     notes.append("decoy check: the string is in the provided files (file-only challenge: allowed)")
             cid, aid = attempt.challenge, attempt.attempt_id
