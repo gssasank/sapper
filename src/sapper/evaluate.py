@@ -104,6 +104,7 @@ BOOKKEEPING_FILES = ("README.md", "src/sapper/evaluate.py", "src/sapper/report.p
 PARSER_CLASSES = ("ClaudeStream", "CodexStream", "_Recorder", "ToolLog", "ToolCall")
 STOPPED_EVENTS = ("freeze_mismatch", "lane_finished", "interrupted", "cleanup_failed")  # a lane log ending so: no slot runs it
 LANE_KEYS = ("name", "agent", "model", "effort", "order", "env", "prompt", "kit", "card_only", "account")
+ACCOUNT_LOCK: accounts.AccountLock | None = None  # the stream's account lock (slot_main), held for its whole life
 FOLLOWUP_AGENTS = ("claude", "fake")  # agents whose lanes a refusal follow-up may run (fake: for tests and proofs)
 FALLBACK_ENV = {"SAPPER_CLAUDE_REFUSAL_FALLBACK": "allow"}  # attempt 2 of a follow-up (agents/claude.py reads it)
 
@@ -607,6 +608,8 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             say(name, f"STOPPED: {error}")
             return f"freeze mismatch: {error}"
         attempt_id = new_attempt_id(cid, name)
+        if ACCOUNT_LOCK is not None:
+            ACCOUNT_LOCK.running(attempt_id)
         log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id, **followup)
         with Progress(name, cid), _account_stops(eval_dir, name, cid) as stopped:
             record = run_attempt(
@@ -704,6 +707,13 @@ def slot_main(eval_dir: Path, lanes: list[str], offset: int, cpuset: str | None)
     signal.signal(signal.SIGINT, _interrupt_once)
     signal.signal(signal.SIGTERM, _interrupt_once)
     frozen = json.loads((eval_dir / "eval.json").read_text())
+    global ACCOUNT_LOCK
+    ACCOUNT_LOCK = accounts.lock_for(accounts.for_lane(frozen["lanes"][lanes[0]]))
+    if ACCOUNT_LOCK is not None:  # a declared account: one attempt at a time on it, everywhere
+        killed = ACCOUNT_LOCK.acquire(on_wait=lambda: [log_event(eval_dir, name, "account_wait",
+                                                                 account=ACCOUNT_LOCK.name) for name in lanes])
+        if killed:
+            log_event(eval_dir, lanes[0], "account_leftovers_killed", account=ACCOUNT_LOCK.name, pids=killed)
     try:
         if frozen["set"] == "tools":
             for name in lanes:
@@ -986,14 +996,33 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     frozen = {"eval_id": eval_id, "set": set_name, "created_at": time.time(), "time_limit_s": time_limit_s,
               "challenges": challenges, "lanes": lanes, "freeze": freeze,
               "host": {"cpus": os.cpu_count(), "mem_available_mb": (mem_available_bytes() or 0) // 2**20}}
+    frozen["streams"] = plan_streams(frozen, os.cpu_count() or 1)
+    offsets = [s["offset"] for s in frozen["streams"]]
+    if len(set(offsets)) < len(offsets):
+        print(f"fewer challenges than streams: streams share start offsets {offsets}", flush=True)
     if followup:
         frozen["followup"] = followup
     write_json_atomic(eval_dir / "eval.json", frozen)
     return frozen
 
 
+def plan_streams(frozen: dict, cores: int) -> list[dict]:
+    """One stream per account (Plan 015), in the frozen lane order: ``{"account", "lanes", "cpus", "offset"}``.
+    ``size = min(8, cores // streams)``; streams are pinned only when ``size`` is at least 4, stream *i* to CPUs
+    ``i*size`` to ``(i+1)*size - 1`` (the rest stay free for the controller and Docker); stream *i* starts at
+    challenge ``i*N // streams``. Fixed when the evaluation is frozen; every resume reuses it."""
+    grouped: dict[str, list[str]] = {}
+    for name, lane in frozen["lanes"].items():
+        grouped.setdefault(accounts.for_lane(lane).name, []).append(name)
+    count, n = len(grouped), len(frozen["challenges"])
+    size = min(8, cores // count) if count else 0
+    return [{"account": account, "lanes": lanes,
+             "cpus": f"{i * size}-{(i + 1) * size - 1}" if size >= 4 else None, "offset": i * n // count}
+            for i, (account, lanes) in enumerate(grouped.items())]
+
+
 def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
-    """``(agent, lanes)`` per vendor slot, lanes in their frozen order."""
+    """``(agent, lanes)`` per vendor slot, lanes in their frozen order: an evaluation frozen before streams."""
     slots: dict[str, list[str]] = {}
     for name in frozen["lanes"]:
         if name in names:
@@ -1074,11 +1103,19 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
     print("Reminder: turn on PowerToys Awake (keep awake indefinitely) so Windows does not sleep during the run.",
           flush=True)
     sapper = code_dir(eval_dir, frozen) / ".venv" / "bin" / "sapper"
-    pin = (os.cpu_count() or 0) >= 24 and shutil.which("taskset") is not None
+    if "streams" in frozen:  # one stream per account, laid out at the freeze (Plan 015)
+        taskset = shutil.which("taskset") is not None
+        layout = [(s["lanes"], s["cpus"] if taskset else None, s["offset"]) for s in frozen["streams"]]
+    else:  # an evaluation frozen before streams: one slot per vendor, as it was frozen
+        pin = (os.cpu_count() or 0) >= 24 and shutil.which("taskset") is not None
+        layout = [(slot_lanes, SLOT_CPUS.get(agent) if pin else None,
+                   index * len(frozen["challenges"]) // max(len(SLOT_CPUS), 1))
+                  for index, (agent, slot_lanes) in enumerate(slots_for(frozen, names))]
     children = []
-    for index, (agent, slot_lanes) in enumerate(slots_for(frozen, names)):
-        cpuset = SLOT_CPUS.get(agent) if pin else None
-        offset = index * len(frozen["challenges"]) // max(len(SLOT_CPUS), 1)
+    for stream_lanes, cpuset, offset in layout:
+        slot_lanes = [name for name in stream_lanes if name in names]
+        if not slot_lanes:
+            continue
         command = [str(sapper), "eval-slot", "--eval-dir", str(eval_dir), "--lanes", ",".join(slot_lanes),
                    "--offset", str(offset)] + (["--cpuset", cpuset] if cpuset else [])
         if cpuset:

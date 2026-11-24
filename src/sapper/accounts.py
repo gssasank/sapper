@@ -331,3 +331,60 @@ def search(key: str, folders: list[Path]) -> bool | None:
                 except OSError:
                     unread = True
     return None if unread else False
+
+
+class AccountLock:
+    """One declared account, one attempt at a time across every evaluation and ``sapper run`` (Plan 015).
+
+    ``fcntl.flock`` on ``<data>/locks/account-<name>.lock``, held by a stream for its whole life (so a usage-limit
+    sleep keeps the account paused everywhere) and released by the kernel when the holder dies. The file holds the
+    attempt id now running; a new holder kills that attempt's marked processes before its first launch, so what a
+    dead stream left behind cannot share the account. The descriptor is close-on-exec: no agent inherits it."""
+
+    WAIT_S = 30
+
+    def __init__(self, name: str):
+        self.name = name
+        self.path = paths.data_dir() / "locks" / f"account-{name}.lock"
+        self.fd: int | None = None
+
+    def acquire(self, on_wait=None, wait_s: float | None = None) -> list[int]:
+        """Block until the lock is held (``on_wait()`` before each wait); return the pids of a dead holder's
+        attempt that were killed."""
+        import fcntl
+        import time
+
+        from . import procs
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if on_wait:
+                    on_wait()
+                time.sleep(self.WAIT_S if wait_s is None else wait_s)
+        self.fd = fd
+        left = os.pread(fd, 200, 0).decode(errors="replace").strip()
+        killed = procs.kill_marked(left) if left else []
+        self.running("")
+        return killed
+
+    def running(self, attempt_id: str) -> None:
+        """Note the attempt now running on the account (empty: none)."""
+        if self.fd is not None:
+            os.ftruncate(self.fd, 0)
+            os.pwrite(self.fd, attempt_id.encode(), 0)
+            os.fsync(self.fd)
+
+    def release(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def lock_for(account: Account) -> AccountLock | None:
+    """The lock of a declared account; None for a built-in one (built-in accounts take no lock)."""
+    return AccountLock(account.name) if account.entry_sha256 is not None else None
