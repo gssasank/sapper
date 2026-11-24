@@ -280,6 +280,7 @@ HALTED_WHY = "the owner halted Sapper"
 DIGEST_CAP = 950  # the digest's text stays under the reply's 1000-character cap
 SHELL_TOOLS = ("shell", "Bash", "bash")  # the step reader's names for a shell command
 PROGRAM_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.+-]{0,29}")  # a program's name (no `=`, brace, quote or path)
+PATH_RE = re.compile(r"[A-Za-z0-9_./+-]{1,120}")  # the whole first word: a plain name or path (no `=`, `>`, `<`, ...)
 DIGEST_FLAG = re.compile(r"[A-Za-z0-9_]{1,16}\{[^\s{}]{1,200}\}")  # any flag shape, one character upwards
 # Why an attempt failed, as a fixed word in ``attempt_ended`` and its event (Plan 013 A6); the raw text (an adapter's
 # error, a runner exception) stays in the attempt's own folder, never in events.jsonl or state.json.
@@ -3560,8 +3561,10 @@ class Controller:
         def step_text(step: dict, cid: str) -> str:  # the tool, and for a shell command its program: never the
             # arguments (a note's text, a flag or a secret can sit in them; the reader may have cut them)
             tool = str(step.get("tool") or "")
-            first = (str(step.get("text") or "").split() or [""])[0].rsplit("/", 1)[-1]
-            program = first if tool in SHELL_TOOLS and PROGRAM_RE.fullmatch(first) else ""
+            token = (str(step.get("text") or "").split() or [""])[0]
+            first = token.rsplit("/", 1)[-1]
+            program = (first if tool in SHELL_TOOLS and PATH_RE.fullmatch(token) and PROGRAM_RE.fullmatch(first)
+                       else "")
             return no_words(clean(f"{tool} {program}".strip(), cid))
 
         def hm(t) -> str:
@@ -3631,7 +3634,7 @@ class Controller:
         run_lines = []
         for item in running:
             if item.get("preparing"):
-                lines.append(f"Setting up {item['challenge']}")
+                run_lines.append(f"Setting up {item['challenge']}")
                 continue
             run_lines.append(f"Running {item['challenge']} on {item['lane'] or '-'}"
                              + (f" for {item['for_s'] // 60} min" if item["for_s"] is not None else "")

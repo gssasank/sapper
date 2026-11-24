@@ -4598,7 +4598,9 @@ def test_digest_shows_solved_running_and_waiting_on_one_screen_redacted(env):
     wait_for(lambda: c.gate.is_solved("done-one"), 30, "the solve")
     assert env.call("hold", challenge="kept-off", reason="Opus said cyber, mythos notes")["ok"]
     active = running(c, "busy-one")
-    with open(active.run_dir / "agent" / "transcript.jsonl", "a") as log:  # steps: a flag shape, then a note write
+    transcript = active.run_dir / "agent" / "transcript.jsonl"
+    wait_for(lambda: transcript.is_file() and '"command"' in transcript.read_text(), 15, "the worker's own command")
+    with open(transcript, "a") as log:  # steps: a flag shape, then a note write
         for command, output in ((f"echo {FLAG} HTB{{xy}} # cyber", FLAG),
                                 ("note=secret-plan; echo \"$note\" >> NOTES.md", "")):
             log.write(json.dumps({"time": time.time(), "type": "command", "command": command}) + "\n")
@@ -4630,4 +4632,21 @@ def test_digest_keeps_every_section_inside_the_reply_cap(env):
     ok, text, data = c._op_digest({}, "cli")
     assert ok and len(text) <= ctl.DIGEST_CAP and len(data["waiting"]) == 16
     assert "more" in text.splitlines()[1] and "Nothing running." in text and text.splitlines()[-1].startswith("Solved 0 of 16")
+    c.shutdown()
+
+
+
+def test_digest_steps_show_only_a_plain_program_and_setup_is_named(env):
+    c = env.controller(client=DisabledClient("none", "off"))
+    c.store.add_challenge("setup-one", category="web")
+    with c.lock:
+        c.busy = "setup-one"  # being set up: no attempt yet
+    ok, text, data = c._op_digest({}, "cli")
+    assert ok and "Setting up setup-one" in text and data["running"][0]["preparing"] is True
+    with c.lock:
+        c.busy = None
+    for token, shown in (("nmap", True), ("/usr/bin/python3", True), ("note=/tmp/private-note", False),
+                         (">/tmp/private-redirection", False), ("Q{abcdef}", False), ("'quoted'", False)):
+        visible = bool(ctl.PATH_RE.fullmatch(token)) and bool(ctl.PROGRAM_RE.fullmatch(token.rsplit("/", 1)[-1]))
+        assert visible is shown, token
     c.shutdown()
