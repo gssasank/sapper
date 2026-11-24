@@ -4609,7 +4609,7 @@ def test_digest_shows_solved_running_and_waiting_on_one_screen_redacted(env):
     assert lines[0].startswith(f"{EVENT} at ") and "queue running" in lines[0] and "provider block: switch" in lines[0]
     assert lines[1].startswith("Waiting for you:") and "kept-off: held (by you; `unhold kept-off`)" in lines[1]
     assert "Running busy-one on cc1-medium" in text and lines[-1].startswith("Solved 1 of 3: done-one (flag, ")
-    assert text.count("  shell echo") == 2  # the tool and the program only: never the arguments
+    assert text.count(" shell echo\n") == 2  # the tool and the program only: never the arguments
     blob = (text + json.dumps(data)).lower()
     assert FLAG.lower() not in blob and "htb{xy}" not in blob and "secret plan" not in blob
     assert not any(w in blob for w in ("mythos", "opus", "cyber"))
