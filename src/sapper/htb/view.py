@@ -147,7 +147,7 @@ HELD_WORDS = {"manual_mode": "manual mode: held for you to send", "wrong_cap": "
               "unknown": "HTB gave no clear answer", "client_unavailable": "HTB client unavailable",
               "candidate_cap": "too many flag candidates", "stale_instance": "found on an older instance",
               "paused": "held until you start Sapper (queue resume)",
-              "decoy_file_only": "also in the challenge files (guessed files-only): you decide"}
+              "decoy_file_only": "also in the challenge files: you decide"}
 REJECT_WORDS = {"sanity": "not a real flag", "decoy": "found in the challenge files",
                 "no_provenance": "not seen in any command output"}
 LAST_END_WORDS = {"solved": "solved", "on_hold": "on hold", "owner_stopped": "stopped by you", "halted": "halted by you",

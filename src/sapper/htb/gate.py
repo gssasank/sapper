@@ -484,6 +484,8 @@ class Gate:
         with self._lock:
             if (attempt.attempt_id, request_id) in self.fold.requests:
                 return 0
+            if decoy == "found" and reject in (None, "no_provenance") and self._decoy_rule(attempt.challenge) != "allow":
+                hold_decoy, reject = True, None  # the kind changed during the provenance wait: the owner decides
             cid, aid = attempt.challenge, attempt.attempt_id
             record = {"flag_id": f"F{self.fold.next_n}", "challenge": cid, "attempt_id": aid,
                       "request_id": request_id, "instance_n": int(entry.get("instance_n") or attempt.instance_n),

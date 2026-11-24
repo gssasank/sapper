@@ -1728,9 +1728,9 @@ class Controller:
         """Every challenge's eligibility. When nothing is eligible under ``max_turns_per_challenge``, the challenges
         over it are judged again without it: the limit then only orders the queue (fewest turns first), it never
         leaves the queue idle while an unsolved, not on hold, not owner-stopped challenge could run."""
-        items = self.store.challenges()
         rows = {}
-        with self.lock:
+        with self.lock:  # the records too: an import publishes a row with its kind facts under this lock
+            items = self.store.challenges()
             for item in items:
                 skip, retry_after = self._skip(item["id"], item, now)
                 rows[item["id"]] = {"item": item, "skip_reason": skip, "eligible": skip is None,
@@ -2255,8 +2255,9 @@ class Controller:
         before = item.get("htb_unknown") or []
         if unknown != before:
             fields["htb_unknown"] = unknown
-        if fields:
-            self.store.update_challenge(cid, **fields)
+        if fields:  # a kind change is serialised with the launch commit and the gate's send reservation
+            with self.lock, self.gate.send_lock:
+                self.store.update_challenge(cid, **fields)
         for name in unknown:
             if name not in before and not (name == "has_container" and files_only):  # files only: no warning
                 text = (f"{cid}: HTB's event details give no usable {self._htb_field(name)}; it is unknown, not \"no\", "
@@ -3086,9 +3087,10 @@ class Controller:
             # otherwise no worker starts unless the target check completed in this pass.
             stop, checked, needs = self._stop_reason(attempt_id, cid, turn.deadline), None, self._needs_target(cid)
             if stop is None:
-                with self.lock:  # the target (and instance) the check below is about
+                with self.lock:  # the kind, target and instance the check below is about
+                    needs = self._needs_target(cid)
                     checked = (self.targets.get(cid), self.instances.get(cid))
-                unreachable = self._launch_target(cid)
+                unreachable = self._reach(checked[0]) if needs else None
                 stop = self._stop_reason(attempt_id, cid, turn.deadline)
                 if stop is None and unreachable:
                     stop = "no_target"
@@ -3701,7 +3703,7 @@ class Controller:
         kind = args.get("kind")
         if kind not in (*KINDS, "auto"):
             raise Refused("kind must be files, instance or auto")
-        with self.lock:
+        with self.lock, self.gate.send_lock:  # serialised with the launch commit and the gate's send reservation
             if kind == "auto":
                 self.kind_owner.pop(cid, None)
             else:

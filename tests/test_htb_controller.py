@@ -4428,16 +4428,15 @@ def test_the_owner_kind_instance_needs_a_target_and_auto_goes_back(env):
 def test_an_owner_kind_change_after_the_target_check_never_launches_a_blind_worker(env):
     env.add_htb(725, "Switched", "idle", files=True)  # hasDocker 0: files only, no target needed
     c = env.serve(load_adapter=any_fake)
-    launch_target, calls = c._launch_target, []
+    stop_reason, calls = c._stop_reason, []
 
-    def switch_then_check(cid):  # the owner's `kind instance` lands right after the attempt's own check passed
-        why = launch_target(cid)
+    def switch_after_the_check(attempt_id, cid, *args, **kwargs):  # the attempt's second look follows its check
         calls.append(cid)
-        if len(calls) == 2:  # the first call is the turn's, before the attempt
+        if len(calls) == 2:  # the owner's `kind instance` lands right after the attempt's own target check
             c.kind_owner[cid] = "instance"
-        return why
+        return stop_reason(attempt_id, cid, *args, **kwargs)
 
-    c._launch_target = switch_then_check
+    c._stop_reason = switch_after_the_check
     ended = wait_for(lambda: env.ended("switched"), 30, "the attempt to end")[0]
     assert ended["stop"] == "no_target"
     assert not (env.event_dir / "attempts" / ended["attempt_id"] / "attempt.json").exists()  # no worker ran
