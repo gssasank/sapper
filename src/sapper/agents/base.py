@@ -37,6 +37,7 @@ class AttemptSpec:
     effort: str | None = None
     env: dict[str, str] = field(default_factory=dict)  # added to the agent's environment
     kit: KitSpec | None = None  # the tool study only; None for every other attempt
+    check_token: Path | None = None  # the set's check-token file, shown read-only in the view; None without a checker
 
 
 @dataclass

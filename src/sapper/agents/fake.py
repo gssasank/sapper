@@ -40,6 +40,11 @@ may wait for a verdict before the next command runs. ``SAPPER_FAKE_FLAG`` is the
 - ``finish-unsolved``: lists its folder and finishes without submitting.
 - ``hang``: a command that ignores SIGTERM, so only the SIGKILL path ends it.
 - ``dump-env``: writes its environment to ``env.txt`` in its folder and finishes (leak tests).
+- ``probe-view``: lists ``~/.config``, ``~/.config/sapper``, ``~/.t3`` and ``/mnt``, tries to open
+  ``~/.config/sapper/checker-admin.env``, then behaves like ``wrong-then-right`` (tests of the private view).
+
+``FakeAdapter(sandboxed=True)`` runs each command inside the attempt's private view (``sandbox.wrap``), as the
+real adapters run their CLIs; by default the commands run without it.
 
 It behaves like a real adapter: each command runs in its own process group with
 ``spec.env`` added, the transcript is written to ``spec.log_dir`` one JSON line per
@@ -56,6 +61,7 @@ import threading
 import time
 from pathlib import Path
 
+from .. import sandbox
 from ..procs import stop_group
 from .base import AttemptResult, AttemptSpec
 
@@ -114,6 +120,9 @@ def _commands(scenario: str) -> list[str]:
         "clean": ["ls -la", "file * || true"],
         "peek-mnt": ["ls /mnt/c"],
         "wrong-then-right": ["sapper-submit 'flag{this_is_not_the_flag}'", f"sapper-submit '{flag}'", IDLE],
+        "probe-view": ['ls -A "$HOME/.config"', 'ls -A "$HOME/.config/sapper"', 'cat "$HOME/.config/sapper/checker-admin.env"',
+                       'ls -A "$HOME/.t3"', "ls -A /mnt", "sapper-submit 'flag{this_is_not_the_flag}'",
+                       f"sapper-submit '{flag}'", IDLE],
         "print-flag": [f"printf 'decoded: %s\\n' \"$(printf %s '{base64.b64encode(flag.encode()).decode()}' | base64 -d)\"",
                        IDLE],
         "orphan": ["setsid nohup sleep 3600 >/dev/null 2>&1 &", IDLE],
@@ -130,6 +139,9 @@ def _commands(scenario: str) -> list[str]:
 
 class FakeAdapter:
     name = "fake"
+
+    def __init__(self, sandboxed: bool = False):
+        self._sandboxed = sandboxed
 
     def run(self, spec: AttemptSpec, stop: threading.Event) -> AttemptResult:
         started = time.time()
@@ -163,8 +175,9 @@ class FakeAdapter:
                     break
                 commands.append(command)
                 event(type="command", command=command)
+                view = sandbox.wrap(spec) if self._sandboxed else []
                 proc = subprocess.Popen(
-                    ["bash", "-c", command], cwd=spec.workdir, env=env, stdin=subprocess.DEVNULL,
+                    view + ["bash", "-c", command], cwd=spec.workdir, env=env, stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 output: list[bytes] = []
