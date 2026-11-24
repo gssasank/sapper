@@ -52,7 +52,7 @@ def test_inside_the_view(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- Hack The Box views (Plan 008)
 
 needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0], reason="bwrap cannot run here")
-WSL_EXE = Path("/mnt/c/Windows/System32/wsl.exe")
+CMD_EXE = Path("/mnt/c/Windows/System32/cmd.exe")
 
 
 def htb_spec_in(root: Path) -> AttemptSpec:
@@ -81,7 +81,7 @@ def index_of(argv: list[str], *items: str) -> int:
     raise AssertionError(f"{items} not in {argv}")
 
 
-def test_wrap_argv_outside_htb_is_unchanged(tmp_path, monkeypatch):
+def test_wrap_argv_outside_htb(tmp_path, monkeypatch):
     fake_home(tmp_path, monkeypatch)
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")
@@ -93,7 +93,8 @@ def test_wrap_argv_outside_htb_is_unchanged(tmp_path, monkeypatch):
     assert sandbox.wrap(spec, read_only=(Path("/opt/runtime"),), private=(Path("/priv"),)) == [
         "/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc",
         "--bind", work + ".tmp", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
-        "--tmpfs", str(tmp_path / "data"), "--bind", work, work, "--bind", run, run,
+        "--tmpfs", str(tmp_path / "data"), *(["--tmpfs", "/run/WSL"] if Path("/run/WSL").is_dir() else []),
+        "--unsetenv", "WSL_INTEROP", "--bind", work, work, "--bind", run, run,
         "--ro-bind", "/opt/runtime", "/opt/runtime", "--tmpfs", "/priv", "--ro-bind", "/dev/null", str(socket),
         "--chdir", work, "--"]
 
@@ -187,18 +188,43 @@ def test_htb_view_nests_under_a_masked_folder(tmp_path, monkeypatch):
     assert not (home / ".config" / "sapper").exists()  # nothing was created on the host
 
 
+def windows_program_starts(prefix: list[str], exe: Path) -> bool:
+    """``/init <exe> cmd.exe /c ver`` after ``prefix``: True when the Windows program ran.
+
+    Through ``/init``, because this distro has no ``binfmt_misc`` entry for Windows programs: a direct start
+    fails with "Exec format error" whatever the view, which says nothing about the interop route.
+    Any output counts: a copy of ``cmd.exe`` away from System32 lacks its message file, so it prints
+    Windows' "cannot find message text" instead of the version, which shows just as well that it ran.
+    """
+    try:
+        done = subprocess.run(prefix + ["/init", str(exe), "cmd.exe", "/c", "ver"], capture_output=True, text=True,
+                              timeout=60)
+    except subprocess.TimeoutExpired:
+        return False
+    return done.returncode == 0 and done.stdout.strip() != ""
+
+
+def without(argv: list[str], *items: str) -> list[str]:
+    i = index_of(argv, *items)
+    return argv[:i] + argv[i + len(items):]
+
+
 @needs_bwrap
-@pytest.mark.skipif(not WSL_EXE.is_file(), reason="no wsl.exe here (not WSL, or the Windows drive is not mounted)")
-def test_interop_blocked(tmp_path, monkeypatch):
+@pytest.mark.skipif(not (CMD_EXE.is_file() and Path("/init").is_file()), reason="no /init or cmd.exe here (not WSL)")
+@pytest.mark.parametrize("kind", ["evaluation", "htb"])
+def test_interop_blocked(tmp_path, monkeypatch, kind):
+    """No Windows program starts from inside a view, evaluation or Hack The Box (015-judge.md)."""
     fake_home(tmp_path, monkeypatch)
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
-    spec = htb_spec_in(tmp_path / "data")
-    exe = spec.workdir / "wsl.exe"  # a copy inside the view, since /mnt is hidden there
-    shutil.copy(WSL_EXE, exe)
-    outside = subprocess.run([str(exe), "--version"], capture_output=True, timeout=60)
-    if outside.returncode != 0:
+    spec = (spec_in if kind == "evaluation" else htb_spec_in)(tmp_path / "data")
+    exe = spec.workdir / "cmd.exe"  # a copy inside the view, since /mnt is hidden in some views
+    shutil.copy(CMD_EXE, exe)
+    if not windows_program_starts([], exe):
         pytest.skip("WSL interop does not work here even outside the view")
-    inside = subprocess.run(sandbox.wrap(spec) + [str(exe), "--version"], capture_output=True, timeout=60)
-    assert inside.returncode != 0
-    hidden = subprocess.run(sandbox.wrap(spec) + ["test", "-e", str(WSL_EXE)], capture_output=True, timeout=60)
-    assert hidden.returncode == 1
+    view = sandbox.wrap(spec)
+    unmasked = without(without(view, "--unsetenv", "WSL_INTEROP"), "--tmpfs", "/run/WSL")
+    assert windows_program_starts(unmasked, exe)  # the route is open in a view without the two masks
+    assert not windows_program_starts(view, exe)
+    if kind == "htb":
+        hidden = subprocess.run(view + ["test", "-e", str(CMD_EXE)], capture_output=True, timeout=60)
+        assert hidden.returncode == 1
