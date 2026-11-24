@@ -146,12 +146,13 @@ class ScriptedEndpoint:
                     endpoint._open.remove(done)
 
             def _post(self):
+                raw = b"" if endpoint._closing.is_set() else self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 if endpoint._closing.is_set():  # closed: no answer and no record, even on a kept-alive connection
                     self.close_connection = True
                     return self._json(503, {"error": {"message": "the scripted endpoint is closed",
                                                       "type": "server_error", "code": "closed"}},
                                       {"Connection": "close"})
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                body = json.loads(raw or b"{}")
                 if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
                     return self._json(404, {"error": {"message": "not found", "type": "invalid_request_error"}})
                 sent = self.headers.get("Authorization") or ""
