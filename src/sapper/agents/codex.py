@@ -360,6 +360,7 @@ INFO = Harness(
     name="codex", program="codex", process_names=("codex", "node"), transcript="codex.jsonl",
     conversation="sapper.conversation:codex",
     login=("codex", "login", "status"), credentials=(r"\.codex(/|\b)",),
+    account=("subscription", "openai"),
     mcp_names=("Its tools are in the `mcp__pwndbg` namespace, for example `mcp__pwndbg.load_executable`. If they are not "
                "in your direct tool list, find them in ALL_TOOLS (your tool search) and call them from there."))
 

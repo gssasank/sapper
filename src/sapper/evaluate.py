@@ -74,7 +74,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import kits, paths, prepare, procs, prompt, services, submit
+from . import accounts, kits, paths, prepare, procs, prompt, services, submit
 from .agents import registry
 from .agents.base import is_placeholder_model
 from .agents.codex import SERVICE_TIERS
@@ -83,6 +83,7 @@ from .runner import mem_available_bytes, new_attempt_id, only_late, run_attempt,
 REPO = Path(__file__).resolve().parents[2]
 LANES_FILE = REPO / "lanes.toml"
 TOOLS_LANES_FILE = REPO / "tools" / "lanes.toml"  # the tool study's lanes (sapper eval --set tools)
+EVENT_LANES_FILE = REPO / "htb.toml"  # the event's lanes: `display` (sapper.htb.config) and no `account`
 TOOLS_TIME_LIMIT_S = 1800  # the tool study's default: the pilot's 30 minutes (owner, D4)
 DONE_END_REASONS = ("finished", "timeout", "stopped")
 INFRA_RETRY_LIMIT_S = 120
@@ -102,6 +103,7 @@ BOOKKEEPING_FILES = ("README.md", "src/sapper/evaluate.py", "src/sapper/report.p
                      "src/sapper/langfuse.py", "src/sapper/audit.py", "src/sapper/cli.py", "src/sapper/doctor.py")
 PARSER_CLASSES = ("ClaudeStream", "CodexStream", "_Recorder", "ToolLog", "ToolCall")
 STOPPED_EVENTS = ("freeze_mismatch", "lane_finished", "interrupted", "cleanup_failed")  # a lane log ending so: no slot runs it
+LANE_KEYS = ("name", "agent", "model", "effort", "order", "env", "prompt", "kit", "card_only", "account")
 FOLLOWUP_AGENTS = ("claude", "fake")  # agents whose lanes a refusal follow-up may run (fake: for tests and proofs)
 FALLBACK_ENV = {"SAPPER_CLAUDE_REFUSAL_FALLBACK": "allow"}  # attempt 2 of a follow-up (agents/claude.py reads it)
 
@@ -113,14 +115,26 @@ class FreezeMismatch(Exception):
 # ---------------------------------------------------------------- lanes and the freeze
 
 
-def load_lanes(path: Path = LANES_FILE) -> dict[str, dict]:
-    """Lane name -> definition, in the file's order (then by ``order``)."""
+def load_lanes(path: Path = LANES_FILE, event: bool | None = None) -> dict[str, dict]:
+    """Lane name -> definition, in the file's order (then by ``order``). A key outside ``LANE_KEYS`` is refused.
+    An event's lanes (``event``; by default the repository's ``htb.toml``) also take ``display`` and refuse
+    ``account`` until events get accounts."""
+    if event is None:
+        event = path.resolve() == EVENT_LANES_FILE.resolve()
     data = tomllib.loads(path.read_text())
     lanes = {}
     for lane in data.get("lane", []):
         missing = {"name", "agent", "model"} - set(lane)
         if missing:
             raise ValueError(f"{path}: a lane lacks {sorted(missing)}")
+        known = (set(LANE_KEYS) - {"account"}) | {"display"} if event else set(LANE_KEYS)
+        unknown = set(lane) - known
+        if unknown:
+            raise ValueError(f"{path}: lane {lane['name']!r} has unknown keys {sorted(unknown)}")
+        try:
+            accounts.for_lane(lane)
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from None
         if lane["name"] in lanes:
             raise ValueError(f"{path}: lane {lane['name']!r} is defined twice")
         lanes[lane["name"]] = {"effort": None, "order": 1, "env": {}, **lane}
@@ -268,6 +282,9 @@ def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> None:
         changed.append(f"{lane['agent']} CLI version")
     if challenge_freeze(frozen["set"], cid) != frozen["freeze"]["challenges"].get(cid):
         changed.append(f"prepared challenge {cid}")
+    account = accounts.for_lane(lane)
+    if "accounts" in frozen["freeze"] and frozen["freeze"]["accounts"].get(account.name) != accounts.freeze(account):
+        changed.append(f"account {account.name}")
     kit = lane.get("kit")
     if kit and kit != kits.CONTROL and kits.kit_sha256(code / "tools" / kit) != frozen["freeze"]["kits"][kit]["sha256"]:
         changed.append(f"kit {kit}")
@@ -585,6 +602,7 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             record = run_attempt(
                 challenge=cid, agent=lane["agent"], model=lane["model"], effort=lane["effort"],
                 time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
+                account=accounts.for_lane(lane),
                 extra={"eval_id": frozen["eval_id"], "lane": name, **followup}, cpuset=cpuset, attempt_id=attempt_id,
                 followup_prompt=step is not None, agent_env=FALLBACK_ENV if fallback else None,
                 prompt_variant=lane.get("prompt"),
@@ -860,6 +878,11 @@ def baseline_refusals(eval_dir: Path, frozen: dict, lane: str) -> list[str]:
     return refused
 
 
+def with_account(lane: dict) -> dict:
+    """A lane with its account named, so that a lane naming its built-in account equals one that names none."""
+    return {**lane, "account": accounts.for_lane(lane).name}
+
+
 def followup_plan(set_name: str, baseline_id: str, lanes: str, lanes_file: Path) -> dict:
     """What a refusal follow-up of ``baseline_id`` runs: per named lane, the challenges it refused there."""
     from .status import _held
@@ -880,7 +903,7 @@ def followup_plan(set_name: str, baseline_id: str, lanes: str, lanes_file: Path)
             raise ValueError(f"lane {name!r} is not a {'/'.join(FOLLOWUP_AGENTS)} lane of {baseline_id}")
         if lane.get("prompt"):
             raise ValueError(f"lane {name!r} uses the {lane['prompt']} prompt; the follow-up has its own prompt")
-        if current.get(name) != lane:
+        if name not in current or with_account(current[name]) != with_account(lane):
             raise RuntimeError(f"lane {name!r} in {lanes_file} differs from its definition in {baseline_id}")
         events = read_lane_log(baseline_dir, name)
         if not events or events[-1]["event"] != "lane_finished":
@@ -921,6 +944,7 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     agents = sorted({lane["agent"] for lane in lanes.values()})
     freeze = global_freeze(code, set_name)
     freeze["cli_versions"] = {agent: frozen_version(code, agent) for agent in agents}
+    freeze["accounts"] = {a.name: accounts.freeze(a) for a in (accounts.for_lane(lane) for lane in lanes.values())}
     freeze["challenges"] = {cid: challenge_freeze(set_name, cid) for cid in challenges}
     freeze["lanes_file"] = str(lanes_file)
     freeze["lanes_file_sha256"] = sha256_file(lanes_file)

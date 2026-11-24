@@ -39,9 +39,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import audit, egress, kits, paths, prepare, procs, prompt, sandbox, services, submit
+from . import accounts, audit, egress, kits, paths, prepare, procs, prompt, sandbox, services, submit
 from .agents import load
-from .agents.base import Adapter, AttemptResult, AttemptSpec
+from .agents.base import Account, Adapter, AttemptResult, AttemptSpec
 from .watch import Watcher
 
 TOOLKIT_BIN = "/opt/sapper-toolkit/.venv/bin"
@@ -238,7 +238,8 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
                 attempt_id: str | None = None, followup_prompt: bool = False, agent_env: dict | None = None,
                 prompt_note: str | None = None, prompt_variant: str | None = None,
                 kit: str | None = None, card_only: bool = False, card_override: str | None = None,
-                kit_options: dict | None = None, stop_when=None, htb: HtbAttempt | None = None) -> dict:
+                kit_options: dict | None = None, stop_when=None, htb: HtbAttempt | None = None,
+                account: Account | None = None) -> dict:
     """Run one attempt end to end; return the attempt record (also written to attempt.json).
 
     ``sapper eval`` passes ``runs_root`` (its attempts folder), ``extra`` (eval id, lane and
@@ -309,6 +310,12 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         kit = kit or kits.CONTROL
     kit_def = kits.load(kit) if kit else None  # raises on a missing kit before anything starts
     meta, files_dir = (htb.meta, None) if htb else prepare.load_challenge(set_name, challenge)
+    if account is None:
+        account = accounts.builtin(agent)
+        if account is None:
+            raise ValueError(f"harness {agent!r} has no built-in account; give the attempt one")
+    elif account != accounts.builtin(agent):  # until declared accounts exist, a harness uses only its own
+        raise ValueError(f"harness {agent!r} cannot use the {account.name!r} account")
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
     runs_root = runs_root or paths.runs_dir(set_name)
@@ -352,11 +359,12 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     record: dict = {"attempt_id": attempt_id, "set": set_name, "challenge": challenge, "agent": agent,
                     "model": model, "effort": effort, "time_limit_s": time_limit_s,
                     "prompt_variant": "htb" if htb else ("study" if kit else prompt_variant) or "baseline",
-                    **(extra or {}),
+                    **(extra or {}), "account": account.record(),
                     "workdir": str(workdir), "run_dir": str(run_dir), "created_at": time.time(),
                     "created_mono": time.monotonic(), "cpuset": cpuset, "load_avg_start": os.getloadavg()}
     write_json_atomic(run_dir / "started.json", {k: record[k] for k in (
-        "attempt_id", "set", "challenge", "agent", "model", "effort", "created_at")} | (extra or {}))
+        "attempt_id", "set", "challenge", "agent", "model", "effort", "created_at")} | (extra or {})
+                      | {"account": record["account"]})
     server = None
     result = None
     watcher = None
@@ -389,7 +397,7 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             time_limit_s=time_limit_s, model=model, effort=effort,
             env={**FREEZE_ENV, **(kits.STUDY_ENV if kit and not htb else {}), **(agent_env or {}),
                  "PATH": _agent_path(bin_dir, kit_bin), procs.MARKER: attempt_id},
-            kit=kit_spec, check_token=None if no_checker else checker_env,
+            kit=kit_spec, check_token=None if no_checker else checker_env, account=account,
         )
         record["prompt"] = text
         record["prompt_sha256"] = hashlib.sha256(text.encode()).hexdigest()

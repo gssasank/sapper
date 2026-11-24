@@ -730,6 +730,7 @@ INFO = Harness(
     name="claude", program="claude", process_names=("claude",), transcript="claude.jsonl",
     conversation="sapper.conversation:claude",
     login=("claude", "auth", "status"), credentials=(r"\.claude(/|\b)",),
+    account=("subscription", "anthropic"),
     mcp_names=("Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`. If they are "
                "listed only by name, load them first with ToolSearch, query "
                "`select:mcp__pwndbg__load_executable,mcp__pwndbg__breakpoint_set,mcp__pwndbg__debug_run,mcp__pwndbg__context`."))

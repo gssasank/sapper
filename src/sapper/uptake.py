@@ -54,7 +54,11 @@ MCP_NAMES = {h.name: h.mcp_names for h in registry.harnesses() if h.mcp_names}
 
 
 def load_study(path: Path = STUDY_FILE) -> dict:
-    return tomllib.loads(path.read_text())
+    study = tomllib.loads(path.read_text())
+    named = [name for name, harness in study.get("harness", {}).items() if "account" in harness]
+    if named:  # make_adapter and run_job copy named fields and would drop the account
+        raise ValueError(f"{path}: harnesses {named} name an account; the uptake study runs built-in accounts only")
+    return study
 
 
 # ---------------------------------------------------------------- one attempt's settings
