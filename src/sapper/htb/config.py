@@ -24,7 +24,10 @@ past a check that is wrong); ``prepare_next`` (default true) whether the queue's
 container while a turn runs (false: set up only when its turn comes); ``start_paused`` (default false) whether, after
 every launch of the controller, nothing acts (no turn, no recovered turn, no flag sent) until the owner's ``queue
 resume``; ``import_s`` (default 0 = off) how often HTB's challenge list is read and new challenges imported whatever the
-queue's state (no download, no container; team solves only every ``solves_refresh_s``). These keys may be left out of the file: then
+queue's state (no download, no container; team solves only every ``solves_refresh_s``); ``block_failover``
+(``switch``, the default, or ``ask``) what a provider block does: switch the turn to the next vendor outside the
+blocked set, or end the turn and hold the challenge for the owner (read at each block, so a change applies from the
+next one). These keys may be left out of the file: then
 there is no table (every box is ``time_box_s``), no extension, no helper rule and no continue, as before.
 Unknown difficulty names, negative or non-finite numbers and unordered bound tables are a ``ConfigError``. The old key ``parallel_pwn`` (the pwn-only rule
 it replaced) is still read without error, from the file or an event's overrides: ``parallel_pwn = false`` means
@@ -69,7 +72,8 @@ QUEUE = {"enabled": bool, "time_box_s": int, "max_turns_per_challenge": int, "so
          "auto_import": bool, "box_s": dict, "extend_s": int, "progress_window_s": int, "max_extensions": int,
          "default_difficulty": str, "difficulty_points": dict, "difficulty_solves": dict, "helpers": bool,
          "helpers_off": list, "continue_min_left_s": int, "max_continues": int, "container_poll_s": float,
-         "container_ready_s": int, "preflight": bool, "prepare_next": bool, "start_paused": bool, "import_s": int}
+         "container_ready_s": int, "preflight": bool, "prepare_next": bool, "start_paused": bool, "import_s": int,
+         "block_failover": str}
 LEGACY_QUEUE = {"parallel_pwn": bool}  # read without error (old event overrides); see the module docstring
 QUEUE_REQUIRED = ("enabled", "time_box_s", "max_turns_per_challenge", "solves_refresh_s", "auto_import")
 # [queue] keys a file may leave out: the old behaviour (one fixed box, no extension, no helper rule, no continue)
@@ -77,8 +81,9 @@ QUEUE_DEFAULTS = {"box_s": {}, "extend_s": 1800, "progress_window_s": 900, "max_
                   "default_difficulty": "medium", "difficulty_points": {}, "difficulty_solves": {},
                   "helpers": False, "helpers_off": [], "continue_min_left_s": 300, "max_continues": 0,
                   "container_poll_s": 3.0, "container_ready_s": 120, "preflight": True,
-                  "prepare_next": True, "start_paused": False, "import_s": 0}
+                  "prepare_next": True, "start_paused": False, "import_s": 0, "block_failover": "switch"}
 DIFFICULTIES = ("easy", "medium", "hard", "insane")
+BLOCK_FAILOVER = ("switch", "ask")  # queue.block_failover (Plan 013 D3, the owner's choice of both)
 DIFFICULTY_WORDS = {"very easy": "easy", "easy": "easy", "medium": "medium", "normal": "medium", "hard": "hard",
                     "insane": "insane"}
 FILE_KEYS = {*SCALARS, "context", "queue", "lane", "chain", "chain_difficulty", "kit"}
@@ -115,6 +120,7 @@ class Queue:
     prepare_next: bool = True                              # the next challenge's container starts during a turn
     start_paused: bool = False                             # after each launch nothing acts until `queue resume`
     import_s: int = 0                                      # HTB's challenge list read this often, paused or not (0: off)
+    block_failover: str = "switch"                         # a provider block: switch vendor, or ask (end and hold)
 
     def box_for(self, difficulty: str | None) -> int:
         return int(self.box_s.get(difficulty or self.default_difficulty, self.time_box_s))
@@ -484,6 +490,8 @@ def _queue(raw: dict) -> Queue:
     values = {}
     for key, kind in QUEUE.items():
         value = raw.get(key, QUEUE_DEFAULTS.get(key))
+        if key == "block_failover" and value not in BLOCK_FAILOVER:  # never echo the value: it reaches event text
+            raise ConfigError(f"queue.block_failover must be one of {BLOCK_FAILOVER}")
         if kind is dict:
             values[key] = _difficulty_table(value, key)
         elif kind is list:

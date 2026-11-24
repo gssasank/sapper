@@ -59,6 +59,10 @@ start_paused = true
 # HTB's challenge list is read this often, whatever the queue's state: new challenges are imported (no download, no
 # container); team solves only every solves_refresh_s. 0 = off.
 import_s = 60
+# A provider block (the vendor's safeguards end a session): switch = the turn goes on with the next vendor not blocked
+# on the challenge (an alert says so); ask = the turn ends and the challenge is held until `unhold` (it then goes on with
+# such a vendor). Change it while the controller runs with `settings queue.block_failover=ask`.
+block_failover = "switch"
 
 [[lane]]
 name = "mythos-medium"

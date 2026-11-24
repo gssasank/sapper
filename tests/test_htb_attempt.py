@@ -590,3 +590,13 @@ def test_fake_hang_ignores_sigterm_and_is_killed(htb_env):
     assert record["result"]["end_reason"] == "timeout"
     assert record["phase_times"]["active"] >= 4  # SIGTERM did nothing; the SIGKILL after the grace ended it
     assert record["marker_pids_after"] == []
+
+
+def test_build_htb_adds_the_free_check_line_and_the_pwn_line():
+    """Plan 013 B4: the challenge's own free answer check early and in every session (not about flags); pwn compares
+    the remote layout with the local one and finds the flag's path early."""
+    web = prompt.build_htb(META, [], "Test CTF")
+    assert prompt.HTB_CHEAP_CHECK in web and "not about flags" in prompt.HTB_CHEAP_CHECK and prompt.HTB_PWN not in web
+    assert prompt.HTB_CHEAP_CHECK not in prompt.build_htb(META, [], "Test CTF", target=False)  # no service to ask
+    pwn = prompt.build_htb({**META, "category": "pwn"}, [], "Test CTF")
+    assert prompt.HTB_PWN in pwn and pwn.index(prompt.HTB_PWN) < pwn.index(prompt.HTB_RULES)

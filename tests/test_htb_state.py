@@ -217,7 +217,8 @@ def test_htb_toml_defaults_lanes_and_kits():
                                     "difficulty_solves": {"easy": 50, "medium": 15, "hard": 1}, "helpers": True,
                                     "helpers_off": (), "continue_min_left_s": 300, "max_continues": 2,
                                     "container_poll_s": 3.0, "container_ready_s": 120, "preflight": True,
-                                    "prepare_next": True, "start_paused": True, "import_s": 60}
+                                    "prepare_next": True, "start_paused": True, "import_s": 60,
+                                    "block_failover": "switch"}
     assert settings.context_for("Drill") == prompt.htb_context("Drill")
     lanes = evaluate.load_lanes(config.HTB_FILE)
     assert list(lanes) == ["mythos-medium", "mythos-low", "sol-cyber-high-fast", "flash-max", "sol-cyber-xhigh-fast",
