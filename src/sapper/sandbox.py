@@ -20,8 +20,9 @@ the toolkit, the network), except:
     ``/etc/resolv.conf`` links into it, so DNS needs it;
   - the Windows interop route closed: ``/run/WSL`` empty and ``WSL_INTEROP`` unset, so
     ``/init <a Windows program>`` or ``wsl.exe`` cannot start a process outside the view;
-  - the controller checkout (the repository this code runs from) shown read-only, also when it lies
-    under ``~/.t3``;
+- on a Hack The Box attempt only (``is_htb_run``: the run folder lies under ``<data>/runs/htb``), the
+  controller checkout (the repository this code runs from) shown read-only, also when it lies under
+  ``~/.t3``. An evaluation attempt does not need it: its kit and DeepSeek's runtime have their own binds;
 - the set's check-token file (``spec.check_token``, the only file ``sapper-submit`` reads in
   ``~/.config/sapper``) shown again read-only, on an attempt graded by the checker.
 
@@ -76,11 +77,7 @@ def masks() -> list[str]:
             argv += ["--ro-bind", "/mnt/wsl", "/mnt/wsl"]
     if Path("/run/WSL").is_dir():
         argv += ["--tmpfs", "/run/WSL"]
-    argv += ["--unsetenv", "WSL_INTEROP"]
-    repo = checkout()
-    if repo is not None:
-        argv += ["--ro-bind", str(repo), str(repo)]
-    return argv
+    return argv + ["--unsetenv", "WSL_INTEROP"]
 
 
 def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Path, ...] = ()) -> list[str]:
@@ -92,8 +89,8 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
     folder when its subagents are on: this attempt's session, and no earlier one).
     A tool-study attempt's kit (``spec.kit.read_only``: the kit folder, sapper's call recorders)
     is shown read-only too: under a frozen evaluation it lives inside the data folder.
-    Every attempt gets ``masks``, then its check-token file (``spec.check_token``) read-only, before the
-    work and run binds.
+    Every attempt gets ``masks``, then (Hack The Box only) the checkout read-only, then its check-token file
+    (``spec.check_token``) read-only, before the work and run binds.
     """
     bwrap = bwrap_path()
     if bwrap is None:
@@ -105,6 +102,9 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
             "--unshare-pid", "--proc", "/proc",
             "--bind", str(tmp), "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
             "--tmpfs", str(paths.data_dir())] + masks()
+    repo = checkout()
+    if repo is not None and is_htb_run(run_dir):
+        argv += ["--ro-bind", str(repo), str(repo)]
     if spec.check_token is not None and spec.check_token.is_file():
         argv += ["--ro-bind", str(spec.check_token), str(spec.check_token)]
     argv += ["--bind", str(workdir), str(workdir), "--bind", str(run_dir), str(run_dir)]

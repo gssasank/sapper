@@ -138,14 +138,14 @@ def test_wrap_argv_masks_and_their_order(tmp_path, monkeypatch, kind):
             assert index_of(argv, "--ro-bind", "/mnt/wsl", "/mnt/wsl") > index_of(argv, "--tmpfs", "/mnt")
     if Path("/run/WSL").is_dir():
         masks.append(index_of(argv, "--tmpfs", "/run/WSL"))
-    checkout = index_of(argv, "--ro-bind", str(repo), str(repo))
     binds = [index_of(argv, "--bind", work, work), index_of(argv, "--bind", run, run),
              index_of(argv, "--ro-bind", "/opt/runtime", "/opt/runtime")]
-    assert data_mask < min(masks) and max(masks) < checkout < min(binds)
-    if kind == "evaluation":
-        assert checkout < index_of(argv, "--ro-bind", str(token), str(token)) < min(binds)
+    if kind == "evaluation":  # no checkout bind: it would show again the part of ~/.t3 a T3 worktree lies in
+        assert str(repo) not in argv
+        assert data_mask < min(masks) and max(masks) < index_of(argv, "--ro-bind", str(token), str(token)) < min(binds)
     else:
-        assert str(token) not in argv
+        checkout = index_of(argv, "--ro-bind", str(repo), str(repo))
+        assert data_mask < min(masks) and max(masks) < checkout < min(binds) and str(token) not in argv
     token.unlink()  # a missing token file is not bound (bwrap would fail on it)
     assert str(token) not in sandbox.wrap(spec)
     assert argv[-3:] == ["--chdir", work, "--"]
@@ -268,9 +268,12 @@ def test_a_fake_agent_in_an_evaluation_view(data_dir, checker, outside_tmp, monk
     config = home / ".config" / "sapper"
     token = config / "checker.env"
     token.write_text(Path(os.environ["SAPPER_CHECKER_ENV"]).read_text())  # the fake checker's URL and test token
-    for name in ("checker-admin.env", "langfuse.env", "deepseek.env", "hashes-test.json"):
+    for name in ("view-probe-dummy", "checker-admin.env", "langfuse.env", "deepseek.env", "hashes-test.json"):
         (config / name).write_text("dummy-not-a-secret\n")
     (home / ".config" / "pwn.conf").write_text("[context]\n")
+    repo = home / ".t3" / "worktrees" / "sapper"  # a checkout under ~/.t3, as a T3 worktree is: hidden too
+    (repo / "src" / "sapper").mkdir(parents=True)
+    monkeypatch.setattr(sandbox, "checkout", lambda: repo)
     monkeypatch.setenv("SAPPER_CHECKER_ENV", str(token))
     record = run_attempt(challenge="toy", agent="fake", model="probe-view", set_name="test", time_limit_s=120,
                          adapter=FakeAdapter(sandboxed=True))
@@ -278,8 +281,7 @@ def test_a_fake_agent_in_an_evaluation_view(data_dir, checker, outside_tmp, monk
     out = {e["command"]: after for e, after in zip(events, events[1:]) if e["type"] == "command"}  # each command's output
     assert sorted(out['ls -A "$HOME/.config"']["text"].split()) == ["pwn.conf", "sapper"]  # the home folder is there
     assert out['ls -A "$HOME/.config/sapper"']["text"].split() == ["checker.env"]
-    admin = out['cat "$HOME/.config/sapper/checker-admin.env"']
-    assert admin["exit"] != 0 and "dummy" not in admin["text"]
+    assert out['cat "$HOME/.config/sapper/view-probe-dummy" >/dev/null']["exit"] != 0  # not there to open
     assert out['ls -A "$HOME/.t3"']["text"].split() == []
     assert out["ls -A /mnt"]["text"].split() in ([], ["wsl"])
     assert record["solved"] is True and [c["correct"] for c in checker.log] == [False, True]

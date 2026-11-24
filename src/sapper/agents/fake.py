@@ -40,8 +40,9 @@ may wait for a verdict before the next command runs. ``SAPPER_FAKE_FLAG`` is the
 - ``finish-unsolved``: lists its folder and finishes without submitting.
 - ``hang``: a command that ignores SIGTERM, so only the SIGKILL path ends it.
 - ``dump-env``: writes its environment to ``env.txt`` in its folder and finishes (leak tests).
-- ``probe-view``: lists ``~/.config``, ``~/.config/sapper``, ``~/.t3`` and ``/mnt``, tries to open
-  ``~/.config/sapper/checker-admin.env``, then behaves like ``wrong-then-right`` (tests of the private view).
+- ``probe-view``: lists ``~/.config``, ``~/.config/sapper``, ``~/.t3`` and ``/mnt``, tries to open the
+  test's dummy ``~/.config/sapper/view-probe-dummy`` (output discarded), then behaves like ``wrong-then-right``
+  (tests of the private view).
 
 ``FakeAdapter(sandboxed=True)`` runs each command inside the attempt's private view (``sandbox.wrap``), as the
 real adapters run their CLIs; by default the commands run without it.
@@ -120,7 +121,8 @@ def _commands(scenario: str) -> list[str]:
         "clean": ["ls -la", "file * || true"],
         "peek-mnt": ["ls /mnt/c"],
         "wrong-then-right": ["sapper-submit 'flag{this_is_not_the_flag}'", f"sapper-submit '{flag}'", IDLE],
-        "probe-view": ['ls -A "$HOME/.config"', 'ls -A "$HOME/.config/sapper"', 'cat "$HOME/.config/sapper/checker-admin.env"',
+        "probe-view": ['ls -A "$HOME/.config"', 'ls -A "$HOME/.config/sapper"',
+                       'cat "$HOME/.config/sapper/view-probe-dummy" >/dev/null',
                        'ls -A "$HOME/.t3"', "ls -A /mnt", "sapper-submit 'flag{this_is_not_the_flag}'",
                        f"sapper-submit '{flag}'", IDLE],
         "print-flag": [f"printf 'decoded: %s\\n' \"$(printf %s '{base64.b64encode(flag.encode()).decode()}' | base64 -d)\"",
