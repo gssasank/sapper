@@ -526,6 +526,13 @@ def test_an_attempt_on_the_bundled_runtime_reports_its_version_for_the_drift_che
     newer = {"freeze": {"cli_versions": {"deepseek": "1.0.0 (bundled runtime)"}}}
     assert evaluate.lane_drift(tmp_path, same, lane, record) is None
     assert evaluate.lane_drift(tmp_path, newer, lane, record) == "deepseek CLI version changed during the attempt"
+    # A stop that arrives while the version is read: nothing is started.
+    stop = threading.Event()
+    monkeypatch.setattr(deepseek, "runtime_version", lambda command: stop.set() or "0.9.9-rc.1 (bundled runtime)")
+    (tmp_path / "stopped").mkdir()
+    stopped_spec = _spec(tmp_path / "stopped", "finish")
+    stopped = bundled.run(stopped_spec, stop)
+    assert stopped.end_reason == "stopped" and not (stopped_spec.log_dir / "dsh.pid").exists()
     # A runtime given by hand (the tests' fake) is not the bundled one: no version claimed for it.
     (tmp_path / "again").mkdir()
     assert "cli_version" not in fake.run(_spec(tmp_path / "again", "finish"), threading.Event()).notes

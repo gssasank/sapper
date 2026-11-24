@@ -87,7 +87,7 @@ def runtime_version(command: list[str] | None = None) -> str | None:
             return None
     with tempfile.TemporaryDirectory() as home:  # dsh refuses to start without an explicit DSH_HOME
         try:
-            done = subprocess.run([*command, "--version"], capture_output=True, text=True, timeout=10,
+            done = subprocess.run([*command, "--version"], capture_output=True, text=True, timeout=5,
                                   stdin=subprocess.DEVNULL, env={**os.environ, "DSH_HOME": home})
         except (OSError, subprocess.SubprocessError):
             return None
@@ -159,6 +159,9 @@ class DeepSeekAdapter:
             from deepseek_harness_runtime import resolve_bundled_launch_args
             dsh_command = list(resolve_bundled_launch_args())
             notes["cli_version"] = runtime_version(dsh_command) or "unknown"  # checked against the freeze
+            if stop.is_set() or time.monotonic() >= deadline:  # the probe took the time: start nothing
+                return AttemptResult("stopped" if stop.is_set() else "timeout", started_at, time.time(), None, [],
+                                     notes=notes)
         prefix: list[str] = []
         if self._sandboxed:  # dsh's runtime lives in the (frozen) code's environment: shown read-only
             prefix = sandbox.wrap(spec, read_only=(Path(dsh_command[0]).resolve().parent,))
