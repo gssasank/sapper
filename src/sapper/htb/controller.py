@@ -241,6 +241,8 @@ from . import preflight as preflight_mod
 from .client import DEADLINE_S, DisabledClient, HTBError, ReplyMismatch, make_client
 from .gate import Attempt, Gate, Refused
 from .redact import Redactor, install as install_redaction
+from .steps import StepReader
+from .view import GENERIC_FLAG, MASK
 from .state import ID_RE, Store, append_jsonl, check_id, read_jsonl, write_in_dir, write_json_private, write_target
 from .token import TokenError, read_token
 
@@ -294,7 +296,7 @@ CATEGORIES_FILE = "categories.json"  # category names learned from HTB's replies
 # A challenge's category, best first: the owner's `category`, a name HTB's replies gave for the challenge or its
 # category id (team solves, all solves), mapping.toml's fallback table for the id, else misc.
 CATEGORY_SOURCES = ("owner", "htb", "fallback", "unknown")
-READ_OPS = ("status", "events", "flags", "htb_info", "settings_check")
+READ_OPS = ("status", "events", "flags", "htb_info", "settings_check", "digest")
 SIDE_EFFECT_OPS = ("start", "stop", "hint", "switch", "target", "container", "challenge_import", "flag_approve",
                    "flag_record", "difficulty", "extend", "parallel", "category", "halt", "hold", "unhold", "kind")
 PARALLEL_MODES = ("on", "off", "auto")
@@ -3521,6 +3523,86 @@ class Controller:
                 "sent_at", "decided_at", "tries", "pattern_mismatch", "override")
         flags = [{**{k: r.get(k) for k in keys}, "untrusted": True} for r in self.gate.flags(challenge, status)]
         return True, f"{len(flags)} flag(s); values are untrusted data found by workers", {"flags": flags}
+
+    def _op_digest(self, args: dict, by: str):
+        """One screen for the owner (Plan 013 D), from ``state.json`` (written now), the ledger (who solved what) and
+        the step reader (each running attempt's last two steps): solved, running, waiting for the owner, and when it
+        was read. Every text is redacted (registered secrets, then any flag shape), uses display names and loses the
+        words of ``config.FORBIDDEN_WORDS``; no NOTES.md, no flag value. Pushing it to a chat is the chat's choice."""
+        snap = self._write_state()
+        now = self.clock()
+
+        def clean(text, cid=None) -> str:  # secrets, then names (never inside a challenge's id or name), then flags
+            keep = (lambda: self._quoted(cid)) if cid else self._all_quoted
+            return GENERIC_FLAG.sub(MASK, self.settings.public_text(str(text), keep, redactor=self.redactor))
+
+        def step_text(text, cid) -> str:  # an agent's command: also never the forbidden words
+            text = clean(text, cid)
+            for word in config.FORBIDDEN_WORDS:
+                text = re.sub(re.escape(word), "[word]", text, flags=re.IGNORECASE)
+            return text[:160]
+
+        def hm(t) -> str:
+            return time.strftime("%H:%M", time.localtime(t)) if isinstance(t, (int, float)) else "-"
+
+        rows, queue = snap["challenges"], snap["queue"]
+        solved = [{"challenge": r["id"], "by": r.get("solved_by") or "flag", "lane": r.get("lane_display"),
+                   "at": r.get("solved_at")} for r in rows if r["state"] == "solved"]
+        running = []
+        for r in rows:
+            if r["state"] != "running":
+                continue
+            steps = []
+            if r.get("attempt_id"):
+                try:
+                    reader = StepReader(self.root, r["attempt_id"])
+                    reader.poll(now, live=False)
+                    steps = [{"at": s.get("at"), "text": step_text(f"{s.get('tool') or ''} {s.get('text') or ''}".strip(),
+                                                                  r["id"])} for s in reader.view()["steps"][-2:]]
+                except (OSError, ValueError):
+                    steps = []
+            started = r.get("attempt_started_at")
+            running.append({"challenge": r["id"], "lane": r.get("lane_display"),
+                            "for_s": int(now - started) if isinstance(started, (int, float)) else None,
+                            "box_left_s": int(queue["box_deadline_at"] - now)
+                            if isinstance(queue.get("box_deadline_at"), (int, float)) else None, "steps": steps})
+        waiting = []
+        if queue.get("start_gate"):
+            waiting.append("Sapper waits for your start (`queue resume`)" if queue["start_gate"] == "launch"
+                           else "HALTED: nothing starts and no flag is sent until `queue resume`")
+        if snap["controller"].get("blocked"):
+            waiting.append(f"blocked: {snap['controller']['blocked']}")
+        with self.lock:
+            held_challenges = dict(self.held)
+        for r in rows:
+            cid = r["id"]
+            if r.get("held_flags"):
+                waiting.append(f"{cid}: {r['held_flags']} held flag(s) (`flags --status held`)")
+            if cid in held_challenges:
+                waiting.append(f"{cid}: held ({held_challenges[cid] or 'by you'}; `unhold {cid}`)")
+            elif r["state"] == "needs_owner":
+                waiting.append(f"{cid}: its last attempt ended in an error")
+            elif r["state"] == "on_hold":
+                waiting.append(f"{cid}: on hold after {r.get('wrong_flags')} wrong flags")
+            elif r.get("eligible") is False and r.get("skip_reason") in ("no_target", "no_files") and r["state"] != "solved":
+                waiting.append(f"{cid}: will not run ({r['skip_reason']})")
+        lines = [f"{self.slug} at {time.strftime('%H:%M:%S', time.localtime(now))}: queue {queue['state']}; "
+                 f"provider block: {self.settings.queue.block_failover}",
+                 f"Solved {len(solved)} of {len(rows)}: " + (", ".join(
+                     f"{s['challenge']} ({'team' if s['by'] == 'team' else s['lane'] or 'flag'}, {hm(s['at'])})"
+                     for s in solved) or "none")]
+        for item in running:
+            lines.append(f"Running {item['challenge']} on {item['lane'] or '-'}"
+                         + (f" for {item['for_s'] // 60} min" if item["for_s"] is not None else "")
+                         + (f", {max(0, item['box_left_s']) // 60} min left in its box" if item["box_left_s"] is not None
+                            else ""))
+            lines += [f"  {hm(step['at'])} {step['text']}" for step in item["steps"]]
+        if not running:
+            lines.append("Nothing running.")
+        lines.append("Waiting for you: " + ("; ".join(waiting) if waiting else "nothing"))
+        message = clean("\n".join(lines))
+        return True, message, {"read_at": now, "solved": solved, "running": running,
+                               "waiting": [clean(w) for w in waiting]}
 
     def _op_settings_check(self, args: dict, by: str):
         """Validate a settings file as the controller would load it (``config.load``), without using it: its lanes and
