@@ -10,7 +10,9 @@ the toolkit, the network, the Windows drives under ``/mnt``), except:
   prepared benchmarks (with their server env files) are not there;
 - the Docker socket is replaced by ``/dev/null``;
 - a private process list (``--unshare-pid``), so another attempt's working folder is not
-  reachable through ``/proc/<pid>/cwd``.
+  reachable through ``/proc/<pid>/cwd``;
+- the Windows interop route closed (``interop_masks``): ``/run/WSL`` empty and ``WSL_INTEROP``
+  unset, so ``/init <a Windows program>`` or ``wsl.exe`` cannot start a process outside the view.
 
 **Hack The Box attempts** (Plan 008; decided from the path: the run folder lies under
 ``<data>/runs/htb``) also get, before the work, run and read-only binds, so that those stay
@@ -20,8 +22,6 @@ visible however the folders nest:
   exists (nothing is created on the host), and ``~/.t3`` (T3 Code's threads and worktrees) likewise;
 - ``/mnt`` hidden (the Windows drives and their programs), with ``/mnt/wsl`` shown again read-only:
   ``/etc/resolv.conf`` links into it, so DNS needs it;
-- the Windows interop route closed: ``/run/WSL`` empty and ``WSL_INTEROP`` unset, so ``wsl.exe``
-  cannot start a process outside the view;
 - the controller checkout (the repository this code runs from) shown read-only, also when it lies
   under ``~/.t3``.
 
@@ -65,6 +65,12 @@ def checkout() -> Path | None:
     return root if (root / "src" / "sapper").is_dir() and (root / "pyproject.toml").is_file() else None
 
 
+def interop_masks() -> list[str]:
+    """The ``bwrap`` options that close the Windows interop route, on every attempt's view (see the module docstring)."""
+    argv = ["--tmpfs", "/run/WSL"] if Path("/run/WSL").is_dir() else []
+    return argv + ["--unsetenv", "WSL_INTEROP"]
+
+
 def htb_masks() -> list[str]:
     """The extra ``bwrap`` options of a Hack The Box attempt's view, in order (see the module docstring)."""
     home = Path.home()
@@ -76,9 +82,6 @@ def htb_masks() -> list[str]:
         argv += ["--tmpfs", "/mnt"]
         if Path("/mnt/wsl").is_dir():
             argv += ["--ro-bind", "/mnt/wsl", "/mnt/wsl"]
-    if Path("/run/WSL").is_dir():
-        argv += ["--tmpfs", "/run/WSL"]
-    argv += ["--unsetenv", "WSL_INTEROP"]
     repo = checkout()
     if repo is not None:
         argv += ["--ro-bind", str(repo), str(repo)]
@@ -105,7 +108,7 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
     argv = [bwrap, "--dev-bind", "/", "/",
             "--unshare-pid", "--proc", "/proc",
             "--bind", str(tmp), "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
-            "--tmpfs", str(paths.data_dir())]
+            "--tmpfs", str(paths.data_dir())] + interop_masks()
     if is_htb_run(run_dir):
         argv += htb_masks()
     argv += ["--bind", str(workdir), str(workdir), "--bind", str(run_dir), str(run_dir)]
