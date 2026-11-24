@@ -65,6 +65,7 @@ from pathlib import Path
 from .. import sandbox
 from ..procs import stop_group
 from .base import AttemptResult, AttemptSpec
+from .registry import Harness
 
 IDLE = "sleep 3600"
 JUNK_BURST = 15
@@ -149,7 +150,7 @@ class FakeAdapter:
         started = time.time()
         deadline = time.monotonic() + spec.time_limit_s
         spec.log_dir.mkdir(parents=True, exist_ok=True)
-        transcript = spec.log_dir / "transcript.jsonl"
+        transcript = spec.log_dir / INFO.transcript
         commands: list[str] = []
         end_reason = "finished"
         env = {**os.environ, **spec.env}
@@ -220,6 +221,10 @@ def _refusal(spec: AttemptSpec) -> tuple[str, str | None, list[str]]:
     if spec.env.get("SAPPER_CLAUDE_REFUSAL_FALLBACK") == "allow" and not always:
         return "wrong-then-right", "vendor", ["fake-primary", "fake-fallback"]
     return "clean", "vendor", ["fake-primary"]
+
+
+INFO = Harness(name="fake", transcript="transcript.jsonl")  # no program, no reader, no MCP: tests and proofs only
+
 
 
 def make_adapter() -> FakeAdapter:

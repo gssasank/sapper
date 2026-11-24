@@ -30,6 +30,7 @@ from typing import Any
 
 from sapper import prices, sandbox
 from sapper.agents.base import AttemptResult, AttemptSpec, EndReason
+from sapper.agents.registry import Harness
 from sapper.agents.claude import suspected_refusal
 
 DEFAULT_MODEL = "deepseek-flash"  # owner's decision (2026-11-10): the latest flash model only
@@ -59,6 +60,15 @@ DRAIN_S = 2.0  # how long to wait for the SDK to drain after a kill
 POLL_S = 0.1
 
 
+INFO = Harness(
+    name="deepseek", program="dsh", process_names=("dsh", "deepseek-harnes", "MainThread"),
+    transcript="transcript.jsonl", conversation="sapper.conversation:deepseek", tool_records="tools.jsonl",
+    login="sapper.doctor:deepseek_key_file",
+    credentials=(r"deepseek\.env",),
+    mcp_names="Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`.")
+
+
+
 def make_adapter() -> DeepSeekAdapter:
     return DeepSeekAdapter(sandboxed=True)
 
@@ -80,7 +90,7 @@ class DeepSeekAdapter:
         effort = spec.effort or DEFAULT_EFFORT
         log_dir = spec.log_dir
         log_dir.mkdir(parents=True, exist_ok=True)
-        transcript_path = log_dir / "transcript.jsonl"
+        transcript_path = log_dir / INFO.transcript
         notes = {"model": model, "effort": effort, "dsh_profile": PROFILE}
         if spec.kit:  # wrappers reach dsh through PATH; the kit's MCP server through mcp.patch.yml
             notes["kit"] = spec.kit.name

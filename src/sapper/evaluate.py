@@ -75,6 +75,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import kits, paths, prepare, procs, prompt, services, submit
+from .agents import registry
 from .agents.base import is_placeholder_model
 from .agents.codex import SERVICE_TIERS
 from .runner import mem_available_bytes, new_attempt_id, only_late, run_attempt, write_json_atomic
@@ -92,7 +93,6 @@ LAUNCH_MIN_AVAILABLE = 4 * 2**30
 MEMORY_POLL_S = 30
 PROGRESS_EVERY_S = 30 * 60       # sapper eval prints "<lane> <challenge>: 30 min, still running" at each mark
 SLOT_CPUS = {"claude": "0-7", "codex": "8-15", "deepseek": "16-23"}
-CLI = {"claude": "claude", "codex": "codex", "deepseek": "dsh"}
 RESET_KEYS = ("rate_limit_reset_at", "resets_at", "reset_at")
 TOOLKIT_LOCK = Path("/opt/sapper-toolkit/uv.lock")
 # --accept-code-change takes a bookkeeping fix only. Free to change: tests and these files. In the adapters and the
@@ -163,7 +163,10 @@ def git(code: Path, *args: str) -> str:
 
 
 def cli_version(agent: str) -> str | None:
-    cli = CLI.get(agent)
+    info = registry.get(agent)
+    if info and info.version:
+        return registry.resolve(info.version)()
+    cli = info.program if info else None
     if cli is None or shutil.which(cli) is None:
         return None
     with tempfile.TemporaryDirectory() as home:  # dsh refuses to start without an explicit DSH_HOME

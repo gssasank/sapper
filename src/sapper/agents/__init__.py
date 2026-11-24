@@ -1,20 +1,16 @@
-"""Vendor adapters. Each module ``sapper.agents.<name>`` exposes ``make_adapter() -> Adapter``."""
+"""Vendor adapters. Each module ``sapper.agents.<name>`` exposes ``make_adapter() -> Adapter`` and ``INFO``
+(``sapper.agents.registry``)."""
 
 from __future__ import annotations
 
-import importlib
-import re
-
+from . import registry
 from .base import Adapter
 
 
 def load(name: str) -> Adapter:
-    if not re.fullmatch(r"[a-z][a-z0-9_]*", name) or name == "base":
+    if not registry.NAME_RE.fullmatch(name) or name in ("base", "registry"):
         raise ValueError(f"bad agent name {name!r}")
-    try:
-        module = importlib.import_module(f"sapper.agents.{name}")
-    except ModuleNotFoundError as error:
-        if error.name == f"sapper.agents.{name}":
-            raise ValueError(f"no adapter named {name!r}") from None
-        raise
+    module = registry.module(name)
+    if module is None:
+        raise ValueError(f"no adapter named {name!r}")
     return module.make_adapter()

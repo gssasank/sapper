@@ -274,8 +274,11 @@ def _command(call: dict) -> tuple[str, str]:
     return tool, " ".join([tool, *(args[k] for k in ARG_KEYS if isinstance(args.get(k), str))])
 
 
-def _tool_records(run_dir: Path) -> list[dict]:
-    for name in ("tool_calls.jsonl", "tools.jsonl"):
+def _tool_records(run_dir: Path, agent: str) -> list[dict]:
+    from .agents import registry
+
+    info = registry.get(agent)
+    for name in dict.fromkeys(("tool_calls.jsonl", "tools.jsonl") + ((info.tool_records,) if info else ())):
         path = run_dir / "agent" / name
         if path.is_file():
             records = []
@@ -308,7 +311,7 @@ def _steps(run_dir: Path, record: dict, attempt_id: str, start: float, end: floa
     from those records; a call they lack keeps the vendor log's times."""
     prompt = record.get("prompt") if isinstance(record.get("prompt"), str) else None
     conv, info = conversation.read(run_dir, str(record.get("agent")), prompt)
-    records = _tool_records(run_dir)
+    records = _tool_records(run_dir, str(record.get("agent")))
     index: dict[str, int] = {}
     for n, call in enumerate(records):
         index.setdefault(str(call.get("id")), n)

@@ -32,6 +32,7 @@ from pathlib import Path
 
 from sapper import prices, sandbox
 from sapper.agents.base import Adapter, AttemptResult, AttemptSpec
+from sapper.agents.registry import Harness
 from sapper.agents.claude import (LIMIT_RE, SUBAGENTS_ENV, ToolLog, agent_env, cli_version, end_reason,
                                   format_tool, run_streaming, suspected_refusal)
 
@@ -290,7 +291,7 @@ class CodexAdapter:
             launch = sandbox.wrap(spec, private=private) + argv
             notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
         stream = CodexStream(str(spec.workdir))
-        transcript = spec.log_dir / "codex.jsonl"
+        transcript = spec.log_dir / INFO.transcript
         outcome = run_streaming(launch, stdin_text=spec.prompt, cwd=spec.workdir,
                                 env=env, transcript=transcript,
                                 stderr_log=spec.log_dir / "codex.stderr.log",
@@ -353,6 +354,15 @@ def _toml_inline(value) -> str:
     if isinstance(value, list):
         return "[" + ", ".join(_toml_inline(v) for v in value) + "]"
     return json.dumps(value)  # a JSON string is a valid TOML basic string
+
+
+INFO = Harness(
+    name="codex", program="codex", process_names=("codex", "node"), transcript="codex.jsonl",
+    conversation="sapper.conversation:codex",
+    login=("codex", "login", "status"), credentials=(r"\.codex(/|\b)",),
+    mcp_names=("Its tools are in the `mcp__pwndbg` namespace, for example `mcp__pwndbg.load_executable`. If they are not "
+               "in your direct tool list, find them in ALL_TOOLS (your tool search) and call them from there."))
+
 
 
 def make_adapter() -> Adapter:

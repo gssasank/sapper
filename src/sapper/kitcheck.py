@@ -37,11 +37,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import egress, kits, paths, procs
-from .agents import load
+from .agents import load, registry
 from .agents.base import AttemptSpec
 from .runner import FREEZE_ENV, MemorySampler, _agent_path, write_json_atomic
 
-AGENTS = ("claude", "codex", "deepseek")
 SCENARIOS = ("call", "bad", "timeout", "crash", "cancel", "cold", "concurrent")
 SESSION_LIMIT_S = 300
 FAULT_TIMEOUT_S = 5        # the injected-hang scenarios' call limit
@@ -390,8 +389,9 @@ def targets_for(agents: list[str] | None, lanes: list[str] | None, model: str | 
         if missing:
             raise ValueError(f"no lanes {missing} in {TOOLS_LANES_FILE}")
         return [Target(defined[n]["agent"], defined[n]["model"], defined[n]["effort"], defined[n]["env"], n) for n in lanes]
-    agents = agents or list(AGENTS)
-    unknown = [a for a in agents if a not in AGENTS and a != "fake"]
+    kit_agents = [h.name for h in registry.harnesses() if h.mcp_names]  # the harnesses that take a kit's MCP server
+    agents = agents or kit_agents
+    unknown = [a for a in agents if a not in kit_agents and a != "fake"]
     if unknown:
         raise ValueError(f"unknown agents {unknown}")
     models = dict(part.split("=", 1) for part in (model or "").split(",") if "=" in part)
