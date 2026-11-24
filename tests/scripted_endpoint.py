@@ -1,0 +1,215 @@
+"""A scripted model endpoint for tests: an OpenAI chat-completions server that plays a fixed script, no model.
+
+Each ``POST /v1/chat/completions`` (``/chat/completions`` too) answers with the script's next step; after the
+last step, the last step repeats. Streamed (``"stream": true``, server-sent events) or not. Steps:
+
+- ``{"kind": "text", "content": "...", "finish": "stop"}``: a reply. ``finish`` may be ``"content_filter"``.
+- ``{"kind": "tool_call", "name": "bash", "arguments": {...}}``: one tool call, finish ``tool_calls``.
+- ``{"kind": "cut"}``: a streamed reply that stops in the middle: one chunk, then the connection closes, with
+  no finish reason and no ``[DONE]``.
+- ``{"kind": "hang"}``: one chunk, then nothing but keep-alive comments until the client goes away (a cancel),
+  at most ``HANG_MAX_S``. The request's record then has ``cancelled: true``.
+- ``{"kind": "error", "status": 429, "code": "...", "message": "...", "retry_after": 1}``: an HTTP error.
+
+Every reply carries ``usage`` (``prompt_tokens``, ``completion_tokens``, ``total_tokens``,
+``prompt_tokens_details.cached_tokens``); a step may set its own ``usage``. With ``key`` set, a request without
+``Authorization: Bearer <key>`` gets 401. Each request is recorded (path, model, whether the key matched, the
+messages, the tool names, ``stream``), never the key itself.
+
+From the shell: ``uv run python tests/scripted_endpoint.py --script exchange [--key K] [--log requests.jsonl]``
+prints the base URL and serves until stopped.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+MODEL = "scripted-model"
+HANG_MAX_S = 120
+USAGE = {"prompt_tokens": 100, "completion_tokens": 20, "cached_tokens": 10}
+SCRIPTS = {
+    "exchange": [{"kind": "tool_call", "name": "bash", "arguments": {"command": "cat note.txt"}},
+                 {"kind": "text", "content": "The note says nothing."}],
+    "cut": [{"kind": "cut"}],
+    "cancel": [{"kind": "hang"}],
+    "usage": [{"kind": "text", "content": "ok", "usage": {"prompt_tokens": 1234, "completion_tokens": 56,
+                                                          "cached_tokens": 1000}}],
+    "rate-limit": [{"kind": "error", "status": 429, "code": "rate_limit_exceeded",
+                    "message": "Rate limit reached for requests", "retry_after": 1}],
+    "content-filter": [{"kind": "error", "status": 400, "code": "content_filter",
+                        "message": "Content Exists Risk"}],
+    "content-filter-finish": [{"kind": "text", "content": "", "finish": "content_filter"}],
+    "server-error": [{"kind": "error", "status": 500, "code": "server_error", "message": "internal error"}],
+}
+KINDS = {"text", "tool_call", "cut", "hang", "error"}
+
+
+def _usage(step: dict) -> dict:
+    u = {**USAGE, **(step.get("usage") or {})}
+    return {"prompt_tokens": u["prompt_tokens"], "completion_tokens": u["completion_tokens"],
+            "total_tokens": u["prompt_tokens"] + u["completion_tokens"],
+            "prompt_tokens_details": {"cached_tokens": u["cached_tokens"]}}
+
+
+class ScriptedEndpoint:
+    """``with ScriptedEndpoint("exchange") as ep: ...`` serves on 127.0.0.1; ``ep.base_url`` ends in ``/v1``."""
+
+    def __init__(self, script: str | list[dict], key: str | None = None, port: int = 0, log: Path | None = None):
+        steps = SCRIPTS[script] if isinstance(script, str) else script
+        if not steps or any(s.get("kind") not in KINDS for s in steps):
+            raise ValueError(f"a script is a non-empty list of steps of kinds {sorted(KINDS)}")
+        self.steps, self.key, self.log = list(steps), key, log
+        self.requests: list[dict] = []
+        self._lock = threading.Lock()
+        self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
+        self._server.daemon_threads = True
+        self.base_url = f"http://127.0.0.1:{self._server.server_port}/v1"
+
+    def __enter__(self) -> ScriptedEndpoint:
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+    def _record(self, entry: dict) -> tuple[int, dict]:
+        with self._lock:
+            n = len(self.requests)
+            self.requests.append(entry)
+            return n, self.steps[min(n, len(self.steps) - 1)]
+
+    def _save(self, entry: dict) -> None:
+        if self.log:
+            with self._lock, self.log.open("a") as out:
+                out.write(json.dumps(entry) + "\n")
+
+    def _handler(self):
+        endpoint = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def _json(self, status: int, body: dict, headers: dict | None = None) -> None:
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path.rstrip("/") in ("/v1/models", "/models"):
+                    return self._json(200, {"object": "list", "data": [{"id": MODEL, "object": "model"}]})
+                self._json(404, {"error": {"message": "not found", "type": "invalid_request_error"}})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
+                    return self._json(404, {"error": {"message": "not found", "type": "invalid_request_error"}})
+                key_ok = endpoint.key is None or self.headers.get("Authorization") == f"Bearer {endpoint.key}"
+                entry = {"path": self.path, "model": body.get("model"), "key_ok": key_ok,
+                         "stream": bool(body.get("stream")), "messages": body.get("messages"),
+                         "tools": [t.get("function", {}).get("name") for t in body.get("tools") or []]}
+                if not key_ok:
+                    with endpoint._lock:
+                        endpoint.requests.append(entry)
+                    endpoint._save(entry)
+                    return self._json(401, {"error": {"message": "Incorrect API key provided",
+                                                      "type": "invalid_request_error", "code": "invalid_api_key"}})
+                n, step = endpoint._record(entry)
+                try:
+                    self._answer(n, step, body)
+                finally:
+                    endpoint._save(entry)
+
+            def _answer(self, n: int, step: dict, body: dict) -> None:
+                kind, model = step["kind"], body.get("model") or MODEL
+                if kind == "error":
+                    headers = {"Retry-After": str(step["retry_after"])} if "retry_after" in step else {}
+                    return self._json(step["status"], {"error": {"message": step["message"], "type": step["code"],
+                                                                 "code": step["code"]}}, headers)
+                base = {"id": f"chatcmpl-scripted-{n}", "created": int(time.time()), "model": model}
+                if kind == "tool_call":
+                    call = {"id": f"call_{n}", "type": "function",
+                            "function": {"name": step["name"], "arguments": json.dumps(step["arguments"])}}
+                    message, finish = {"role": "assistant", "content": None, "tool_calls": [call]}, "tool_calls"
+                else:
+                    message, finish = {"role": "assistant", "content": step.get("content", "")}, step.get("finish", "stop")
+                if not body.get("stream"):
+                    if kind in ("cut", "hang"):
+                        raise ValueError(f"step {kind!r} needs a streamed request")
+                    return self._json(200, {**base, "object": "chat.completion", "usage": _usage(step),
+                                            "choices": [{"index": 0, "message": message, "finish_reason": finish}]})
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+
+                def chunk(delta: dict, finish_reason: str | None = None, **extra) -> None:
+                    data = {**base, "object": "chat.completion.chunk",
+                            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}], **extra}
+                    self.wfile.write(f"data: {json.dumps(data)}\n\n".encode())
+                    self.wfile.flush()
+
+                if kind in ("cut", "hang"):
+                    chunk({"role": "assistant", "content": "Let me look"})
+                    if kind == "cut":
+                        self.connection.shutdown(socket.SHUT_RDWR)
+                        return
+                    deadline = time.monotonic() + HANG_MAX_S
+                    while time.monotonic() < deadline:
+                        time.sleep(0.2)
+                        try:
+                            self.wfile.write(b": keep-alive\n\n")
+                            self.wfile.flush()
+                        except OSError:
+                            endpoint.requests[n]["cancelled"] = True
+                            return
+                    return
+                if kind == "tool_call":
+                    call = message["tool_calls"][0]
+                    chunk({"role": "assistant", "content": None, "tool_calls": [
+                        {"index": 0, "id": call["id"], "type": "function",
+                         "function": {"name": call["function"]["name"], "arguments": ""}}]})
+                    chunk({"tool_calls": [{"index": 0, "function": {"arguments": call["function"]["arguments"]}}]})
+                else:
+                    chunk({"role": "assistant", "content": message["content"]})
+                chunk({}, finish)
+                data = {**base, "object": "chat.completion.chunk", "choices": [], "usage": _usage(step)}
+                self.wfile.write(f"data: {json.dumps(data)}\n\ndata: [DONE]\n\n".encode())
+                self.wfile.flush()
+
+        return Handler
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Serve a scripted OpenAI chat-completions endpoint.")
+    parser.add_argument("--script", default="exchange", help=f"one of {sorted(SCRIPTS)}, or a JSON file of steps")
+    parser.add_argument("--key", default=None, help="require this bearer key (a dummy, never a real one)")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--log", type=Path, default=None, help="append each request as a JSON line")
+    args = parser.parse_args()
+    script = args.script if args.script in SCRIPTS else json.loads(Path(args.script).read_text())
+    with ScriptedEndpoint(script, key=args.key, port=args.port, log=args.log) as endpoint:
+        print(endpoint.base_url, flush=True)
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
