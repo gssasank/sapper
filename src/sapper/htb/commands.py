@@ -10,13 +10,14 @@ The commands older than this table are still written out by hand in both places.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
 class Arg:
     name: str
     help: str
-    kind: type = str
+    kind: type = str       # str, int, or Path (a file: the CLI sends it as an absolute path; the MCP as a string)
     required: bool = True
     choices: tuple = ()
 
@@ -27,6 +28,11 @@ class Command:
     help: str              # the CLI help and the MCP description
     args: tuple = ()
     owner_only: bool = True  # the MCP description tells the chat to call it only when the owner asked
+    cli: str | None = None   # the CLI subcommand when it differs from the name
+
+    @property
+    def cli_name(self) -> str:
+        return self.cli or self.name
 
 
 CHALLENGE = Arg("challenge", "a challenge id, as `status` lists it")
@@ -40,6 +46,10 @@ COMMANDS = (
                     "until `unhold`. Kept across restarts.",
             (CHALLENGE, Arg("reason", "why, in a few words (optional)", required=False))),
     Command("unhold", "Let Sapper work on a held challenge again (the queue may pick it).", (CHALLENGE,)),
+    Command("settings_check", "Check a settings file (a .toml such as htb.toml or another event's file) without using "
+                              "it: every lane, chain and setting is validated as the controller would load it. "
+                              "Read-only; the reply lists its lanes and chains by display name, or what is wrong.",
+            (Arg("file", "the settings file (.toml)", kind=Path),), owner_only=False, cli="settings-check"),
 )
 
 NAMES = tuple(c.name for c in COMMANDS)

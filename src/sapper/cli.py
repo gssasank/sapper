@@ -707,7 +707,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--expect-status", required=True)
     p.set_defaults(func=lambda a: _htb_request(a, "flag_record", {"flag_id": a.flag_id, "verdict": a.verdict,
                                                                   "expect_status": a.expect_status}))
-    p = control_parser("settings", "show settings, or change them: KEY=VALUE ... (JSON values; null removes)")
+    p = control_parser("settings", "show settings, or change them: KEY=VALUE ... (JSON values; null removes); "
+                                   "`settings-check FILE` validates a settings file without using it")
     p.add_argument("changes", nargs="*")
     p.set_defaults(func=lambda a: _htb_request(a, "settings", {"changes": _settings_changes(a.changes)}))
     p = control_parser("difficulty", "set a challenge's difficulty (its base time box), or auto")
@@ -739,14 +740,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("challenge", nargs="?", default=None)
     p.set_defaults(func=lambda a: _htb_request(a, "queue", {"action": a.action, "challenge": a.challenge}))
     for command in htb_commands.COMMANDS:  # defined once for the CLI and the MCP (htb/commands.py)
-        p = control_parser(command.name, command.help)
+        p = control_parser(command.cli_name, command.help)
         for arg in command.args:
+            kind = str if arg.kind is Path else arg.kind
             if arg.required:
-                p.add_argument(arg.name, type=arg.kind, choices=arg.choices or None, help=arg.help)
+                p.add_argument(arg.name, type=kind, choices=arg.choices or None, help=arg.help)
             else:
-                p.add_argument("--" + arg.name.replace("_", "-"), dest=arg.name, type=arg.kind, default=None,
+                p.add_argument("--" + arg.name.replace("_", "-"), dest=arg.name, type=kind, default=None,
                                choices=arg.choices or None, help=arg.help)
-        p.set_defaults(func=lambda a, c=command: _htb_request(a, c.name, {x.name: getattr(a, x.name) for x in c.args}))
+
+        def run(a, c=command):
+            values = {x.name: getattr(a, x.name) for x in c.args}
+            for x in c.args:  # a file is sent as an absolute path: the controller does not share this cwd
+                if x.kind is Path and values[x.name] is not None:
+                    values[x.name] = str(Path(values[x.name]).resolve())
+            return _htb_request(a, c.name, values)
+
+        p.set_defaults(func=run)
     p = htb_sub.add_parser("mcp", help="the Sapper MCP server on stdio, for a chat thread (stateless; no token)")
     p.add_argument("--event", default=None, help="the event (default: the last controller started here)")
     p.set_defaults(func=_htb_mcp)

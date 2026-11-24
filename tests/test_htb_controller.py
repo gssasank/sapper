@@ -2520,8 +2520,11 @@ def test_adapter_and_runner_errors_reach_events_and_state_without_internal_names
     assert env.call("queue", action="pause")["ok"]  # no retry overwrites the note below
     wait_for(lambda: c.busy is None, 30, "a turn the queue started before the pause to end")
     ended = [e for e in env.events("attempt_ended") if e["challenge"] == "boom"][0]
-    assert ended["text"].startswith("attempt on boom (sol-high-fast) ended: error")
-    assert ended["text"].endswith("RuntimeError: sol failed to start on sol-high-fast")
+    # Plan 013 A6: the event names the error category only; the raw text stays in the attempt's own folder
+    assert ended["text"] == "attempt on boom (sol-high-fast) ended: error (runner_error)"
+    assert ended["data"]["error_category"] == "runner_error" and env.ended("boom")[0]["error_category"] == "runner_error"
+    raw = (env.event_dir / "attempts" / ended["attempt_id"] / "runner_error.txt").read_text()
+    assert raw == "RuntimeError: gpt-6-sol failed to start on sol-cyber-high-fast\n"
     c.live["boom"]["last_note"] = "gpt-6-sol on sol-cyber-high-fast said gpt-6-sol"
     shown = row(c, "boom")
     assert shown["id"] == "boom" and shown["last_note"] == "sol on sol-high-fast said sol"
@@ -2546,7 +2549,9 @@ def test_a_registered_secret_is_masked_before_any_name_in_it_is_replaced(env):  
     assert env.call("challenge_add", id="leak", category="misc")["ok"]
     wait_for(lambda: env.ended("leak"), 30, "the attempt to end")
     ended = [e for e in env.events("attempt_ended") if e["challenge"] == "leak"][0]
-    assert ended["text"].endswith("RuntimeError: sol printed [redacted] on sol-high-fast")
+    assert ended["text"].endswith("ended: error (runner_error)")  # Plan 013 A6: no raw text in the event
+    raw = (env.event_dir / "attempts" / ended["attempt_id"] / "runner_error.txt").read_text()
+    assert "[redacted]" in raw and "private-example" not in raw  # the raw text, masked, in the attempt's folder
     assert env.call("queue", action="pause")["ok"]  # no retry overwrites the note below
     wait_for(lambda: c.busy is None, 15, "the controller to settle")
     c.live["leak"]["last_note"] = f"gpt-6-sol saw {secret}"
@@ -4207,3 +4212,146 @@ def test_recovery_supersedes_unsent_flags_of_a_team_solve_recorded_before_a_cras
     record = c.gate.fold.flags["F1"]
     assert (record["status"], record["reason"]) == ("superseded", "team_solved")
     c.shutdown()
+
+
+# ---------------------------------------------------------------- error categories and records (Plan 013 A-3)
+
+
+# The owner's rule: never on the page or in any status text. Lane ids are left out of these scans, as Plan 013 A6 says
+# (they contain the words by design; the page shows them as they are); these tests use lanes whose ids are clean.
+FORBIDDEN_ON_PAGE = ("mythos", "opus", "cyber")
+
+
+class SaysForbiddenWords:
+    """An adapter whose session ends in an error text full of words the page must never show (as a real vendor's
+    safety message can be)."""
+    name = "claude"
+
+    def __init__(self, refused=None):
+        self.refused = refused
+
+    def run(self, spec, stop):
+        from sapper.agents.base import AttemptResult
+        now = time.time()
+        spec.log_dir.mkdir(parents=True, exist_ok=True)
+        return AttemptResult("error", now, now, None, [], refused=self.refused,
+                             error="API Error: Claude Mythos 5.2's safeguards flagged this request [cyber]; "
+                                   "Opus fallback unavailable")
+
+
+@pytest.mark.parametrize("refused,category", [(None, "vendor_error"), ("vendor", "provider_block")])
+def test_a_forbidden_word_in_an_adapter_error_never_reaches_events_state_or_the_page(env, refused, category):
+    from sapper.htb.page import Collector
+    env.write_settings(lanes={"lane-a": ("claude", "idle", "lane-a")}, chains={"misc": ["lane-a"]},
+                       auto_failover=False)
+    c = env.serve(load_adapter=lambda _agent: SaysForbiddenWords(refused))
+    assert env.call("challenge_add", id="words", category="misc")["ok"]
+    wait_for(lambda: env.ended("words"), 30, "the attempt to end")
+    assert env.call("queue", action="pause")["ok"]
+    wait_for(lambda: c.busy is None, 30, "the turn to end")
+    ended = env.ended("words")[0]
+    assert ended["error_category"] == category
+    event = [e for e in env.events("attempt_ended") if e["challenge"] == "words"][0]
+    assert event["text"].endswith(f"({category})") and event["data"]["error_category"] == category
+    raw = json.loads((env.event_dir / "attempts" / ended["attempt_id"] / "attempt.json").read_text())
+    assert "Mythos" in raw["result"]["error"]  # the raw text stays in the attempt's own file
+    snapshot(c)
+    collector = Collector(event=EVENT)
+    collector.cycle()
+    for name, blob in (("events.jsonl", (env.event_dir / "events.jsonl").read_text()),
+                       ("state.json", (env.event_dir / "state.json").read_text()),
+                       ("page view", collector.snapshot.view.decode())):
+        for word in FORBIDDEN_ON_PAGE:
+            assert word not in blob.lower(), (name, word)
+    status = env.call("status", by="mcp")
+    assert not any(w in json.dumps(status).lower() for w in FORBIDDEN_ON_PAGE)
+
+
+def test_a_runner_error_with_forbidden_words_stays_in_the_attempt_folder(env):
+    env.write_settings(lanes={"lane-a": ("claude", "idle", "lane-a")}, chains={"misc": ["lane-a"]})
+
+    def broken(_agent):
+        raise RuntimeError("Mythos session refused: cyber policy (Opus)")
+
+    c = env.serve(load_adapter=broken)
+    assert env.call("challenge_add", id="rwords", category="misc")["ok"]
+    wait_for(lambda: env.ended("rwords"), 30, "the attempt to end")
+    assert env.call("queue", action="pause")["ok"]
+    wait_for(lambda: c.busy is None, 30, "the turn to end")
+    snapshot(c)
+    for name in ("events.jsonl", "state.json"):
+        blob = (env.event_dir / name).read_text().lower()
+        assert not any(w in blob for w in FORBIDDEN_ON_PAGE), name
+    aid = env.ended("rwords")[0]["attempt_id"]
+    assert "Mythos" in (env.event_dir / "attempts" / aid / "runner_error.txt").read_text()
+
+
+def test_hint_text_and_the_solving_attempt_are_in_the_ledger(env):
+    env.add_htb(701, "Hinted", "web", files=False)
+    c = env.serve()
+    wait_for(lambda: c.gate.is_solved("hinted"), 30, "the solve")
+    solved = wait_for(lambda: env.ledger("attempt_solved", "hinted"), 15, "the attempt_solved line")
+    started = env.ledger("attempt_started", "hinted")[0]
+    assert len(solved) == 1 and solved[0]["attempt_id"] == started["attempt_id"] and solved[0]["lane"] == "solve"
+    assert solved[0]["flag_id"] == "F1" and solved[0]["by"] == "htb" and solved[0]["solved_at"]
+    assert env.call("queue", action="pause")["ok"]
+    wait_for(lambda: c.busy is None, 30, "the solved turn to end")
+    assert env.call("challenge_add", id="hint2", category="idle")["ok"]
+    reply = env.call("hint", challenge="hint2", note="look at the cookie first")
+    assert reply["ok"], reply
+    line = env.ledger("hint", "hint2")[0]
+    assert line["note"] == "look at the cookie first" and line["attempt_id"] == reply["data"]["attempt_id"]
+    c.shutdown()
+    c2 = env.controller(client=DisabledClient("none", "off"))
+    assert c2.solved_by_attempt == {"hinted": started["attempt_id"]}
+    c2.shutdown()
+
+
+def test_settings_check_validates_a_file_without_using_it(env, tmp_path, capsys):
+    c = env.serve()
+    good = env.call("settings_check", file=str(config.HTB_FILE))
+    assert good["ok"] and good["data"]["valid"] and "cc1-xhigh" in good["data"]["lanes"]
+    assert "mythos" not in json.dumps(env.call("settings_check", by="mcp", file=str(config.HTB_FILE))).lower()
+    broken = tmp_path / "manual.toml"
+    broken.write_text(config.HTB_FILE.read_text().replace('pwn = ["sol-cyber-high-fast"', 'pwn = ["no-such-lane"'))
+    bad = env.call("settings_check", file=str(broken))
+    assert not bad["ok"] and "no-such-lane" in bad["message"] and bad["data"]["valid"] is False
+    assert not env.call("settings_check", file="relative.toml")["ok"]
+    assert not env.call("settings_check", file="/etc/passwd")["ok"]
+    assert cli.main(["htb", "settings-check", str(broken), "--event", EVENT]) == 1
+    assert c.settings.source == env.settings  # nothing changed
+
+
+def test_recovery_backfills_attempt_solved_and_categories_need_a_vendor_signal(env):
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("bf", category="web", htb_id=711, source="htb")
+    for fid, status, at in (("F1", "owner_ok", 20.0), ("F2", "correct", 10.0)):  # F2 was decided first
+        store.append_flag({"flag_id": fid, "challenge": "bf", "attempt_id": f"aid-{fid}", "request_id": fid,
+                           "status": status, "value": f"HTB{{{fid}}}", "instance_n": 1, "decided_at": at,
+                           "lane": "solve"})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert [x["attempt_id"] for x in env.ledger("attempt_solved", "bf")] == ["aid-F2"]
+    c._recover()  # once only
+    assert len(env.ledger("attempt_solved", "bf")) == 1
+    c.shutdown()
+    category = Controller._error_category
+    assert category({"result": {"error": "x"}}, "finished", "suspected") == "vendor_error"
+    assert category({"result": {"error": "x"}}, "error", "vendor") == "provider_block"
+    assert category({"result": {"error": "adapter did not return"}}, "error", None) == "worker_crash"
+    assert category({"result": {"error": "error_during_execution: API Error 500"}}, "error", None) == "vendor_error"
+    assert category({"runner_error": "RuntimeError: x"}, "error", None) == "runner_error"
+    assert category({"result": {}}, "rate_limited", None) == "usage_limit"
+    assert category({"result": {}}, "finished", None) is None
+
+
+def test_settings_check_never_quotes_forbidden_words_and_refuses_special_files(env, tmp_path):
+    env.serve()
+    named = tmp_path / "mythos-cyber.toml"  # a forbidden word in the name and in the error
+    named.write_text(config.HTB_FILE.read_text().replace('display = "cc1-medium"', 'display = "mythos-medium"'))
+    reply = env.call("settings_check", by="mcp", file=str(named))
+    assert not reply["ok"] and not any(w in json.dumps(reply).lower() for w in FORBIDDEN_ON_PAGE)
+    fifo = tmp_path / "pipe.toml"
+    os.mkfifo(fifo)
+    refused = env.call("settings_check", file=str(fifo))
+    assert not refused["ok"] and "not a regular" in refused["message"]

@@ -221,7 +221,11 @@ def test_htb_toml_defaults_lanes_and_kits():
     assert settings.context_for("Drill") == prompt.htb_context("Drill")
     lanes = evaluate.load_lanes(config.HTB_FILE)
     assert list(lanes) == ["mythos-medium", "mythos-low", "sol-cyber-high-fast", "flash-max", "sol-cyber-xhigh-fast",
-                           "mythos-high"]
+                           "mythos-high", "mythos-xhigh", "sol-cyber-high", "sol-cyber-xhigh"]
+    assert lanes["mythos-xhigh"]["effort"] == "xhigh" and settings.display("mythos-xhigh") == "cc1-xhigh"
+    for name, effort in (("sol-cyber-high", "high"), ("sol-cyber-xhigh", "xhigh")):  # no fast mode on these
+        assert lanes[name]["effort"] == effort and "SAPPER_CODEX_SERVICE_TIER" not in lanes[name]["env"]
+        assert settings.display(name) == f"sol-{effort}-normal"
     reference = evaluate.load_lanes()
     for name in ("mythos-medium", "flash-max", "sol-cyber-high-fast"):
         for key in ("agent", "model", "effort"):
@@ -343,7 +347,9 @@ def test_display_names_explicit_derived_and_resolved():
     settings = config.load()
     assert settings.displays == {"mythos-medium": "cc1-medium", "mythos-low": "cc1-low",
                                  "sol-cyber-high-fast": "sol-high-fast", "flash-max": "flash-max",
-                                 "sol-cyber-xhigh-fast": "sol-xhigh-fast", "mythos-high": "cc1-high"}
+                                 "sol-cyber-xhigh-fast": "sol-xhigh-fast", "mythos-high": "cc1-high",
+                                 "mythos-xhigh": "cc1-xhigh", "sol-cyber-high": "sol-high-normal",
+                                 "sol-cyber-xhigh": "sol-xhigh-normal"}
     for name, lane in settings.lanes.items():  # the file's names follow the derived scheme
         assert config.derive_display(name, lane) == settings.displays[name], name
     assert settings.lanes["sol-cyber-xhigh-fast"]["env"] == settings.lanes["sol-cyber-high-fast"]["env"]
@@ -457,3 +463,18 @@ def test_event_lines_seq_generation_and_redaction(data):
     assert [x["seq"] for x in lines] == [1, 2, 3]
     assert reopened.read_events(since_seq=1, limit=1)[0]["seq"] == 2
     assert reopened.read_events(challenge="web-1")[0]["type"] == "flag_held"
+
+
+def test_a_difficulty_chain_can_be_changed_by_an_override_and_an_unknown_agent_is_refused(tmp_path):
+    """Plan 013 A7: every shipped category has a difficulty table, so the day's lane choice must reach it."""
+    settings = config.load(None, {"chain_difficulty.rev.easy": ["sol-cyber-high", "mythos-xhigh"]})
+    assert settings.chain_for("rev", "easy") == ("sol-cyber-high", "mythos-xhigh")
+    assert settings.chain_for("rev", "hard") == config.load().chain_for("rev", "hard")
+    with pytest.raises(config.ConfigError, match="unknown lanes"):
+        config.load(None, {"chain_difficulty.rev.easy": ["no-such-lane"]})
+    with pytest.raises(config.ConfigError, match="cannot be changed"):
+        config.load(None, {"chain_difficulty.rev.extreme": ["sol-cyber-high"]})
+    typo = tmp_path / "typo.toml"
+    typo.write_text(config.HTB_FILE.read_text().replace('agent = "codex"', 'agent = "codexx"', 1))
+    with pytest.raises(config.ConfigError, match="agent must be one of"):
+        config.load(typo)

@@ -36,6 +36,8 @@ import time
 import uuid
 from typing import Annotated, Any, Literal
 
+from pathlib import Path
+
 import anyio
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
@@ -293,7 +295,8 @@ def build(event: str | None = None) -> MCPServer:
         "queue.max_continues, queue.continue_min_left_s, queue.container_poll_s, queue.container_ready_s, "
         "queue.start_paused (every launch waits for `queue resume`), queue.import_s (seconds between reads of HTB's "
         "challenge list, paused or not; 0 = off), "
-        "chain.<category> (a list of lane names as `settings` shows them), htb_event_id (fixed once a challenge "
+        "chain.<category> and chain_difficulty.<category>.<easy|medium|hard|insane> (a list of lane names as "
+        "`settings` shows them; a category's difficulty table wins over its chain), htb_event_id (fixed once a challenge "
         "exists). Showing is always "
         "fine; for a change: " + OWNER_ONLY))
     async def settings(changes: Annotated[dict[str, Any] | None, Field(
@@ -361,7 +364,7 @@ def build(event: str | None = None) -> MCPServer:
         return await call("flag_approve", flag_id=flag_id, confirm_stale_instance=confirm_stale_instance)
 
     for command in htb_commands.COMMANDS:  # defined once for the CLI and the MCP (htb/commands.py)
-        tool(name=command.name, annotations=ACTION,
+        tool(name=command.name, annotations=ACTION if command.owner_only else READ,
              description=command.help + (" " + OWNER_ONLY if command.owner_only else ""))(_command_tool(command, call))
 
     return server
@@ -374,7 +377,7 @@ def _command_tool(command: htb_commands.Command, call):
 
     parameters = []
     for arg in command.args:
-        kind = Literal[arg.choices] if arg.choices else arg.kind
+        kind = Literal[arg.choices] if arg.choices else (str if arg.kind is Path else arg.kind)
         if arg.required:
             parameters.append(inspect.Parameter(arg.name, inspect.Parameter.KEYWORD_ONLY,
                                                 annotation=Annotated[kind, Field(description=arg.help)]))

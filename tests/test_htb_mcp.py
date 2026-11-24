@@ -26,7 +26,7 @@ from tests.test_htb_controller import EVENT, FLAG, env, wait_for  # noqa: F401  
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = {"status", "events", "flags", "htb_info", "challenge_add", "challenge_import", "start", "stop", "hint",
          "switch", "target", "container", "settings", "queue", "flag_record", "flag_approve", "difficulty", "extend",
-         "parallel", "category", "halt", "hold", "unhold"}
+         "parallel", "category", "halt", "hold", "unhold", "settings_check"}
 UNTRUSTED_TOOLS = ("status", "events", "flags", "htb_info")
 OWNER_ONLY_TOOLS = ("flag_approve", "flag_record", "container", "settings", "stop", "challenge_import", "difficulty",
                     "extend", "parallel", "category", "halt", "hold", "unhold")
@@ -117,7 +117,7 @@ def test_cli_mcp_and_controller_agree_on_the_command_table(capsys):
     in_memory(test)
     for command in htb_commands.COMMANDS:
         with pytest.raises(SystemExit) as done:
-            cli.main(["htb", command.name, "--help"])
+            cli.main(["htb", command.cli_name, "--help"])
         assert done.value.code == 0
         usage = capsys.readouterr().out.split("\n\n")[0]
         for arg in command.args:
@@ -250,7 +250,8 @@ def test_the_server_never_loads_the_token_or_the_htb_client(env, tmp_path):
                  "flag_approve": {"flag_id": "F9"}, "difficulty": {"challenge": "nope", "difficulty": "hard"},
                  "extend": {"challenge": "nope", "minutes": 5, "attempt_id": "x"},
                  "parallel": {"challenge": "nope", "mode": "on"}, "category": {"challenge": "nope", "category": "web"},
-                 "hold": {"challenge": "nope"}, "unhold": {"challenge": "nope"}, "halt": {}}
+                 "hold": {"challenge": "nope"}, "unhold": {"challenge": "nope"}, "halt": {},
+                 "settings_check": {"file": "/nonexistent/htb.toml"}}
         assert set(calls) == TOOLS
         for tool, args in calls.items():
             reply = await call(client, tool, **args)
