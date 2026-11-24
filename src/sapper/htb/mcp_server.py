@@ -295,7 +295,8 @@ def build(event: str | None = None) -> MCPServer:
         "queue.max_continues, queue.continue_min_left_s, queue.container_poll_s, queue.container_ready_s, "
         "queue.start_paused (every launch waits for `queue resume`), queue.import_s (seconds between reads of HTB's "
         "challenge list, paused or not; 0 = off), "
-        "chain.<category> (a list of lane names as `settings` shows them), htb_event_id (fixed once a challenge "
+        "chain.<category> and chain_difficulty.<category>.<easy|medium|hard|insane> (a list of lane names as "
+        "`settings` shows them; a category's difficulty table wins over its chain), htb_event_id (fixed once a challenge "
         "exists). Showing is always "
         "fine; for a change: " + OWNER_ONLY))
     async def settings(changes: Annotated[dict[str, Any] | None, Field(

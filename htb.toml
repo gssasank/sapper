@@ -108,8 +108,9 @@ agent = "claude"
 model = "claude-mythos-5-2"
 effort = "high"
 
-# Shipped so the day's choices are only a chain setting (`settings chain.<category>`), no file edit (Plan 013 A7, D7):
-# the highest Claude effort, and the two Sol lanes on the default service tier (no fast mode).
+# Shipped so the day's choices are only a chain setting, no file edit (Plan 013 A7, D7): the highest Claude effort, and
+# the two Sol lanes on the default service tier (no fast mode). Every category below has a difficulty table, which wins
+# over [chain]: change it with `settings chain_difficulty.<category>.<difficulty>=[...]` (lane display names work).
 [[lane]]
 name = "mythos-xhigh"
 display = "cc1-xhigh"

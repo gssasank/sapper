@@ -2,7 +2,8 @@
 
 ``load(path=None, overrides=None)`` returns one validated ``Settings``. ``overrides`` are flat, dotted keys
 (``{"spacing_s": 5, "chain.crypto": ["mythos-low"], "queue.time_box_s": 1800}``); only the gate's numbers, the
-modes, ``starts_at``/``ends_at``, ``scoreboard_refresh_s``, ``queue.*`` and ``chain.*`` can be overridden (lanes, kits and the context
+modes, ``starts_at``/``ends_at``, ``scoreboard_refresh_s``, ``queue.*``, ``chain.*`` and
+``chain_difficulty.<category>.<difficulty>`` can be overridden (lanes, kits and the context
 statement live in the file). Unknown keys, unknown lanes in a chain, bad types, a number that is not finite (nan,
 inf; in the file or an override) and a ``flag_regex`` that does not compile are a ``ConfigError``.
 ``[chain_difficulty.<category>]`` (file only) gives a category's lanes per difficulty; ``[chain]`` is its fallback.
@@ -312,7 +313,7 @@ class Settings:
                                      for k, t in self.chain_difficulty.items()},
                 "lanes": [self.display(x) for x in self.lanes],
                 "overrides": {k: ([self.display(x) if isinstance(x, str) else x for x in v]
-                                  if k.startswith("chain.") and isinstance(v, list) else v)
+                                  if k.startswith(("chain.", "chain_difficulty.")) and isinstance(v, list) else v)
                               for k, v in self.overrides.items()}}
 
 
@@ -331,17 +332,24 @@ def _typed(value, kind, where: str, optional: bool = False):
 
 
 def _apply(data: dict, overrides: dict) -> dict:
-    data = {**data, "queue": dict(data.get("queue") or {}), "chain": dict(data.get("chain") or {})}
+    data = {**data, "queue": dict(data.get("queue") or {}), "chain": dict(data.get("chain") or {}),
+            "chain_difficulty": {k: dict(v) if isinstance(v, dict) else v
+                                 for k, v in (data.get("chain_difficulty") or {}).items()}}
     for key, value in overrides.items():
+        parts = key.split(".")
         if key in SCALARS:
             data[key] = value
         elif key.startswith("queue.") and (key[6:] in QUEUE or key[6:] in LEGACY_QUEUE):
             data["queue"][key[6:]] = value
         elif key.startswith("chain.") and key[6:]:
             data["chain"][key[6:]] = value
+        elif parts[0] == "chain_difficulty" and len(parts) == 3 and parts[1] and parts[2] in DIFFICULTIES:
+            table = data["chain_difficulty"].setdefault(parts[1], {})
+            if isinstance(table, dict):
+                table[parts[2]] = value
         else:
             raise ConfigError(f"setting {key!r} cannot be changed (allowed: {sorted(SCALARS)}, queue.<field>, "
-                              "chain.<category>)")
+                              "chain.<category>, chain_difficulty.<category>.<difficulty>)")
     return data
 
 
@@ -424,6 +432,9 @@ def load(path: Path | str | None = None, overrides: dict | None = None) -> Setti
     low, high = SCOREBOARD_REFRESH
     if values["scoreboard_refresh_s"] != 0 and not low <= values["scoreboard_refresh_s"] <= high:
         raise ConfigError(f"scoreboard_refresh_s must be 0 (off) or {low} to {high} seconds")
+    for name, lane in lanes.items():  # a misspelled agent would only fail when its adapter is loaded
+        if lane["agent"] not in AGENTS:
+            raise ConfigError(f"lane {name}: agent must be one of {list(AGENTS)}, not {lane['agent']!r}")
     displays = _displays(lanes)
     raw_queue = dict(data.get("queue") or {})
     legacy = raw_queue.pop("parallel_pwn", None)

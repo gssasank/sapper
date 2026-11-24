@@ -4217,7 +4217,9 @@ def test_recovery_supersedes_unsent_flags_of_a_team_solve_recorded_before_a_cras
 # ---------------------------------------------------------------- error categories and records (Plan 013 A-3)
 
 
-FORBIDDEN_ON_PAGE = ("mythos", "opus", "cyber")  # the owner's rule: never on the page or in any status text
+# The owner's rule: never on the page or in any status text. Lane ids are left out of these scans, as Plan 013 A6 says
+# (they contain the words by design; the page shows them as they are); these tests use lanes whose ids are clean.
+FORBIDDEN_ON_PAGE = ("mythos", "opus", "cyber")
 
 
 class SaysForbiddenWords:
@@ -4318,3 +4320,38 @@ def test_settings_check_validates_a_file_without_using_it(env, tmp_path, capsys)
     assert not env.call("settings_check", file="/etc/passwd")["ok"]
     assert cli.main(["htb", "settings-check", str(broken), "--event", EVENT]) == 1
     assert c.settings.source == env.settings  # nothing changed
+
+
+def test_recovery_backfills_attempt_solved_and_categories_need_a_vendor_signal(env):
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("bf", category="web", htb_id=711, source="htb")
+    for fid, status, at in (("F1", "owner_ok", 20.0), ("F2", "correct", 10.0)):  # F2 was decided first
+        store.append_flag({"flag_id": fid, "challenge": "bf", "attempt_id": f"aid-{fid}", "request_id": fid,
+                           "status": status, "value": f"HTB{{{fid}}}", "instance_n": 1, "decided_at": at,
+                           "lane": "solve"})
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    assert [x["attempt_id"] for x in env.ledger("attempt_solved", "bf")] == ["aid-F2"]
+    c._recover()  # once only
+    assert len(env.ledger("attempt_solved", "bf")) == 1
+    c.shutdown()
+    category = Controller._error_category
+    assert category({"result": {"error": "x"}}, "finished", "suspected") == "vendor_error"
+    assert category({"result": {"error": "x"}}, "error", "vendor") == "provider_block"
+    assert category({"result": {"error": "adapter did not return"}}, "error", None) == "worker_crash"
+    assert category({"result": {"error": "error_during_execution: API Error 500"}}, "error", None) == "vendor_error"
+    assert category({"runner_error": "RuntimeError: x"}, "error", None) == "runner_error"
+    assert category({"result": {}}, "rate_limited", None) == "usage_limit"
+    assert category({"result": {}}, "finished", None) is None
+
+
+def test_settings_check_never_quotes_forbidden_words_and_refuses_special_files(env, tmp_path):
+    env.serve()
+    named = tmp_path / "named.toml"
+    named.write_text(config.HTB_FILE.read_text().replace('display = "cc1-medium"', 'display = "mythos-medium"'))
+    reply = env.call("settings_check", by="mcp", file=str(named))
+    assert not reply["ok"] and not any(w in json.dumps(reply).lower() for w in FORBIDDEN_ON_PAGE)
+    fifo = tmp_path / "pipe.toml"
+    os.mkfifo(fifo)
+    refused = env.call("settings_check", file=str(fifo))
+    assert not refused["ok"] and "not a regular" in refused["message"]

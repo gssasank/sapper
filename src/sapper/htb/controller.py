@@ -276,7 +276,8 @@ HALTED_WHY = "the owner halted Sapper"
 # Why an attempt failed, as a fixed word in ``attempt_ended`` and its event (Plan 013 A6); the raw text (an adapter's
 # error, a runner exception) stays in the attempt's own folder, never in events.jsonl or state.json.
 ERROR_CATEGORIES = ("provider_block", "usage_limit", "vendor_error", "worker_crash", "runner_error")
-CRASH_RE = re.compile(r"\bexited with status\b|^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Interrupt): ")  # our adapters' words
+CRASH_RE = re.compile(r"\bexited with status\b|^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Interrupt): "
+                      r"|^adapter did not return$")  # our adapters' and the runner's own words
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
 MAX_LINE = 1 << 20
 NOTE_CAP, TARGET_CAP = 2000, 200
@@ -703,9 +704,10 @@ class Controller:
     def _record_attempt_solved(self, challenge: str) -> None:
         """``attempt_solved`` {attempt_id, challenge, lane, flag_id, solved_at, by} once per challenge, when one of our
         flags solved it (not a team solve): the digest and the results read who solved what from the ledger."""
-        flag = next((r for r in self.gate.flags(challenge) if r["status"] in ("correct", "owner_ok")), None)
-        if flag is None:
+        solved = [r for r in self.gate.flags(challenge) if r["status"] in ("correct", "owner_ok")]
+        if not solved:
             return
+        flag = min(solved, key=lambda r: (r.get("decided_at") or 0, int(r["flag_id"][1:])))  # the first verdict
         with self.lock:
             if challenge in self.solved_by_attempt:
                 return
@@ -915,6 +917,9 @@ class Controller:
     def _recover(self) -> None:
         for cid in list(self.team_solved):  # a crash between a team_solved line and its sweep of unsent flags
             self.gate.supersede_unsent(cid)
+        for item in self.store.challenges():  # a crash between a solving verdict and its attempt_solved line
+            if item["id"] not in self.solved_by_attempt:
+                self._record_attempt_solved(item["id"])
         for attempt_id, line in self._orphans.items():
             cid = line.get("challenge")
             killed = procs.kill_marked(attempt_id)
@@ -2685,9 +2690,9 @@ class Controller:
             return "runner_error"
         if end_reason == "rate_limited":
             return "usage_limit"
-        if refused:
+        if refused == "vendor":  # a vendor's refusal signal (a "suspected" decline is a guess: vendor_error)
             return "provider_block"
-        if end_reason == "error":
+        if end_reason == "error" or refused:
             error = str((record.get("result") or {}).get("error") or "")
             return "worker_crash" if CRASH_RE.search(error) else "vendor_error"
         return None
@@ -3411,9 +3416,18 @@ class Controller:
         if not path.is_absolute() or path.suffix != ".toml":
             raise Refused("file must be an absolute path to a .toml settings file")
         try:
+            regular = stat.S_ISREG(os.stat(path).st_mode)  # never a FIFO or a device: a read could block
+        except OSError as error:
+            raise Refused(f"{path.name} cannot be read: {type(error).__name__}") from None
+        if not regular or os.stat(path).st_size > MAX_LINE:
+            raise Refused(f"{path.name} is not a regular settings file")
+        try:
             checked = config.load(path)
         except config.ConfigError as error:
-            return False, f"{path.name} is not valid: {error}", {"valid": False}
+            text = str(error)
+            for word in config.FORBIDDEN_WORDS:  # a display-name error quotes them: never in a reply
+                text = re.sub(re.escape(word), "[word]", text, flags=re.IGNORECASE)
+            return False, f"{path.name} is not valid: {text}", {"valid": False}
         chains = {k: [checked.display(x) for x in v] for k, v in sorted(checked.chain.items())}
         lanes = [checked.display(x) for x in checked.lanes]
         return True, (f"{path.name} is valid: {len(lanes)} lanes ({', '.join(lanes)}); chains: "
@@ -3735,7 +3749,7 @@ class Controller:
             raise Refused("changes must be an object of setting -> value (null removes an override)")
         changes = dict(changes)
         for key, value in changes.items():  # a chain may name lanes by id or display name; settings.json keeps ids
-            if key.startswith("chain.") and isinstance(value, list):
+            if key.startswith(("chain.", "chain_difficulty.")) and isinstance(value, list):
                 changes[key] = [self._lane_arg({"lane": v}, True) if isinstance(v, str) else v for v in value]
         event_id = changes.pop("htb_event_id", None) if "htb_event_id" in changes else None
         if event_id is not None:

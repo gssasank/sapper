@@ -463,3 +463,18 @@ def test_event_lines_seq_generation_and_redaction(data):
     assert [x["seq"] for x in lines] == [1, 2, 3]
     assert reopened.read_events(since_seq=1, limit=1)[0]["seq"] == 2
     assert reopened.read_events(challenge="web-1")[0]["type"] == "flag_held"
+
+
+def test_a_difficulty_chain_can_be_changed_by_an_override_and_an_unknown_agent_is_refused(tmp_path):
+    """Plan 013 A7: every shipped category has a difficulty table, so the day's lane choice must reach it."""
+    settings = config.load(None, {"chain_difficulty.rev.easy": ["sol-cyber-high", "mythos-xhigh"]})
+    assert settings.chain_for("rev", "easy") == ("sol-cyber-high", "mythos-xhigh")
+    assert settings.chain_for("rev", "hard") == config.load().chain_for("rev", "hard")
+    with pytest.raises(config.ConfigError, match="unknown lanes"):
+        config.load(None, {"chain_difficulty.rev.easy": ["no-such-lane"]})
+    with pytest.raises(config.ConfigError, match="cannot be changed"):
+        config.load(None, {"chain_difficulty.rev.extreme": ["sol-cyber-high"]})
+    typo = tmp_path / "typo.toml"
+    typo.write_text(config.HTB_FILE.read_text().replace('agent = "codex"', 'agent = "codexx"', 1))
+    with pytest.raises(config.ConfigError, match="agent must be one of"):
+        config.load(typo)
