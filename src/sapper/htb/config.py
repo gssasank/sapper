@@ -490,6 +490,8 @@ def _queue(raw: dict) -> Queue:
     values = {}
     for key, kind in QUEUE.items():
         value = raw.get(key, QUEUE_DEFAULTS.get(key))
+        if key == "block_failover" and value not in BLOCK_FAILOVER:  # never echo the value: it reaches event text
+            raise ConfigError(f"queue.block_failover must be one of {BLOCK_FAILOVER}")
         if kind is dict:
             values[key] = _difficulty_table(value, key)
         elif kind is list:
@@ -507,8 +509,6 @@ def _queue(raw: dict) -> Queue:
         raise ConfigError("queue: extend_s and progress_window_s must be positive, max_extensions >= 0")
     if queue.continue_min_left_s < 0 or queue.max_continues < 0:
         raise ConfigError("queue: continue_min_left_s and max_continues must not be negative")
-    if queue.block_failover not in BLOCK_FAILOVER:
-        raise ConfigError(f"queue.block_failover must be one of {BLOCK_FAILOVER}, not {queue.block_failover!r}")
     if queue.import_s < 0:
         raise ConfigError("queue.import_s must not be negative (0 = off)")
     if not 0 < queue.container_poll_s <= 60 or queue.container_ready_s < 1:

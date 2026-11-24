@@ -4504,7 +4504,10 @@ def test_ask_mode_ends_the_turn_holds_and_unhold_goes_on_with_another_vendor(env
     c = env.serve(load_adapter=claude_blocked)
     assert env.call("queue", action="pause")["ok"]
     assert env.call("settings", changes={"queue.block_failover": "ask"})["ok"]
-    assert not env.call("settings", changes={"queue.block_failover": "maybe"})["ok"]
+    for bad in ("maybe-mythos", ["opus"], 3):  # refused without echoing the value (it would reach event text)
+        refused = env.call("settings", changes={"queue.block_failover": bad})
+        assert not refused["ok"] and "one of" in refused["message"]
+        assert not any(w in refused["message"].lower() for w in ("mythos", "opus", "maybe"))
     wait_for(lambda: c.store.challenge("asked") or env.call("challenge_import", download=False) and False, 15, "import")
     assert env.call("queue", action="resume")["ok"]
     wait_for(lambda: env.ledger("turn_ended", "asked"), 30, "the blocked turn to end")
