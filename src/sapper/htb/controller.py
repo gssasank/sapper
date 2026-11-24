@@ -179,7 +179,8 @@ that never got an instance; one written while a start is pending marks that star
 ``container_observed``
 {challenge, state, target, running, instance_n} (HTB's state word, e.g. ``ready``; ``running`` decides), ``instance`` {challenge, instance_n, target} (``Store.set_instance``),
 ``target_cleared`` {challenge}, ``queue`` {action, challenge} (``resume`` also ends a ``halt``), ``halt`` {by},
-``hold`` {challenge, reason, by}, ``unhold`` {challenge, by}, ``kind_set`` {challenge, kind (files | instance | null =
+``hold`` {challenge, reason, by (``controller`` for its own: a provider block)}, ``unhold`` {challenge, by},
+``vendor_blocked`` {challenge, agent, turn_n, reason: provider_block | refused_twice}, ``kind_set`` {challenge, kind (files | instance | null =
 auto), by}, ``hint`` {challenge, attempt_id (the restarted
 one), note, by}, ``attempt_solved`` {attempt_id, challenge, lane, flag_id, solved_at, by} (once per challenge, when one
 of our flags solved it), ``team_solved`` {challenge, htb_id, seen_at} (the first
@@ -277,6 +278,9 @@ HALTED_WHY = "the owner halted Sapper"
 # Why an attempt failed, as a fixed word in ``attempt_ended`` and its event (Plan 013 A6); the raw text (an adapter's
 # error, a runner exception) stays in the attempt's own folder, never in events.jsonl or state.json.
 ERROR_CATEGORIES = ("provider_block", "usage_limit", "vendor_error", "worker_crash", "runner_error")
+# A vendor's safety system ending the session or a message (verified shapes, docs/refusals.md: "Opus 5.5's safeguards
+# flagged this session", "Mythos 5.2's safeguards flagged this message"); Plan 013 B2. Codex's shape is not recorded yet.
+PROVIDER_BLOCK_RE = re.compile(r"'s safeguards flagged this (?:session|message|request)\b")
 CRASH_RE = re.compile(r"\bexited with status\b|^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Interrupt): "
                       r"|^adapter did not return$")  # our adapters' and the runner's own words
 HELPER_JOIN_S = DEADLINE_S + 30.0  # shutdown waits this long for a thread in an HTB call, then logs and waits on
@@ -520,6 +524,8 @@ class Controller:
         self.parallel_mode: dict[str, str] = {}     # the owner's `parallel` on/off (ledger; absent = auto)
         self.category_owner: dict[str, str] = {}    # the owner's `category` overrides (ledger)
         self.kind_owner: dict[str, str] = {}        # the owner's `kind` overrides: files | instance (ledger)
+        self.vendor_blocked: dict[str, set] = {}    # challenge -> agents blocked on it (a provider block, or a vendor
+        #                                             refusal after its retry): never picked for it again (ledger)
         self._category_lock = threading.Lock()      # categories.json (driver and scoreboard threads learn names)
         self._category_warned: set = set()          # unknown category ids already warned about (this process)
         self._polling: set[str] = set()             # challenges whose container start waits for `ready`
@@ -758,12 +764,21 @@ class Controller:
 
     def _next_lane(self, turn: Turn, skip_agent: str | None = None) -> str | None:
         now = self.clock()
+        blocked = self.vendor_blocked.get(turn.challenge, set())
         for lane in turn.order:
             agent = self._agent(lane)
             if (lane in self.settings.lanes and lane not in turn.tried and not self._limited(agent, now)
-                    and (skip_agent is None or agent != skip_agent)):
+                    and (skip_agent is None or agent != skip_agent) and agent not in blocked):
                 return lane
         return None
+
+    def _all_blocked(self, cid: str, turn: Turn | None = None, also: str | None = None) -> bool:
+        """Every vendor of the challenge's chain (the turn's lanes, else its chain now) is blocked on it
+        (``vendor_blocked``, plus ``also``: a block decided but not applied yet)."""
+        blocked = self.vendor_blocked.get(cid, set()) | ({also} if also else set())
+        lanes = turn.order if turn is not None else self._chain(self.store.challenge(cid) or {})
+        chain = [lane for lane in lanes if lane in self.settings.lanes]
+        return bool(blocked) and bool(chain) and all(self._agent(lane) in blocked for lane in chain)
 
     def _challenge_lock(self, cid: str) -> threading.RLock:
         with self.lock:
@@ -799,6 +814,8 @@ class Controller:
                     self.difficulty_owner[cid] = line["difficulty"]
                 else:
                     self.difficulty_owner.pop(cid, None)
+            elif kind == "vendor_blocked":
+                self.vendor_blocked.setdefault(cid, set()).add(line.get("agent"))
             elif kind == "kind_set":
                 if line.get("kind") in KINDS:
                     self.kind_owner[cid] = line["kind"]
@@ -2686,6 +2703,10 @@ class Controller:
         if self.settings.queue.prepare_next and not self._prepare_off and self._can("details"):
             self._spawn(self._prepare_next, turn, name="htb-prepare-next")
         if first is None:
+            if self._all_blocked(cid, turn):  # every vendor of the chain is blocked on it: the owner decides
+                self._end_turn(turn, "provider_block", needs_owner=True, text="every vendor of the chain is blocked")
+                self._hold_internal(cid, "provider_block")
+                return
             self._end_turn(turn, "chain_exhausted", text="no lane of the chain is free (cooldowns)")
             return
         lane = first
@@ -2718,7 +2739,13 @@ class Controller:
         return {"end_reason": end_reason, "refused": refused, "runner_error": bool(record.get("runner_error")),
                 "stop": stop, "solved_by_gate": self.gate.is_solved(cid),
                 "on_hold": self.gate.wrong_count(cid) >= self.settings.wrong_cap, "limited_until": limited,
-                "error_category": self._error_category(record, end_reason, refused)}
+                "error_category": self._error_category(record, end_reason, refused),
+                "provider_block": self._provider_block(record)}
+
+    @staticmethod
+    def _provider_block(record: dict) -> bool:
+        """The vendor's safety system ended the session (``PROVIDER_BLOCK_RE`` in the adapter's error), Plan 013 B2."""
+        return bool(PROVIDER_BLOCK_RE.search(str((record.get("result") or {}).get("error") or "")))
 
     @staticmethod
     def _error_category(record: dict, end_reason, refused) -> str | None:
@@ -2729,8 +2756,8 @@ class Controller:
             return "runner_error"
         if end_reason == "rate_limited":
             return "usage_limit"
-        if refused == "vendor":  # a vendor's refusal signal (a "suspected" decline is a guess: vendor_error)
-            return "provider_block"
+        if refused == "vendor" or PROVIDER_BLOCK_RE.search(str((record.get("result") or {}).get("error") or "")):
+            return "provider_block"  # a vendor's refusal signal (a "suspected" decline is a guess: vendor_error)
         if end_reason == "error" or refused:
             error = str((record.get("result") or {}).get("error") or "")
             return "worker_crash" if CRASH_RE.search(error) else "vendor_error"
@@ -2786,6 +2813,18 @@ class Controller:
             if not settings.auto_failover:
                 return ("end", "rate_limited", False), notes
             return self._failover(turn, lane, "rate_limited", f"{shown} hit its vendor's usage limit", notes, agent)
+        if facts.get("provider_block"):  # Plan 013 B2: the vendor is off this challenge at once (no retry)
+            mode = settings.queue.block_failover
+            notes.append(("provider_block", {"text": f"{shown}: the vendor's safeguards blocked the session; {agent} "
+                                                     f"is off this challenge (block_failover {mode})",
+                                             "block_failover": mode}))
+            target = None if mode == "ask" else self._next_lane(turn, skip_agent=agent)
+            if target is None:  # ask, or every vendor of the chain is blocked: the owner decides (held)
+                return ("end", "provider_block", True), notes
+            notes.append(("failover", {"text": f"{shown} was blocked; starting {self._show(target)}",
+                                       "from_lane": lane, "to_lane": target, "from_display": shown,
+                                       "to_display": self._show(target), "reason": "provider_block"}))
+            return ("next", target, "failover", f"{shown} was blocked by its vendor's safeguards", None), notes
         if refused in ("vendor", "suspected") and end_reason in ("finished", "error"):
             notes.append(("refusal", {"text": f"{shown}: refused ({refused}), ended {end_reason}", "refused": refused}))
             if not settings.auto_failover:
@@ -2796,7 +2835,11 @@ class Controller:
                                         "reason": f"refused_{refused}"}))
                 return ("next", lane, "retry", "the previous session on this lane was refused; this is a fresh one",
                         None), notes
-            return self._failover(turn, lane, f"refused_{refused}", f"{shown} refused twice", notes)
+            decision, notes = self._failover(turn, lane, f"refused_{refused}", f"{shown} refused twice", notes,
+                                             skip_agent=agent if refused == "vendor" else None)
+            if decision[0] == "end" and refused == "vendor" and self._all_blocked(cid, turn, also=agent):
+                return ("end", "provider_block", True), notes  # every vendor of the chain is blocked: held for the owner
+            return decision, notes
         if end_reason == "timeout":
             return ("end", "timeout", False), notes
         if end_reason in ("error", None) or facts["runner_error"]:
@@ -2914,6 +2957,17 @@ class Controller:
             self._ledger("cooldown", agent=agent, until=until, challenge=cid)
             with self.lock:
                 self.cooldowns[agent] = {"until": until, "since": self.clock(), "challenge": cid}
+        refused_twice = (facts["refused"] == "vendor" and facts["end_reason"] in ("finished", "error")
+                         and lane in turn.retried and self.settings.auto_failover)
+        if facts.get("provider_block") or refused_twice:  # B2: never back to this vendor on this challenge
+            with self.lock:
+                new = agent not in self.vendor_blocked.setdefault(cid, set())
+                self.vendor_blocked[cid].add(agent)
+            if new:
+                self._ledger("vendor_blocked", challenge=cid, agent=agent, turn_n=turn.turn_n,
+                             reason="provider_block" if facts.get("provider_block") else "refused_twice")
+        if decision[0] == "end" and decision[1] == "provider_block":
+            self._hold_internal(cid, "provider_block")
         if decision[0] == "next" and decision[2] == "retry":
             self._ledger("retry_used", challenge=cid, lane=lane, turn_n=turn.turn_n)
             turn.retried.add(lane)
@@ -2926,7 +2980,8 @@ class Controller:
     def _keeps_container(self, cid: str, reason: str) -> bool:
         """At the end of a driver turn: the queue would pick this same challenge next (nothing else waits, so its next
         turn starts at once), so its running container is kept for that turn."""
-        if reason in ("solved", "on_hold", "owner_stopped", "event_ended", "halted", "held") or self._stopping.is_set():
+        if reason in ("solved", "on_hold", "owner_stopped", "event_ended", "halted", "held", "provider_block") or \
+                self._stopping.is_set():
             return False
         settings, now = self.settings, self.clock()
         with self.lock:
@@ -2973,6 +3028,7 @@ class Controller:
         parts = []
         if hint:
             parts.append(f"Operator's note: {hint.strip()}")
+            parts.append("Act on the operator's note first; do not redo analysis NOTES.md already records.")  # B4
         if why:
             parts.append(f"Why this attempt: {why}.")
         if n > 1:
@@ -3429,7 +3485,8 @@ class Controller:
                    + f"; HTB client {ctl['htb_client']} {ctl['htb_client_state']}"
                    + (f" ({ctl['htb_client_reason']})" if ctl["htb_client_state"] != "ok" and ctl["htb_client_reason"]
                       else "") + f"; {held} held flag(s)"
-                   + (f"; BLOCKED: {ctl['blocked']}" if ctl["blocked"] else ""))
+                   + (f"; BLOCKED: {ctl['blocked']}" if ctl["blocked"] else "")
+                   + f"; provider block: {self.settings.queue.block_failover}")
         return True, message, {"controller": ctl, "event": snap["event"], "queue": queue, "vendors": snap["vendors"],
                                "active": active, "challenges": snap["challenges"], "held_flags": held,
                                "lanes": snap["lanes"]}
@@ -3599,10 +3656,12 @@ class Controller:
             item = self.store.challenge(cid)
             order = self._rotation(item, self.turns.get(cid, 0))
             now = self.clock()
-            first = lane or next((x for x in order if x in self.settings.lanes
+            blocked = self.vendor_blocked.get(cid, set())
+            first = lane or next((x for x in order if x in self.settings.lanes and self._agent(x) not in blocked
                                   and not self._limited(self._agent(x), now)), None)
             if first is None:
-                raise Refused(f"every lane of {cid}'s chain is in a vendor cooldown; name a lane to start anyway")
+                raise Refused(f"every lane of {cid}'s chain is in a vendor cooldown or blocked on it; name a lane to start "
+                              "anyway")
             attempt_id = new_attempt_id(cid, self._agent(first))
             if cid in self.owner_stopped:
                 self.owner_stopped.discard(cid)
@@ -3724,6 +3783,17 @@ class Controller:
         shown, source = self._kind_info(cid)
         return True, f"{cid}: kind {shown or 'unknown'} ({source or 'HTB has not said'})", {
             "challenge": cid, "kind": shown, "kind_source": source}
+
+    def _hold_internal(self, cid: str, reason: str) -> None:
+        """The controller's own hold (a provider block in ``ask`` mode, or every vendor blocked): the same ledger line
+        as the owner's ``hold``; ``unhold`` continues the challenge on a vendor not blocked on it."""
+        with self.lock:
+            if cid in self.held:
+                return
+            self.held[cid] = reason
+        self._ledger("hold", challenge=cid, reason=reason, by="controller")
+        self._event("needs_owner", challenge=cid, text=f"{cid} is held ({reason}): `unhold {cid}` continues it on a vendor "
+                    "not blocked on it", reason=reason)
 
     def _op_unhold(self, args: dict, by: str):
         cid = self._cid(args)

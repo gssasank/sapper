@@ -172,6 +172,17 @@ HTB_PERSIST = (
 )
 HTB_ENUMERATE = ", enumerate the target again"  # left out on a files-only challenge
 
+# Plan 013 B4 (lessons of the 2026-11-18 event). The challenge's own checker is free to ask; HTB's flag submission is
+# not (three wrong flags put a challenge on hold), so this is about the challenge's service, never about flags.
+HTB_CHEAP_CHECK = (
+    "When the challenge's own service checks an answer and tells you at once whether it is right (a password, a key, "
+    "a passphrase), send it your best candidate early and again in every session instead of only reasoning about it; "
+    "this is about the challenge's own checker, not about flags.")
+HTB_PWN = (
+    "For this pwn challenge: early on, compare the remote target with your local copy (libc and its version, offsets, "
+    "protections, how the service starts), and find out where the flag is on the target (its path, or how the "
+    "service prints it) before you finish the exploit.")
+
 
 # The parallel paragraphs (shared with the benchmark prompts) keep subagents to "this folder and the challenge server";
 # on HTB the internet is allowed, so a subagent's scope names the target and internet research instead.
@@ -208,7 +219,9 @@ def build_htb(meta: dict, files: list[str], event_name: str, card: str | None = 
               *, target: bool = True, parallel: str | None = None) -> str:
     """A Hack The Box attempt's prompt: the context statement (``context``, default ``HTB_CONTEXT`` for
     ``event_name``), the challenge, ./TARGET (``target=False``: a files-only challenge), ./NOTES.md, the
-    toolkit, the kit's card if any, how to submit, to keep working until a flag is correct (``HTB_PERSIST``), the
+    toolkit, the kit's card if any, how to submit, to keep working until a flag is correct (``HTB_PERSIST``), to use the
+    challenge's own free answer check early (``HTB_CHEAP_CHECK``, not on a files-only challenge), pwn's remote layout
+    and flag path (``HTB_PWN``, category pwn only), the
     ``parallel`` paragraph if any (the controller gives ``HTB_HELPERS[agent]`` when an attempt has helpers; a
     ``PARALLEL[agent]`` text gets the subagents' scope from ``htb_parallel``) just before ``HTB_RULES``, and the context
     statement again."""
@@ -229,6 +242,10 @@ def build_htb(meta: dict, files: list[str], event_name: str, card: str | None = 
     ]
     if card and card.strip():
         parts.append(card.strip())
+    if target:
+        parts.append(HTB_CHEAP_CHECK)
+    if str(meta.get("category") or "").strip().lower() == "pwn":
+        parts.append(HTB_PWN)
     parts += [HTB_SUBMIT, HTB_PERSIST if target else HTB_PERSIST.replace(HTB_ENUMERATE, "")]
     if parallel and parallel.strip():
         parts.append(htb_parallel(parallel))

@@ -343,7 +343,9 @@ def test_two_blocking_lanes_run_at_most_twice_each(env):
     wait_for(lambda: env.ledger("turn_ended", "blk2"), 30, "the turn to end")
     lanes = [a["lane"] for a in env.ledger("attempt_started", "blk2") if a["turn_n"] == 0]
     assert lanes == ["block", "block", "block-b", "block-b"]
-    assert env.ledger("turn_ended", "blk2")[0]["reason"] == "chain_exhausted"
+    # Plan 013 B2: both vendors refused twice, so every vendor of the chain is blocked: the owner decides (held)
+    assert env.ledger("turn_ended", "blk2")[0]["reason"] == "provider_block"
+    assert {x["agent"] for x in env.ledger("vendor_blocked", "blk2")} == {"claude", "deepseek"}
 
 
 def test_a_usage_limit_fails_over_at_once_and_the_agent_is_skipped_until_it_resets(env, monkeypatch):
@@ -4235,7 +4237,7 @@ class SaysForbiddenWords:
         now = time.time()
         spec.log_dir.mkdir(parents=True, exist_ok=True)
         return AttemptResult("error", now, now, None, [], refused=self.refused,
-                             error="API Error: Claude Mythos 5.2's safeguards flagged this request [cyber]; "
+                             error="API Error: Claude Mythos 5.2 is overloaded on the [cyber] route; "
                                    "Opus fallback unavailable")
 
 
@@ -4453,3 +4455,75 @@ def test_a_files_only_launch_hands_the_worker_no_old_target(env, monkeypatch):
     assert seen == ["\n"]  # the worker's TARGET is empty: files only
     del c.kind_owner["sample-challenge"]  # back to an instance: the next preparation writes the target from memory
     assert c.targets["sample-challenge"] == "127.0.0.1:1"
+
+
+# ---------------------------------------------------------------- provider block (Plan 013 B2)
+
+
+class BlockedByItsVendor:
+    """An adapter whose session the vendor's safeguards end (the shape recorded on 2026-11-11, docs/refusals.md)."""
+    name = "claude"
+
+    def run(self, spec, stop):
+        from sapper.agents.base import AttemptResult
+        now = time.time()
+        spec.log_dir.mkdir(parents=True, exist_ok=True)
+        return AttemptResult("error", now, now, None, [],
+                             error="API Error: Claude Mythos 5.2's safeguards flagged this message [cyber]")
+
+
+def claude_blocked(agent):
+    return BlockedByItsVendor() if agent == "claude" else FakeAdapter()
+
+
+BLOCK_LANES = {"cc-a": ("claude", "idle"), "cc-b": ("claude", "idle"), "sol": ("codex", "htb-solve")}
+
+
+def test_a_provider_block_switches_to_another_vendor_at_once_and_never_back(env):
+    env.write_settings(lanes=BLOCK_LANES, chains={"web": ["cc-a", "cc-b", "sol"], "misc": ["sol"]})
+    env.add_htb(801, "Guarded", "web", files=False)
+    c = env.serve(load_adapter=claude_blocked)
+    wait_for(lambda: c.gate.is_solved("guarded"), 30, "the solve on the other vendor")
+    assert [a["lane"] for a in env.ledger("attempt_started", "guarded")] == ["cc-a", "sol"]  # no retry, not cc-b
+    ended = env.ended("guarded")[0]
+    assert ended["provider_block"] is True and ended["error_category"] == "provider_block"
+    assert ended["decision"]["action"] == "next" and ended["decision"]["lane"] == "sol"
+    assert env.ledger("vendor_blocked", "guarded")[0]["agent"] == "claude"
+    alert = [e for e in env.events("provider_block") if e["challenge"] == "guarded"][0]
+    assert "block_failover switch" in alert["text"] and "mythos" not in alert["text"].lower()
+    assert "provider block: switch" in env.call("status")["message"]
+    c.shutdown()
+    c2 = env.controller(client=DisabledClient("none", "off"))
+    assert c2.vendor_blocked == {"guarded": {"claude"}}  # rebuilt from the ledger
+    c2.shutdown()
+
+
+def test_ask_mode_ends_the_turn_holds_and_unhold_goes_on_with_another_vendor(env):
+    env.write_settings(lanes=BLOCK_LANES, chains={"web": ["cc-a", "sol"], "misc": ["sol"]})
+    env.add_htb(802, "Asked", "web", files=False)
+    c = env.serve(load_adapter=claude_blocked)
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("settings", changes={"queue.block_failover": "ask"})["ok"]
+    assert not env.call("settings", changes={"queue.block_failover": "maybe"})["ok"]
+    wait_for(lambda: c.store.challenge("asked") or env.call("challenge_import", download=False) and False, 15, "import")
+    assert env.call("queue", action="resume")["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "asked"), 30, "the blocked turn to end")
+    assert env.ledger("turn_ended", "asked")[0]["reason"] == "provider_block"
+    assert c.held == {"asked": "provider_block"} and row(c, "asked")["skip_reason"] == "held"
+    assert [a["lane"] for a in env.ledger("attempt_started", "asked")] == ["cc-a"]
+    assert env.call("unhold", challenge="asked")["ok"]
+    wait_for(lambda: c.gate.is_solved("asked"), 30, "the solve after unhold")
+    assert [a["lane"] for a in env.ledger("attempt_started", "asked")] == ["cc-a", "sol"]  # never back to claude
+
+
+def test_every_vendor_blocked_holds_the_challenge_and_never_loops(env):
+    env.write_settings(lanes=BLOCK_LANES, chains={"web": ["cc-a", "cc-b"], "misc": ["sol"]})
+    env.add_htb(803, "Walled", "web", files=False)
+    c = env.serve(load_adapter=claude_blocked)
+    wait_for(lambda: c.held.get("walled") == "provider_block" and env.ledger("turn_ended", "walled"), 30, "the hold")
+    assert env.ledger("turn_ended", "walled")[0]["reason"] == "provider_block"
+    assert env.call("unhold", challenge="walled")["ok"]
+    wait_for(lambda: len(env.ledger("turn_ended", "walled")) == 2, 30, "the next turn to end at once")
+    assert c.held.get("walled") == "provider_block" and len(env.ledger("attempt_started", "walled")) == 1
+    time.sleep(1.0)
+    assert len(env.ledger("turn_started", "walled")) == 2  # held again: no loop of empty turns
