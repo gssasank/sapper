@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from . import doctor, paths, prepare
+from .htb import commands as htb_commands
 
 
 def _list(_args) -> int:
@@ -655,9 +656,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--lane", default=None, help="a lane's display name (or its id)")
     p.add_argument("--note", default=None)
     p.set_defaults(func=lambda a: _htb_request(a, "start", {"challenge": a.challenge, "lane": a.lane, "note": a.note}))
-    p = control_parser("stop", "stop the running attempt; the challenge stays out of the queue until started or pinned")
+    p = control_parser("stop", "stop the challenge's running attempt (if any); it stays out of the queue until started "
+                               "or pinned")
     p.add_argument("challenge")
-    p.add_argument("attempt_id")
+    p.add_argument("attempt_id", nargs="?", default=None, help="optional: refused unless it names the running attempt")
     p.set_defaults(func=lambda a: _htb_request(a, "stop", {"challenge": a.challenge, "attempt_id": a.attempt_id}))
     p = control_parser("hint", "restart the running attempt on the same lane with a note (same time box)")
     p.add_argument("challenge")
@@ -730,10 +732,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--attempt-id", default=None, help="optional: refused unless it names the running attempt")
     p.set_defaults(func=lambda a: _htb_request(a, "parallel", {"challenge": a.challenge, "mode": a.mode,
                                                                "attempt_id": a.attempt_id}))
-    p = control_parser("queue", "pause, resume, pin <challenge> or unpin the automatic queue")
+    p = control_parser("queue", "pause (nothing new starts, but the running turn goes on and may start new sessions; "
+                                "`halt` stops everything), resume (also the owner's start after a launch or a halt), "
+                                "pin <challenge> or unpin the automatic queue")
     p.add_argument("action", choices=["pause", "resume", "pin", "unpin"])
     p.add_argument("challenge", nargs="?", default=None)
     p.set_defaults(func=lambda a: _htb_request(a, "queue", {"action": a.action, "challenge": a.challenge}))
+    for command in htb_commands.COMMANDS:  # defined once for the CLI and the MCP (htb/commands.py)
+        p = control_parser(command.name, command.help)
+        for arg in command.args:
+            if arg.required:
+                p.add_argument(arg.name, type=arg.kind, choices=arg.choices or None, help=arg.help)
+            else:
+                p.add_argument("--" + arg.name.replace("_", "-"), dest=arg.name, type=arg.kind, default=None,
+                               choices=arg.choices or None, help=arg.help)
+        p.set_defaults(func=lambda a, c=command: _htb_request(a, c.name, {x.name: getattr(a, x.name) for x in c.args}))
     p = htb_sub.add_parser("mcp", help="the Sapper MCP server on stdio, for a chat thread (stateless; no token)")
     p.add_argument("--event", default=None, help="the event (default: the last controller started here)")
     p.set_defaults(func=_htb_mcp)

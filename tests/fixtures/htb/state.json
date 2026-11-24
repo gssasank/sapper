@@ -53,7 +53,8 @@
   "box_deadline_at": 1800004518.25,
   "next": [
    "misc-1"
-  ]
+  ],
+  "start_gate": null
  },
  "challenges": [
   {

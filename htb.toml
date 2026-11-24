@@ -52,6 +52,13 @@ continue_min_left_s = 300
 # While a turn runs, the queue's next challenge gets its files and container, so its turn starts at once (false: each
 # challenge is set up when its turn comes; a failed preparation also turns it off for the rest of the controller's run).
 prepare_next = true
+# After every launch of the controller (a crash restart included) nothing acts until the owner's `queue resume`: no
+# turn, no recovered turn, no container start, no download and no flag sent. An owner `start <challenge>` is a start
+# for that challenge only. `halt` returns to this state until the next `queue resume`.
+start_paused = true
+# HTB's challenge list is read this often, whatever the queue's state: new challenges are imported (no download, no
+# container); team solves only every solves_refresh_s. 0 = off.
+import_s = 60
 
 [[lane]]
 name = "mythos-medium"

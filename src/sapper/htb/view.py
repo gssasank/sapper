@@ -93,7 +93,7 @@ reject_reason, unknown_kind, reconciling (unknown with a next_try_at), found_at,
 instance_n, tries, override, pattern_mismatch, masked ("••••••••")}. The value is only in ``/api/flag/<id>``.
 
 **Display states**, first match wins (``display``): solved → SOLVED; on_hold → ON HOLD (alarm); not running and
-``eligible`` false with ``skip_reason`` in max_turns, no_files, no_target, owner_stopped → WON'T RUN (alarm; skipped
+``eligible`` false with ``skip_reason`` in max_turns, no_files, no_target, owner_stopped, held → WON'T RUN (alarm; skipped
 when ``eligible`` is absent); needs_owner → ERROR (alarm when not eligible or ``eligible`` is absent, else a note
 "the queue retries it"); stuck with a future ``retry_after`` → COOLING (the queue waits it out by itself);
 stuck → NO LANES (note); running with the target down for the current instance (``target_ok`` false and
@@ -140,15 +140,17 @@ KNOWN_ROW_KEYS = {
     "target_ok", "target_checked_at", "last_note", "last_end"}
 ALARM_SKIPS = {"max_turns": "turn limit reached", "no_files": "no files: the download failed or is not possible",
                "no_target": "no target: the container cannot be started", "owner_stopped":
-               "stopped by the owner: start or pin it to run it again"}
+               "stopped by the owner: start or pin it to run it again", "held": "held by the owner: unhold it to run it"}
 # The controller's enum values (state.py) in words for the owner, the same words as static/app.js's maps; an unknown
 # value is shown with spaces for underscores (``words``). The machine values stay in their own fields.
 HELD_WORDS = {"manual_mode": "manual mode: held for you to send", "wrong_cap": "3 wrong flags reached",
               "unknown": "HTB gave no clear answer", "client_unavailable": "HTB client unavailable",
-              "candidate_cap": "too many flag candidates", "stale_instance": "found on an older instance"}
+              "candidate_cap": "too many flag candidates", "stale_instance": "found on an older instance",
+              "paused": "held until you start Sapper (queue resume)"}
 REJECT_WORDS = {"sanity": "not a real flag", "decoy": "found in the challenge files",
                 "no_provenance": "not seen in any command output"}
-LAST_END_WORDS = {"solved": "solved", "on_hold": "on hold", "owner_stopped": "stopped by you",
+LAST_END_WORDS = {"solved": "solved", "on_hold": "on hold", "owner_stopped": "stopped by you", "halted": "halted by you",
+                  "held": "held by you",
                   "timeout": "time box over", "finished": "finished unsolved", "error": "ended in an error",
                   "chain_exhausted": "every lane tried this turn", "rate_limited": "usage limit",
                   "event_ended": "the event ended", "controller_restart": "closed at a controller restart"}
