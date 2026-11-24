@@ -179,7 +179,8 @@ that never got an instance; one written while a start is pending marks that star
 ``container_observed``
 {challenge, state, target, running, instance_n} (HTB's state word, e.g. ``ready``; ``running`` decides), ``instance`` {challenge, instance_n, target} (``Store.set_instance``),
 ``target_cleared`` {challenge}, ``queue`` {action, challenge} (``resume`` also ends a ``halt``), ``halt`` {by},
-``hold`` {challenge, reason, by}, ``unhold`` {challenge, by}, ``hint`` {challenge, attempt_id (the restarted
+``hold`` {challenge, reason, by}, ``unhold`` {challenge, by}, ``kind_set`` {challenge, kind (files | instance | null =
+auto), by}, ``hint`` {challenge, attempt_id (the restarted
 one), note, by}, ``attempt_solved`` {attempt_id, challenge, lane, flag_id, solved_at, by} (once per challenge, when one
 of our flags solved it), ``team_solved`` {challenge, htb_id, seen_at} (the first
 time HTB's team solves list it; never removed), ``imported`` {challenge, htb_id, has_files} (again when
@@ -291,8 +292,9 @@ CATEGORIES_FILE = "categories.json"  # category names learned from HTB's replies
 CATEGORY_SOURCES = ("owner", "htb", "fallback", "unknown")
 READ_OPS = ("status", "events", "flags", "htb_info", "settings_check")
 SIDE_EFFECT_OPS = ("start", "stop", "hint", "switch", "target", "container", "challenge_import", "flag_approve",
-                   "flag_record", "difficulty", "extend", "parallel", "category", "halt", "hold", "unhold")
+                   "flag_record", "difficulty", "extend", "parallel", "category", "halt", "hold", "unhold", "kind")
 PARALLEL_MODES = ("on", "off", "auto")
+KINDS = ("files", "instance")  # a challenge's kind: files only (no target), or an instance (a target is needed)
 HTB_INFO = ("events", "details", "scores", "team_solves", "container_status")
 COMMAND_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
 NOTES_TEMPLATE = """# Notes: {name}
@@ -486,7 +488,8 @@ class Controller:
             self._check_client()
             self.gate = Gate(self.store, self.client, redactor=self.redactor, on_solved=self._on_solved,
                              on_hold=self._on_gate, paused=self._gated, team_solved=self.team_solved.get,
-                             saw_team_solves=self._note_team_solves, clock=clock, **(gate_options or {}))
+                             saw_team_solves=self._note_team_solves, kind=self._kind_info, clock=clock,
+                             **(gate_options or {}))
         except BaseException:
             self._release_lock()
             raise
@@ -516,6 +519,7 @@ class Controller:
         self.difficulty_owner: dict[str, str] = {}  # the owner's `difficulty` overrides (ledger)
         self.parallel_mode: dict[str, str] = {}     # the owner's `parallel` on/off (ledger; absent = auto)
         self.category_owner: dict[str, str] = {}    # the owner's `category` overrides (ledger)
+        self.kind_owner: dict[str, str] = {}        # the owner's `kind` overrides: files | instance (ledger)
         self._category_lock = threading.Lock()      # categories.json (driver and scoreboard threads learn names)
         self._category_warned: set = set()          # unknown category ids already warned about (this process)
         self._polling: set[str] = set()             # challenges whose container start waits for `ready`
@@ -795,6 +799,11 @@ class Controller:
                     self.difficulty_owner[cid] = line["difficulty"]
                 else:
                     self.difficulty_owner.pop(cid, None)
+            elif kind == "kind_set":
+                if line.get("kind") in KINDS:
+                    self.kind_owner[cid] = line["kind"]
+                else:
+                    self.kind_owner.pop(cid, None)
             elif kind == "category_set":
                 if line.get("category"):
                     self.category_owner[cid] = line["category"]
@@ -1696,15 +1705,15 @@ class Controller:
         unknown = item.get("htb_unknown") or []
         if "has_files" in unknown:
             return "no_files", None  # HTB did not say whether it has files (a warning event names the field)
-        if "has_container" in unknown and not self.targets.get(cid):
-            return "no_target", None  # nor whether it has a container
-        if ((item.get("has_container") or "has_container" in unknown) and self.targets.get(cid)
-                and self._backoff.get(("target", cid), 0) > now):
+        kind = self._kind(cid, item)
+        if kind is None and not self.targets.get(cid):
+            return "no_target", None  # nor whether it has a container (the owner's `kind` settles it)
+        if kind != "files" and self.targets.get(cid) and self._backoff.get(("target", cid), 0) > now:
             return "no_target", None  # its target accepted no connection at the last launch (_no_target_alert)
         if self.imported.get(cid, {}).get("has_files") and not item.get("files") and cid not in self.downloaded:
             if not self._can("download") or self._backoff.get(("files", cid), 0) > now:
                 return "no_files", None
-        if item.get("has_container") and not self.targets.get(cid):
+        if kind == "instance" and not self.targets.get(cid):
             if (item.get("htb_id") is None or cid in self.container_blocked or not self._can("container_start")
                     or self._backoff.get(("target", cid), 0) > now):
                 return "no_target", None
@@ -1719,9 +1728,9 @@ class Controller:
         """Every challenge's eligibility. When nothing is eligible under ``max_turns_per_challenge``, the challenges
         over it are judged again without it: the limit then only orders the queue (fewest turns first), it never
         leaves the queue idle while an unsolved, not on hold, not owner-stopped challenge could run."""
-        items = self.store.challenges()
         rows = {}
-        with self.lock:
+        with self.lock:  # the records too: an import publishes a row with its kind facts under this lock
+            items = self.store.challenges()
             for item in items:
                 skip, retry_after = self._skip(item["id"], item, now)
                 rows[item["id"]] = {"item": item, "skip_reason": skip, "eligible": skip is None,
@@ -1749,7 +1758,9 @@ class Controller:
         """Files and container before a turn (HTB calls); False (with a backoff and an event) when one failed. The
         backoff runs from the failure (``self.clock()`` then), not from the preparation's start: a start that waited
         ``container_ready_s`` in vain still waits the whole ``PREP_BACKOFF_S`` afterwards."""
-        unknown = [f for f in item.get("htb_unknown") or [] if f == "has_files" or not self.targets.get(cid)]
+        kind = self._kind(cid, item)
+        unknown = [f for f in item.get("htb_unknown") or []
+                   if f == "has_files" or (kind is None and not self.targets.get(cid))]
         if unknown:
             for field_name in unknown:
                 self._backoff[("files" if field_name == "has_files" else "target", cid)] = self.clock() + PREP_BACKOFF_S
@@ -1768,7 +1779,7 @@ class Controller:
                 self._backoff[("files", cid)] = self.clock() + PREP_BACKOFF_S
                 self._event("htb_error", challenge=cid, text=f"download failed: {error}", method="download")
                 return False
-        if item.get("has_container") and not self.targets.get(cid):
+        if kind == "instance" and not self.targets.get(cid):
             if item.get("htb_id") is None or cid in self.container_blocked or not self._can("container_start"):
                 return False
             try:
@@ -2108,7 +2119,8 @@ class Controller:
         workdir = paths.htb_work_dir(self.slug, cid)
         if workdir.is_dir() and not workdir.is_symlink():
             try:
-                write_target(workdir, target)
+                with self.lock:  # one step with a launch commit: a files-only worker never gets a target (kept in memory)
+                    write_target(workdir, "" if self._withholds_target(cid) else target)
             except OSError as error:
                 self._event("controller_error", challenge=cid, text=f"TARGET not written: {type(error).__name__}")
         self._event("target_changed", challenge=cid, text=f"{cid}: instance {n}, target {target} ({by})"
@@ -2187,7 +2199,7 @@ class Controller:
                 suffix = re.sub(r"[^a-z0-9]", "", key.lower())[:8] or secrets.token_hex(2)
                 cid = next(c for c in (base, f"{base}-{suffix}", f"htb-{secrets.token_hex(3)}")
                            if c not in taken and ID_RE.fullmatch(c))
-                with self.lock:  # the row and its team solve together: the queue never sees it unsolved
+                with self.lock:  # the row with its kind facts and team solve: the queue never sees a partial record
                     self.store.add_challenge(cid, category=DEFAULT_CATEGORY, name=remote.name or cid,
                                              description=remote.description or "", htb_id=remote.htb_id, source="htb",
                                              has_container=bool(remote.has_container), points=remote.points,
@@ -2195,13 +2207,12 @@ class Controller:
                     seen = self._team_htb.get(str(remote.htb_id))  # any import's reply that listed it
                     if seen is not None:
                         self._note_team_solves([remote.htb_id], seen)  # imported already solved: never queued
-                if difficulty is not None:
-                    self.store.update_challenge(cid, htb_difficulty=difficulty)
-                self._refresh_difficulty(cid)
-                self._ledger("imported", challenge=cid, htb_id=remote.htb_id, has_files=bool(remote.has_files))
-                with self.lock:
+                    if difficulty is not None:
+                        self.store.update_challenge(cid, htb_difficulty=difficulty)
+                    self._refresh_difficulty(cid)
+                    self._ledger("imported", challenge=cid, htb_id=remote.htb_id, has_files=bool(remote.has_files))
                     self.imported[cid] = {"htb_id": remote.htb_id, "has_files": bool(remote.has_files)}
-                self._refresh_htb_flags(cid, remote, new=True)
+                    self._refresh_htb_flags(cid, remote, new=True)
                 taken.add(cid)
                 added.append(cid)
                 item = self.store.challenge(cid) or {}
@@ -2234,6 +2245,9 @@ class Controller:
             self._ledger("imported", challenge=cid, htb_id=remote.htb_id, has_files=remote.has_files)
             with self.lock:
                 self.imported[cid] = {"htb_id": remote.htb_id, "has_files": remote.has_files}
+        files_only = bool(getattr(remote, "files_only", False))
+        if files_only != bool(item.get("files_only")):
+            fields["files_only"] = files_only
         category_id = getattr(remote, "category_id", None)
         if category_id is not None and category_id != item.get("category_id"):
             fields["category_id"] = category_id
@@ -2242,10 +2256,11 @@ class Controller:
         before = item.get("htb_unknown") or []
         if unknown != before:
             fields["htb_unknown"] = unknown
-        if fields:
-            self.store.update_challenge(cid, **fields)
+        if fields:  # a kind change is serialised with the launch commit and the gate's send reservation
+            with self.lock, self.gate.send_lock:
+                self.store.update_challenge(cid, **fields)
         for name in unknown:
-            if name not in before:  # once per challenge and field (the record keeps the unknown fields)
+            if name not in before and not (name == "has_container" and files_only):  # files only: no warning
                 text = (f"{cid}: HTB's event details give no usable {self._htb_field(name)}; it is unknown, not \"no\", "
                         f"so {cid} stays out of the queue until HTB says (or set its target)")
                 self._event("htb_unknown", challenge=cid, field=name, text=text)
@@ -2528,13 +2543,16 @@ class Controller:
             self._stopping.wait(min(REACH_EVERY_S, left))
         return None
 
-    def _launch_target(self, cid: str) -> str | None:
-        """Why no worker may start on ``cid`` now for want of a target (None = go on): a challenge HTB says has an
-        instance (or leaves that unknown) needs a non-empty target that accepts a TCP connection (``_reach``), whoever
-        set it (a container start or the owner's ``target``)."""
-        if not self._needs_target(cid):
-            return None
-        return self._reach(self.targets.get(cid))
+    def _launch_target(self, cid: str, needs: bool | None = None, target: str | None = None) -> str | None:
+        """Why no worker may start on ``cid`` now for want of a target (None = go on): a challenge that has an instance
+        (or whose kind is unknown) needs a non-empty target that accepts a TCP connection (``_reach``), whoever set it
+        (a container start or the owner's ``target``). ``needs`` and ``target`` given: the kind and target captured by
+        the caller (the attempt's launch check), never read again here."""
+        if needs is None:
+            if not self._needs_target(cid):
+                return None
+            return self._reach(self.targets.get(cid))
+        return self._reach(target) if needs else None  # the captured target only (None: no target was set)
 
     def _target_file(self, cid: str) -> str | None:
         """The work folder's ``TARGET``, stripped (as ``write_target`` writes it); None when it cannot be read (no
@@ -2548,10 +2566,31 @@ class Controller:
         except (OSError, UnicodeDecodeError):
             return None
 
+    def _kind_info(self, cid: str, item: dict | None = None) -> tuple[str | None, str | None]:
+        """``(kind, source)``: the owner's ``kind`` (``owner``), else files only inferred from HTB's reply (``inferred``:
+        hasDocker explicitly null, hasMachine empty, a file name), else HTB's container flag (``htb``: 1 → instance,
+        0 → files), else ``(None, None)`` (unknown: the challenge waits for HTB or the owner)."""
+        item = item if item is not None else (self.store.challenge(cid) or {})
+        if cid in self.kind_owner:
+            return self.kind_owner[cid], "owner"
+        if item.get("files_only"):
+            return "files", "inferred"
+        if "has_container" in (item.get("htb_unknown") or []):
+            return None, None
+        return ("instance" if item.get("has_container") else "files"), "htb"
+
+    def _kind(self, cid: str, item: dict | None = None) -> str | None:
+        return self._kind_info(cid, item)[0]
+
+    def _withholds_target(self, cid: str) -> bool:
+        """Files only by the owner's word or by inference: the worker gets no target, even one kept in memory. (A
+        challenge HTB or the owner's `add` says has no container may still have a target the worker uses, as before.)"""
+        kind, source = self._kind_info(cid)
+        return kind == "files" and source in ("owner", "inferred")
+
     def _needs_target(self, cid: str) -> bool:
-        """HTB says the challenge has an instance, or leaves that unknown."""
-        item = self.store.challenge(cid) or {}
-        return bool(item.get("has_container")) or "has_container" in (item.get("htb_unknown") or [])
+        """The challenge has an instance, or its kind is unknown (``_kind``)."""
+        return self._kind(cid) != "files"
 
     def _no_target_alert(self, cid: str, why: str) -> None:
         """No worker for want of a reachable target: the alert (``skip_reason`` ``no_target`` while it lasts and an
@@ -3058,9 +3097,10 @@ class Controller:
             # otherwise no worker starts unless the target check completed in this pass.
             stop, checked, needs = self._stop_reason(attempt_id, cid, turn.deadline), None, self._needs_target(cid)
             if stop is None:
-                with self.lock:  # the target (and instance) the check below is about
+                with self.lock:  # the kind, target and instance the check below is about
+                    needs = self._needs_target(cid)
                     checked = (self.targets.get(cid), self.instances.get(cid))
-                unreachable = self._launch_target(cid)
+                unreachable = self._launch_target(cid, needs, checked[0])
                 stop = self._stop_reason(attempt_id, cid, turn.deadline)
                 if stop is None and unreachable:
                     stop = "no_target"
@@ -3076,9 +3116,13 @@ class Controller:
                 if settings.ends_at is not None:
                     time_limit = max(1, min(time_limit, int(settings.ends_at - self.clock())))
                 with self.lock:  # the commit point: the target checked is still the challenge's target, in memory
-                    moved = needs and (not self.targets.get(cid)  # and in the TARGET file the worker reads
-                                       or (self.targets.get(cid), self.instances.get(cid)) != checked
-                                       or self._target_file(cid) != str(checked[0]).strip())
+                    needs_now = self._needs_target(cid)  # an owner `kind` may have changed since the check
+                    moved = needs_now and (not needs or checked is None  # no reach check was made for it
+                                           or not self.targets.get(cid)  # and in the TARGET file the worker reads
+                                           or (self.targets.get(cid), self.instances.get(cid)) != checked
+                                           or self._target_file(cid) != str(checked[0]).strip())
+                    if not moved and self._withholds_target(cid) and self._target_file(cid):  # files only: no target
+                        write_target(paths.htb_work_dir(self.slug, cid), "")
                     if not moved:
                         self._worker_until[attempt_id] = self.clock() + time_limit
                         self._launches += 1
@@ -3207,7 +3251,8 @@ class Controller:
                     "target_ok": probe.get("ok"), "target_checked_at": probe.get("checked_at"),
                     "difficulty": difficulty, "difficulty_source": difficulty_source,
                     "box_extensions": turn.extensions if turn else 0, "parallel": parallel,
-                    "team_solved_at": self.team_solved.get(cid)}
+                    "team_solved_at": self.team_solved.get(cid),
+                    "kind": self._kind_info(cid, row["item"])[0], "kind_source": self._kind_info(cid, row["item"])[1]}
             vendors = {}
             for agent, cooldown in self.cooldowns.items():
                 if cooldown["until"] > now:
@@ -3661,6 +3706,24 @@ class Controller:
         self._ledger("hold", challenge=cid, reason=reason, by=by)
         return True, (f"{cid} held" + (f"; stopping {stopping[0]}" if stopping else "")
                       + f"; Sapper stays off it until `unhold {cid}`"), {"challenge": cid, "stopping": stopping}
+
+    def _op_kind(self, args: dict, by: str):
+        """The owner's ``kind``: files (no target is needed: the attempt runs on its files), instance (a reachable
+        target is needed), or auto (``_kind_info``: HTB's reply, files only by inference). Kept in the ledger
+        (``kind_set``), wins over every refresh, read at the next launch."""
+        cid = self._cid(args)
+        kind = args.get("kind")
+        if kind not in (*KINDS, "auto"):
+            raise Refused("kind must be files, instance or auto")
+        with self.lock, self.gate.send_lock:  # serialised with the launch commit and the gate's send reservation
+            if kind == "auto":
+                self.kind_owner.pop(cid, None)
+            else:
+                self.kind_owner[cid] = kind
+        self._ledger("kind_set", challenge=cid, kind=None if kind == "auto" else kind, by=by)
+        shown, source = self._kind_info(cid)
+        return True, f"{cid}: kind {shown or 'unknown'} ({source or 'HTB has not said'})", {
+            "challenge": cid, "kind": shown, "kind_source": source}
 
     def _op_unhold(self, args: dict, by: str):
         cid = self._cid(args)

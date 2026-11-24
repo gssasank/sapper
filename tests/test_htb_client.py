@@ -1885,3 +1885,14 @@ def test_the_structured_reply_is_judged_only_in_its_recorded_form():
                               ({"message": "Correct flag!", "points": float("nan")}, None),
                               ({"message": "Correct flag!", "points": False}, None)):
         assert hc.verdict(rows, payload, "reply", "HTB{x}") == expected, payload
+
+
+def test_files_only_needs_an_explicit_null_an_empty_machine_and_a_file(tmp_path):
+    base = {"htb_id": 101, "name": "N", "category": "web", "flag": "HTB{n}", "files": "files/n", "has_container": None}
+    (tmp_path / "files" / "n").mkdir(parents=True)
+    for extra, expected in (({}, True), ({"has_machine": 0}, True), ({"has_machine": ""}, True),
+                            ({"has_machine": 0.0}, False), ({"has_machine": 1}, False), ({"omit": ["hasMachine"]}, False),
+                            ({"omit": ["hasDocker"]}, False), ({"filename": ""}, False), ({"has_container": False}, False)):
+        path = fake.write_state(tmp_path / "f.json", {"event": {"id": 1, "name": "D"}, "teams": [{"id": 7, "name": "s"}],
+                                                      "challenges": [{**base, **extra}]})
+        assert fake.FakeClient(path).details(1).challenges[0].files_only is expected, extra

@@ -3824,8 +3824,8 @@ def test_a_target_cleared_after_its_check_launches_no_worker(env, monkeypatch):
     c._new_instance("sample-challenge", f"127.0.0.1:{env.listener.port}", "owner")
     checked = c._launch_target
 
-    def check_then_owner_stop(cid):  # an owner `container stop` lands right after the connection test passed
-        why = checked(cid)
+    def check_then_owner_stop(cid, *captured):  # an owner `container stop` lands right after the connection test passed
+        why = checked(cid, *captured)
         c._clear_target(cid)
         return why
 
@@ -3879,8 +3879,8 @@ def test_no_worker_when_the_target_file_does_not_hold_the_checked_target(env, mo
     c._new_instance("sample-challenge", good, "owner")
     checked, workdir = c._launch_target, paths.htb_work_dir(EVENT, "sample-challenge")
     for content in ("", "203.0.113.7:31000"):
-        def check_then_rewrite(cid, content=content):  # the file differs from memory after the check passed
-            why = checked(cid)
+        def check_then_rewrite(cid, *captured, content=content):  # the file differs from memory after the check
+            why = checked(cid, *captured)
             state.write_target(workdir, content)
             return why
 
@@ -4355,3 +4355,101 @@ def test_settings_check_never_quotes_forbidden_words_and_refuses_special_files(e
     os.mkfifo(fifo)
     refused = env.call("settings_check", file=str(fifo))
     assert not refused["ok"] and "not a regular" in refused["message"]
+
+
+# ---------------------------------------------------------------- challenge kinds (Plan 013 B1)
+
+
+def fake_entry(env, htb_id, **changes):
+    data = json.loads(env.fake_path.read_text())
+    entry = next(c for c in data["challenges"] if c["htb_id"] == htb_id)
+    entry.update(changes)
+    env.fake_path.write_text(json.dumps(data))
+
+
+def test_an_explicit_null_container_with_a_file_runs_files_only_and_is_labelled(env):
+    env.add_htb(721, "Pcap Notes", "web", container=None)  # hasDocker: null, hasMachine: null, a file name
+    c = env.serve()
+    wait_for(lambda: c.gate.is_solved("pcap-notes"), 30, "the files-only solve")
+    assert not fake.calls(env.fake_path, "container_start")
+    assert (paths.htb_work_dir(EVENT, "pcap-notes") / "TARGET").read_text() == "\n"
+    r = row(c, "pcap-notes")
+    assert (r["kind"], r["kind_source"]) == ("files", "inferred")
+    assert not [e for e in env.events("htb_unknown") if e["challenge"] == "pcap-notes"]  # no warning for it
+
+
+@pytest.mark.parametrize("changes", [{"omit": ["hasDocker"]}, {"has_machine": 1}, {"filename": ""}])
+def test_a_missing_key_a_machine_or_no_file_stays_unknown_until_the_owner_says(env, changes):
+    env.add_htb(722, "Unclear", "web", container=None)
+    fake_entry(env, 722, **changes)
+    c = env.serve()
+    wait_for(lambda: c.store.challenge("unclear"), 15, "the import")
+    time.sleep(1.0)
+    assert not env.ledger("turn_started") and row(c, "unclear")["kind"] is None
+    assert row(c, "unclear")["skip_reason"] in ("no_target", "no_files")
+    if "filename" in changes:
+        return  # no file: files only is no answer either
+    reply = env.call("kind", challenge="unclear", kind="files")
+    assert reply["ok"] and reply["data"] == {"challenge": "unclear", "kind": "files", "kind_source": "owner"}
+    wait_for(lambda: c.gate.is_solved("unclear"), 30, "the solve after the owner's kind")
+    assert env.ledger("kind_set", "unclear")[0]["kind"] == "files"
+    c.shutdown()
+    c2 = env.controller(client=DisabledClient("none", "off"))
+    assert c2.kind_owner == {"unclear": "files"}  # wins over every refresh, across a restart
+    c2.shutdown()
+
+
+def test_a_flag_found_in_the_files_of_an_inferred_files_only_challenge_is_held_for_the_owner(env):
+    env.add_htb(723, "Leaky Notes", "web", container=None)
+    (env.root / "files" / "723" / "readme.txt").write_text(f"sample flag: {FLAG}\n")  # the real flag, in plain text
+    c = env.serve()
+    flag = wait_for(lambda: next(iter(c.gate.flags("leaky-notes")), None), 30, "the candidate")
+    wait_for(lambda: c.gate.flags("leaky-notes")[0]["status"] == "held", 15, "the hold")
+    record = c.gate.flags("leaky-notes")[0]
+    assert (record["status"], record["reason"]) == ("held", "decoy_file_only") and flag["flag_id"] == "F1"
+    assert not fake.calls(env.fake_path, "submit")
+    assert env.call("flag_approve", flag_id="F1")["ok"]  # the owner decides
+    wait_for(lambda: c.gate.is_solved("leaky-notes"), 15, "the approved flag")
+
+
+def test_the_owner_kind_instance_needs_a_target_and_auto_goes_back(env):
+    env.add_htb(724, "Boxed", "web", container=None)
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    wait_for(lambda: c.store.challenge("boxed") or env.call("challenge_import", download=False) and False, 15,
+             "the import")
+    assert env.call("kind", challenge="boxed", kind="instance")["data"]["kind"] == "instance"
+    assert c._needs_target("boxed")
+    reply = env.call("kind", challenge="boxed", kind="auto")
+    assert reply["data"]["kind"] == "files" and reply["data"]["kind_source"] == "inferred"
+    assert not c._needs_target("boxed")
+
+
+def test_an_owner_kind_change_after_the_target_check_never_launches_a_blind_worker(env):
+    env.add_htb(725, "Switched", "idle", files=True)  # hasDocker 0: files only, no target needed
+    c = env.serve(load_adapter=any_fake)
+    stop_reason, calls = c._stop_reason, []
+
+    def switch_after_the_check(attempt_id, cid, *args, **kwargs):  # the attempt's second look follows its check
+        calls.append(cid)
+        if len(calls) == 2:  # the owner's `kind instance` lands right after the attempt's own target check
+            c.kind_owner[cid] = "instance"
+        return stop_reason(attempt_id, cid, *args, **kwargs)
+
+    c._stop_reason = switch_after_the_check
+    ended = wait_for(lambda: env.ended("switched"), 30, "the attempt to end")[0]
+    assert ended["stop"] == "no_target"
+    assert not (env.event_dir / "attempts" / ended["attempt_id"] / "attempt.json").exists()  # no worker ran
+
+
+def test_a_files_only_launch_hands_the_worker_no_old_target(env, monkeypatch):
+    c, turn, launched = _bare_controller(env, monkeypatch)
+    c._new_instance("sample-challenge", "127.0.0.1:1", "owner")  # an old target, never probed for this launch
+    c.kind_owner["sample-challenge"] = "files"
+    workdir = paths.htb_work_dir(EVENT, "sample-challenge")
+    seen = []
+    monkeypatch.setattr(ctl, "run_attempt", lambda **kwargs: seen.append((workdir / "TARGET").read_text()) or {})
+    c._attempt(turn, "solve", "queue", None, None)
+    assert seen == ["\n"]  # the worker's TARGET is empty: files only
+    del c.kind_owner["sample-challenge"]  # back to an instance: the next preparation writes the target from memory
+    assert c.targets["sample-challenge"] == "127.0.0.1:1"

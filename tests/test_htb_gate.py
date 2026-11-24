@@ -1356,3 +1356,27 @@ def test_a_send_that_never_left_on_a_challenge_the_team_solved_is_superseded(h):
     h.client.submit = solved_meanwhile
     g.tick()
     assert (status(g, "F1"), g.fold.flags["F1"]["reason"]) == ("superseded", "team_solved")
+
+
+# ---------------------------------------------------------------- a flag in the files (Plan 013 B1)
+
+
+def test_a_flag_in_the_files_is_held_unless_the_owner_or_htb_says_files_only(h):
+    kinds = {"rev-1": ("files", "inferred")}
+    g = h.gate(kind=lambda cid: kinds.get(cid, ("files", "htb")))
+    (h.store.files_dir("rev-1") / "notes.txt").write_text(f"see {FLAG2}\n")
+    a = h.attempt("rev-1")
+    h.submit(a, FLAG2)  # never printed: held all the same, not rejected for provenance
+    g.intake(a)
+    record = g.fold.flags["F1"]
+    assert (record["status"], record["reason"]) == ("held", "decoy_file_only")
+    kinds["rev-1"] = ("files", "owner")  # the owner says files only: a second value found there is allowed
+    (h.store.files_dir("rev-1") / "notes2.txt").write_text("also HTB{other_value_in_the_files}\n")
+    b = h.attempt("rev-1")
+    h.found(b, "HTB{other_value_in_the_files}")
+    g.intake(b)
+    assert g.fold.flags["F2"]["status"] == "queued"
+    kinds["rev-1"] = (None, None)  # a refresh made the kind unknown before the send: held, not sent
+    h.drive(g, 1)
+    assert (g.fold.flags["F2"]["status"], g.fold.flags["F2"]["reason"]) == ("held", "decoy_file_only")
+    assert not h.sends()
