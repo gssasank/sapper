@@ -155,7 +155,7 @@ shape_keys = ["message", "points"]
 shape_message = "message"
 shape_number = "points"
 correct_examples = ["Correct flag!", " Correct flag!\n", '{"message": "Correct flag!", "points": 100}',
-                    '{"message": "Correct flag!", "points": 0}', '{"message": " Correct flag!", "points": 12.5}']
+                    '{"message": "Correct flag!", "points": 0}', '{"message": "Correct flag!", "points": 12.5}']
 # Candidate guess for the incorrect wording, NOT active. Add it (with incorrect_examples, and take "Incorrect flag!"
 # out of unknown_examples) only once a real reply to an incorrect flag has been recorded, and only in its recorded form:
 # incorrect_when = '^\s*Incorrect flag!\s*$'
@@ -170,4 +170,5 @@ unknown_examples = ["Incorrect flag!", "Incorrect flag", "correct", "Correct", "
                     '{"message": "Correct flag!", "points": null}', '{"points": 100}',
                     '{"message": "Correct flag!", "points": 100, "status": false}',
                     '{"message": "Correct flag!", "points": 100, "error": "invalid flag"}',
-                    '{"message": "Incorrect flag!", "points": 0}', '{"message": ["Correct flag!"], "points": 100}']
+                    '{"message": "Incorrect flag!", "points": 0}', '{"message": ["Correct flag!"], "points": 100}',
+                    '{"message": " Correct flag!", "points": 100}', '{"message": "Correct flag!\n", "points": 100}']

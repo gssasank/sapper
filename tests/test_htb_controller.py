@@ -4194,3 +4194,16 @@ def test_a_challenge_imported_already_solved_by_the_team_is_never_queued(env):
     wait_for(lambda: env.ledger("team_solved", "done-already"), 15, "the team solve noted at the first import")
     time.sleep(1.0)
     assert not env.ledger("turn_started") and row(c, "done-already")["solved_by"] == "team"
+
+
+def test_recovery_supersedes_unsent_flags_of_a_team_solve_recorded_before_a_crash(env):
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    store.add_challenge("tsc", category="web", htb_id=691, source="htb")
+    store.append_flag({"flag_id": "F1", "challenge": "tsc", "attempt_id": "old", "request_id": "r1", "status": "held",
+                       "reason": "manual_mode", "value": FLAG, "instance_n": 1})
+    store.append_ledger("team_solved", challenge="tsc", htb_id=691, seen_at=time.time())
+    c = env.controller(client=DisabledClient("none", "off"))
+    c._recover()
+    record = c.gate.fold.flags["F1"]
+    assert (record["status"], record["reason"]) == ("superseded", "team_solved")
+    c.shutdown()

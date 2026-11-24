@@ -148,8 +148,17 @@ class Gate:
 
     @staticmethod
     def _left_at(record: dict) -> float | None:
-        """When the flag last may have reached HTB: in flight (``sending``) or a send that was not ``not_sent``."""
-        return record.get("sent_at") if record["status"] == "sending" else record.get("transmitted_at")
+        """When the flag last may have reached HTB: in flight (``sending``) or a send that was not ``not_sent`` (an
+        ``unknown`` flag was sent, even one written before ``transmitted_at`` existed)."""
+        if record["status"] == "sending" or (record["status"] == "unknown" and not record.get("transmitted_at")):
+            return record.get("sent_at")
+        return record.get("transmitted_at")
+
+    @property
+    def send_lock(self):
+        """The lock under which a send is reserved (``tick``): a team solve recorded under it is seen by the send-time
+        check of every send not yet reserved."""
+        return self._lock
 
     def _credited(self, record: dict) -> bool:
         """Whether a team solve may confirm this ``unknown`` flag: the solve was first seen after the flag was sent and
@@ -552,7 +561,10 @@ class Gate:
             self._wrong(sending, "incorrect", "htb", callbacks, **extra)
         elif result.outcome == "not_sent":
             tries = int(sending.get("not_sent") or 0) + 1
-            if tries >= NOT_SENT_TRIES:
+            if self.is_solved(sending["challenge"]) and not sending.get("transmitted_at"):
+                self._transition(sending, "superseded", reason="team_solved" if sending["challenge"] not in
+                                 self.fold.solved else None, not_sent=tries, text=reply, **extra)
+            elif tries >= NOT_SENT_TRIES:
                 self._transition(sending, "held", reason="client_unavailable", not_sent=tries, text=reply, **extra)
             else:
                 self._transition(sending, "queued", reason="not_sent", not_sent=tries, event="flag_not_sent",

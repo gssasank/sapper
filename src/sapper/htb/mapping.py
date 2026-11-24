@@ -98,8 +98,8 @@ def _shape_problem(row: dict) -> str | None:
 
 def message_of(row: dict, payload, text: str) -> str | None:
     """The reply text the verdict rules judge, or None when the reply cannot be judged. With ``shape_keys``, an object
-    counts only if its keys are exactly those, its ``shape_message`` is a string and its ``shape_number`` a finite
-    number (not a boolean); any other object is None. Without it: the ``message_key`` value if it is a string, else the
+    counts only if its keys are exactly those, its ``shape_message`` is a string with no space around it and its
+    ``shape_number`` a finite number (not a boolean); any other object is None. Without it: the ``message_key`` value if it is a string, else the
     whole text. A JSON string counts as its value."""
     if isinstance(payload, dict):
         keys = row.get("shape_keys")
@@ -107,10 +107,12 @@ def message_of(row: dict, payload, text: str) -> str | None:
             if set(payload) != set(keys):
                 return None
             number = payload.get(row["shape_number"])
-            if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number):
+            if isinstance(number, bool) or not isinstance(number, (int, float)) or (
+                    isinstance(number, float) and not math.isfinite(number)):
                 return None
             message = payload.get(row["shape_message"])
-            return message if isinstance(message, str) else None
+            # the recorded value exactly: no space around it (the whole-text rule tolerates that, this field does not)
+            return message if isinstance(message, str) and message == message.strip() else None
         message = get(payload, row["message_key"]) if row.get("message_key") else None
         return message if isinstance(message, str) else text
     return payload if isinstance(payload, str) else text

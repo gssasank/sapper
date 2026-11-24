@@ -887,6 +887,8 @@ class Controller:
     # ------------------------------------------------------------ recovery
 
     def _recover(self) -> None:
+        for cid in list(self.team_solved):  # a crash between a team_solved line and its sweep of unsent flags
+            self.gate.supersede_unsent(cid)
         for attempt_id, line in self._orphans.items():
             cid = line.get("challenge")
             killed = procs.kill_marked(attempt_id)
@@ -2130,6 +2132,9 @@ class Controller:
             raise Refused("the event has no htb_event_id; set it with `settings` (before any challenge exists)")
         details = self.client.details(event_id)
         solved = self._learn_from_team_solves(event_id) if learn else None
+        seen_at = self.clock()  # when the team solves arrived (before any row or download is processed)
+        if solved is not None:
+            self._note_team_solves(solved, seen_at)  # the rows that exist already
         existing = {str(c.get("htb_id")): c["id"] for c in self.store.challenges() if c.get("htb_id") is not None}
         taken = {c["id"] for c in self.store.challenges()}
         added, refreshed, fetched = [], 0, 0
@@ -2164,6 +2169,8 @@ class Controller:
                 with self.lock:
                     self.imported[cid] = {"htb_id": remote.htb_id, "has_files": bool(remote.has_files)}
                 self._refresh_htb_flags(cid, remote, new=True)
+                if solved is not None and str(remote.htb_id) in {str(x) for x in solved}:
+                    self._note_team_solves([remote.htb_id], seen_at)  # imported already solved: never queued
                 taken.add(cid)
                 added.append(cid)
                 item = self.store.challenge(cid) or {}
@@ -2174,8 +2181,6 @@ class Controller:
             if download and self.imported.get(cid, {}).get("has_files") and cid not in self.downloaded:
                 self._download(cid)
                 fetched += 1
-        if solved is not None:  # after the new rows exist: a challenge imported already solved is never queued
-            self._note_team_solves(solved)
         return f"{len(added)} imported ({', '.join(added) or 'none new'}), {refreshed} refreshed, {fetched} downloaded"
 
     def _htb_field(self, ours: str) -> str:
@@ -2253,21 +2258,24 @@ class Controller:
             if item.get("source") == "htb":
                 self._refresh_category(item["id"])
 
-    def _note_team_solves(self, htb_ids) -> None:
+    def _note_team_solves(self, htb_ids, seen_at: float | None = None) -> None:
         """HTB's team solves (any reader: the import, the gate's reconcile): a challenge listed for the first time gets a
         ``team_solved`` ledger line {challenge, htb_id, seen_at}, never removed (a stale reply cannot undo a solve), and
         counts as solved from then on (``Gate.is_solved``): the queue skips it, a running turn on it stops."""
         wanted = {str(x) for x in htb_ids}
+        seen = self.clock() if seen_at is None else seen_at  # when the reply arrived
         new = []
         for item in self.store.challenges():
             htb_id = item.get("htb_id")
             if htb_id is None or str(htb_id) not in wanted:
                 continue
-            with self.lock:
+            # under the gate's send lock (the controller's lock first, the established order): a send reserved after
+            # this sees the solve; the ledger line comes before the in-memory record, so a failed append is retried
+            with self.lock, self.gate.send_lock:
                 if item["id"] in self.team_solved:
                     continue
-                self.team_solved[item["id"]] = seen = self.clock()
-            self._ledger("team_solved", challenge=item["id"], htb_id=htb_id, seen_at=seen)
+                self._ledger("team_solved", challenge=item["id"], htb_id=htb_id, seen_at=seen)
+                self.team_solved[item["id"]] = seen
             new.append(item["id"])
         for cid in new:
             self._event("team_solved", challenge=cid, text=f"{cid}: HTB lists it among our team's solves")

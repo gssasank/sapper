@@ -1875,3 +1875,13 @@ def test_kept_session_from_two_threads(stubs):
     assert [e.id for e in results["events"]] == [9001, 9002, 9999]
     assert results["teams"] == [hc.Team(100001, "[AI] ai-agent-of-our-team")]
     assert stub.inits - before == 1 and client.reconnects == 0
+
+
+def test_the_structured_reply_is_judged_only_in_its_recorded_form():
+    rows = mapping.load()
+    for payload, expected in (({"message": "Correct flag!", "points": 100}, "correct"),
+                              ({"message": "Correct flag!", "points": 10 ** 400}, "correct"),  # no overflow
+                              ({"message": " Correct flag!", "points": 100}, None),
+                              ({"message": "Correct flag!", "points": float("nan")}, None),
+                              ({"message": "Correct flag!", "points": False}, None)):
+        assert hc.verdict(rows, payload, "reply", "HTB{x}") == expected, payload

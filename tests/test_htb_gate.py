@@ -1337,3 +1337,21 @@ def test_a_team_solve_supersedes_flags_held_before_it(h):
     seen["web-1"] = h.clock()
     assert g.supersede_unsent("web-1") == 1
     assert (status(g, "F1"), g.fold.flags["F1"]["reason"]) == ("superseded", "team_solved") and not h.sends()
+
+
+def test_a_send_that_never_left_on_a_challenge_the_team_solved_is_superseded(h):
+    seen, note = team_record(h)
+    g = h.gate(team_solved=seen.get, saw_team_solves=note)
+    a = h.attempt()
+    h.found(a, FLAG)
+    g.intake(a)
+    fake.set_knob(h.fake_path, "fail_before_send", 1)
+    submit = h.client.submit
+
+    def solved_meanwhile(htb_id, value):  # the team solve is recorded while this send is on its way
+        seen["web-1"] = h.clock()
+        return submit(htb_id, value)
+
+    h.client.submit = solved_meanwhile
+    g.tick()
+    assert (status(g, "F1"), g.fold.flags["F1"]["reason"]) == ("superseded", "team_solved")
