@@ -99,8 +99,9 @@ def declared() -> dict[str, Account]:
             raise ValueError(f"{where}: cap_usd must be the positive limit set at the provider")
         if not isinstance(entry["provider"], str) or not NAME_RE.fullmatch(entry["provider"]):
             raise ValueError(f"{where}: bad provider")
-        if not isinstance(entry["key_var"], str) or not VAR_RE.fullmatch(entry["key_var"]):
-            raise ValueError(f"{where}: bad key_var")
+        if not isinstance(entry["key_var"], str) or not VAR_RE.fullmatch(entry["key_var"]) \
+                or not CREDENTIAL_NAME.search(entry["key_var"]):
+            raise ValueError(f"{where}: key_var must be a variable name holding KEY, TOKEN, SECRET or PASSWORD")
         if any(not isinstance(entry.get(k, ""), str) for k in ("base_url", "api", "key_file")):
             raise ValueError(f"{where}: base_url, api and key_file are strings")
         relative = Path(entry["key_file"])
@@ -120,12 +121,18 @@ def read_key(account: Account) -> str:
     if account.key_file is None:
         raise ValueError(f"account {account.name!r} has no key file")
     try:
-        private = _private(account.key_file)
-        key = account.key_file.read_text(encoding="utf-8").strip()
-    except OSError as error:  # the account, never the path
+        fd = os.open(account.key_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"account {account.name!r}: its key file is not a regular file")
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                raise ValueError(f"account {account.name!r}: its key file must be private (chmod 600)")
+            key = os.read(fd, 1 << 16).decode("utf-8").strip()
+        finally:
+            os.close(fd)
+    except (OSError, UnicodeDecodeError) as error:  # the account, never the path or the content
         raise ValueError(f"account {account.name!r}: cannot read its key file ({type(error).__name__})") from None
-    if not private:
-        raise ValueError(f"account {account.name!r}: its key file must be private (chmod 600)")
     if not key or "\n" in key:
         raise ValueError(f"account {account.name!r}: its key file must hold one key")
     return key
@@ -260,7 +267,11 @@ def search(key: str, folders: list[Path]) -> bool | None:
     for folder in folders:
         if not folder.is_dir():
             continue
-        for root, _dirs, files in os.walk(folder, followlinks=True, onerror=lambda error: None):
+        def failed(error, flag=[]):  # noqa: B006 - set by os.walk on a folder it cannot list
+            nonlocal unread
+            unread = True
+
+        for root, _dirs, files in os.walk(folder, followlinks=True, onerror=failed):
             real = os.path.realpath(root)
             if real in seen:
                 _dirs[:] = []

@@ -13,6 +13,7 @@ from conftest import TOY_FLAG
 from sapper import accounts, doctor, evaluate, langfuse, paths, report, results, sandbox
 from sapper.agents import deepseek, fake, registry
 from sapper.runner import run_attempt
+from test_langfuse import exported, run_export, sent_state, server  # noqa: F401 - the export's fixtures
 
 KEY_A = "dummy-key-a-5d2c1f"
 KEY_B = "dummy-key-b-8e4a90"
@@ -84,6 +85,7 @@ def test_a_declared_account_loads_and_its_entry_hash_follows_the_entry(no_real_k
     ("eval-a", entry(login_dir="x"), "nothing else"),
     ("claude", entry(), "names no harness"),
     ("Eval_A", entry(), "label"),
+    ("eval-a", entry(key_var="PROVIDER_AUTH"), "key_var"),
 ])
 def test_a_bad_entry_is_refused(no_real_keys, name, fields, why):
     write_accounts(no_real_keys, {name: fields}, {"a.key": KEY_A})
@@ -196,6 +198,9 @@ def test_more_bad_files_and_entries_are_refused(no_real_keys):
     with pytest.raises(ValueError, match=r"cannot read its key file \(FileNotFoundError\)") as caught:
         accounts.read_key(accounts.declared()["eval-a"])
     assert str(no_real_keys) not in str(caught.value)
+    os.mkfifo(no_real_keys / "gone.key", 0o600)  # not a regular file: refused, never opened for a blocking read
+    with pytest.raises(ValueError, match="not a regular file"):
+        accounts.read_key(accounts.declared()["eval-a"])
     write_accounts(no_real_keys, {"eval-ds": entry(provider="deepseek", key_var="DEEPSEEK_API_KEY",
                                                    base_url="http://elsewhere.invalid")}, {"a.key": KEY_A})
     with pytest.raises(ValueError, match="takes no endpoint"):
@@ -203,7 +208,7 @@ def test_more_bad_files_and_entries_are_refused(no_real_keys):
 
 
 def test_a_lane_env_holds_no_credential_or_accounts_folder(tmp_path):
-    for name in ("OPENAI_API_KEY", "GH_TOKEN", "SAPPER_ACCOUNTS_DIR"):
+    for name in ("OPENAI_API_KEY", "GH_TOKEN", "SAPPER_ACCOUNTS_DIR", "HOME"):
         lanes = tmp_path / "lanes.toml"
         lanes.write_text(f'[[lane]]\nname = "l"\nagent = "fake"\nmodel = "m"\nenv = {{ {name} = "x" }}\n')
         with pytest.raises(ValueError, match=name):
@@ -227,6 +232,10 @@ def test_the_search_follows_links_and_reports_what_it_could_not_read(tmp_path):
     assert accounts.search(KEY_A, [run]) is None
     unreadable.chmod(0o600)
     assert accounts.search(KEY_A, [run]) is False
+    (run / "closed").mkdir()
+    (run / "closed").chmod(0)  # a folder it cannot list: not a clean result
+    assert accounts.search(KEY_A, [run]) is None
+    (run / "closed").chmod(0o700)
     assert accounts.redact({"usage_by_model": {KEY_A: {"input": 1}}}, KEY_A) == {"usage_by_model": {"[key]": {"input": 1}}}
 
 
@@ -291,7 +300,7 @@ def test_an_attempt_on_one_account_cannot_get_the_others_key(visible_accounts, k
 
 @needs_bwrap
 def test_a_marker_key_reaches_no_record_report_export_or_result(visible_accounts, keyholder, data_dir, tmp_path,
-                                                                 monkeypatch):
+                                                                 monkeypatch, server):
     no_real_keys = visible_accounts
     write_accounts(no_real_keys, {"eval-m": entry(key_file="m.key")}, {"m.key": MARKER})
     hashes = tmp_path / "hashes"
@@ -305,12 +314,16 @@ def test_a_marker_key_reaches_no_record_report_export_or_result(visible_accounts
     (eval_dir / "attempts").mkdir(parents=True)
     lane = {"name": "kh", "agent": "keyholder", "model": "dump-env-error", "effort": None, "order": 1, "env": {},
             "account": "eval-m"}
-    frozen = {"eval_id": "ev-marker", "set": "test", "time_limit_s": 60, "challenges": ["toy"], "lanes": {"kh": lane},
+    control = {"name": "ctl", "agent": "fake", "model": "clean", "effort": None, "order": 1, "env": {}}
+    frozen = {"eval_id": "ev-marker", "set": "test", "time_limit_s": 60, "challenges": ["toy"],
+              "lanes": {"kh": lane, "ctl": control},
               "freeze": {"commit": "a" * 40, "cli_versions": {},
                          "accounts": {"eval-m": accounts.freeze(accounts.declared()["eval-m"])}}}
     (eval_dir / "eval.json").write_text(json.dumps(frozen))
     evaluate.run_lane(eval_dir, frozen, lane, 0, None)
-    record_paths = sorted((eval_dir / "attempts").glob("*/attempt.json"))  # an error is retried: 3 attempts
+    evaluate.run_lane(eval_dir, frozen, control, 0, None)
+    record_paths = sorted(p for p in (eval_dir / "attempts").glob("*/attempt.json") if "-kh-" in p.parent.name)
+    assert len(record_paths) == 3  # an error is retried: 3 attempts
     record_path = record_paths[0]
     record = json.loads(record_path.read_text())
     assert record["key_seen"] is True and MARKER in (Path(record["workdir"]) / "env.txt").read_text()
@@ -323,12 +336,13 @@ def test_a_marker_key_reaches_no_record_report_export_or_result(visible_accounts
         assert MARKER not in text and path_text not in text, path
     assert any(json.loads(line)["event"] == "key_seen" for line in (eval_dir / "lanes" / "kh.jsonl").read_text().splitlines())
     assert MARKER not in report.markdown(report.build(eval_dir))
-    assert langfuse.withheld(record)  # the tracing export never sends it
-    payload = json.dumps(langfuse.build_payload(record_path.parent))  # and its payload would not hold the key anyway
-    assert MARKER not in payload and path_text not in payload
+    code, spans = run_export(server, eval_dir)  # the real export, with an in-memory sender
+    sent = exported(spans) + json.dumps(server["bodies"])
+    assert "ctl/toy" in sent and "kh/toy" not in sent  # the control went out; no marked attempt did
+    assert MARKER not in sent and path_text not in sent
     folder = tmp_path / "results" / "marker-set"
     folder.mkdir(parents=True)
-    (folder / "config.toml").write_text('title = "Marker"\nset = "test"\nevals = ["ev-marker"]\nlanes = ["kh"]\n')
+    (folder / "config.toml").write_text('title = "Marker"\nset = "test"\nevals = ["ev-marker"]\nlanes = ["kh", "ctl"]\n')
     (folder / "method.md").write_text("### Method\n\nOne run.\n")
     for text in results.build(folder).values():
         assert MARKER not in text and path_text not in text

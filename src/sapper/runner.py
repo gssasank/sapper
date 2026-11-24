@@ -450,8 +450,10 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             except Exception:
                 pass
     record["interrupted"] = interrupted.is_set()
+    keys: list[str] = []
     if account.entry_sha256 is not None:  # a declared account: its key out of the result, and was it seen?
-        result = _guard_key(record, result, launch_key, [run_dir, workdir, workdir.with_name(workdir.name + ".tmp")])
+        result, keys = _guard_key(record, result, launch_key, account,
+                                  [run_dir, workdir, workdir.with_name(workdir.name + ".tmp")])
     if kit:
         commands = result.commands if result is not None else []
         record["kit"] = kits.summarise(kit_def, card_only, commands, kit_dir,
@@ -459,22 +461,37 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         # On HTB the internet is allowed: the contacts are recorded for the owner and never void or rerun the attempt.
         record["egress"] = egress.verdict(net_watch, commands, allowed_hosts if htb else services.allowed_hosts(server),
                                           informational=htb is not None)
+        for key in keys:  # tool names in the kit's logs come from the agent's own output
+            record["kit"], record["egress"] = accounts.redact(record["kit"], key), accounts.redact(record["egress"], key)
     allowed_mcp = kits.allowed_mcp(kit_def, card_only) if kit else {}
     return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, None if no_checker else checker_env,
                    runs_root, allowed_mcp, allowed_hosts if htb else None, internet=htb is not None)
 
 
-def _guard_key(record: dict, result: AttemptResult | None, key: str, folders: list[Path]) -> AttemptResult | None:
+def _guard_key(record: dict, result: AttemptResult | None, launched: str, account: Account, folders: list[Path]
+               ) -> tuple[AttemptResult | None, list[str]]:
     """An attempt on a declared account: the key's value as launched replaced by ``[key]`` in every string of the
     adapter's result (it reaches attempts.jsonl and the lane log), and ``record["key_seen"]``: whether the exact key
     is in a file of the attempt's run, work or /tmp folder (an agent that printed its environment); None when a file
-    could not be read, which the tracing export treats like true. Files are not changed."""
-    if result is not None:
-        result = dataclasses.replace(result, **{f.name: accounts.redact(getattr(result, f.name), key)
-                                                for f in dataclasses.fields(result)
-                                                if isinstance(getattr(result, f.name), (str, list, dict))})
-    record["key_seen"] = accounts.search(key, folders)
-    return result
+    could not be read, which the tracing export treats like true. A key the owner wrote into the file meanwhile is
+    handled the same way. Files are not changed."""
+    keys = [launched]
+    try:
+        current = accounts.read_key(account)
+        if current != launched:
+            keys.append(current)
+    except ValueError:
+        pass
+    seen: bool | None = False
+    for key in keys:
+        if result is not None:
+            result = dataclasses.replace(result, **{f.name: accounts.redact(getattr(result, f.name), key)
+                                                    for f in dataclasses.fields(result)
+                                                    if isinstance(getattr(result, f.name), (str, list, dict))})
+        found = accounts.search(key, folders)
+        seen = True if found or seen is True else (None if found is None or seen is None else False)
+    record["key_seen"] = seen
+    return result, keys
 
 
 def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5,

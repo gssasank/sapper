@@ -132,10 +132,10 @@ def load_lanes(path: Path = LANES_FILE, event: bool | None = None) -> dict[str, 
         if unknown:
             raise ValueError(f"{path}: lane {lane['name']!r} has unknown keys {sorted(unknown)}")
         bad_env = [name for name in lane.get("env") or {} if accounts.CREDENTIAL_NAME.search(name)
-                   or name == "SAPPER_ACCOUNTS_DIR"]
-        if bad_env:  # the freeze writes a lane's env into eval.json
+                   or name in ("SAPPER_ACCOUNTS_DIR", "HOME")]
+        if bad_env:  # the freeze writes a lane's env into eval.json; HOME would move the folders the view hides
             raise ValueError(f"{path}: lane {lane['name']!r}: env may not hold {sorted(bad_env)} (a credential, "
-                             "or the accounts folder)")
+                             "the accounts folder or the home folder)")
         try:
             accounts.for_lane(lane)
         except ValueError as error:
@@ -274,8 +274,8 @@ def code_dir(eval_dir: Path, frozen: dict) -> Path:
     return Path(amendments[-1]["code_dir"]) if amendments else eval_dir / "code"
 
 
-def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> None:
-    """Raise FreezeMismatch naming what changed since the evaluation was frozen."""
+def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> accounts.Account:
+    """Raise FreezeMismatch naming what changed since the evaluation was frozen; return the lane's account."""
     code = code_dir(eval_dir, frozen)
     if git(code, "status", "--porcelain"):
         raise FreezeMismatch("the frozen worktree has local changes")
@@ -299,6 +299,7 @@ def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> None:
         changed.append(f"kit {kit}")
     if changed:
         raise FreezeMismatch("changed since the freeze: " + ", ".join(changed))
+    return account
 
 
 # ---------------------------------------------------------------- attempts on record
@@ -598,20 +599,20 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
                 if not containers_removed(eval_dir, name, cid, record):
                     return f"cleanup failed for {record['attempt_id']}"
                 return "done"
-        try:
-            check_freeze(eval_dir, frozen, lane, cid)
-        except FreezeMismatch as error:
+        wait_for_memory(eval_dir, name)
+        try:  # the account checked against the freeze is the one launched
+            account = check_freeze(eval_dir, frozen, lane, cid) or accounts.for_lane(lane)
+        except (FreezeMismatch, ValueError) as error:
             log_event(eval_dir, name, "freeze_mismatch", challenge=cid, reason=str(error))
             say(name, f"STOPPED: {error}")
             return f"freeze mismatch: {error}"
-        wait_for_memory(eval_dir, name)
         attempt_id = new_attempt_id(cid, name)
         log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id, **followup)
         with Progress(name, cid):
             record = run_attempt(
                 challenge=cid, agent=lane["agent"], model=lane["model"], effort=lane["effort"],
                 time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
-                account=accounts.for_lane(lane),
+                account=account,
                 extra={"eval_id": frozen["eval_id"], "lane": name, **followup}, cpuset=cpuset, attempt_id=attempt_id,
                 followup_prompt=step is not None, agent_env=FALLBACK_ENV if fallback else None,
                 prompt_variant=lane.get("prompt"),

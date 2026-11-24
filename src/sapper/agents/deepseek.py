@@ -230,7 +230,9 @@ class DeepSeekAdapter:
         if isinstance(failure, dict) and REFUSAL_RE.search(f"{failure.get('code')} {failure.get('message')}"):
             refused, evidence = "vendor", _scrub(f"{failure.get('code')}: {failure.get('message', '')}", api_key)[:300]
         elif end_reason == "finished" and "result" in box:
-            evidence = suspected_refusal(getattr(box["result"], "final_response", None), len(rec.tool_records()))
+            final = getattr(box["result"], "final_response", None)
+            evidence = suspected_refusal(_scrub(final, api_key) if isinstance(final, str) else final,
+                                         len(rec.tool_records()))
             refused = "suspected" if evidence else None
         return AttemptResult(
             end_reason=end_reason, started_at=started_at, ended_at=ended_at,
