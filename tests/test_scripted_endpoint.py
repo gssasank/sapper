@@ -144,3 +144,32 @@ def test_a_hanging_reply_ends_and_is_logged_when_the_endpoint_closes(tmp_path):
 def test_a_bad_script_is_refused():
     with pytest.raises(ValueError):
         ScriptedEndpoint([{"kind": "nonsense"}])
+
+
+def test_a_key_that_is_a_json_word_keeps_the_record_whole():
+    with ScriptedEndpoint("exchange", key="true") as ep:
+        response, _ = post(ep, request(), key="true")
+        assert response.status == 200 and ep.requests[0]["key_ok"] is True and ep.requests[0]["stream"] is True
+
+
+def test_a_client_gone_just_before_close_counts_as_a_cancel():
+    with ScriptedEndpoint("cancel") as ep:
+        conn, response = post(ep, request(), read=False)
+        response.fp.readline()
+        response.close()
+        conn.close()
+    assert ep.requests[0].get("cancelled") is True
+
+
+def test_no_answer_after_close_on_a_kept_alive_connection():
+    url = None
+    with ScriptedEndpoint("exchange") as ep:
+        url = urlsplit(ep.base_url)
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
+        conn.request("POST", url.path + "/chat/completions", json.dumps(request(stream=False)),
+                     {"Content-Type": "application/json"})
+        assert conn.getresponse().read() and len(ep.requests) == 1
+    conn.request("POST", url.path + "/chat/completions", json.dumps(request(stream=False)),
+                 {"Content-Type": "application/json"})
+    assert conn.getresponse().status == 503 and len(ep.requests) == 1
+    conn.close()

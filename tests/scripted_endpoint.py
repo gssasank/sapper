@@ -94,11 +94,20 @@ class ScriptedEndpoint:
             return n, self.steps[min(n, len(self.steps) - 1)]
 
     def _store(self, entry: dict, secrets: set[str]) -> dict:
-        """Record a request with every key it carried (the endpoint's and the one sent) replaced by ``[key]``."""
-        text = json.dumps(entry)
-        for secret in secrets:
-            text = text.replace(json.dumps(secret)[1:-1], "[key]")
-        entry = json.loads(text)
+        """Record a request with every key it carried (the endpoint's and the one sent) replaced by ``[key]`` in each
+        string that came from the request."""
+        def clean(value):
+            if isinstance(value, str):
+                for secret in sorted(secrets, key=len, reverse=True):
+                    value = value.replace(secret, "[key]")
+                return value
+            if isinstance(value, list):
+                return [clean(v) for v in value]
+            if isinstance(value, dict):
+                return {clean(k): clean(v) for k, v in value.items()}
+            return value
+
+        entry = {**entry, **{k: clean(entry[k]) for k in ("path", "model", "messages", "tools")}}
         with self._lock:
             self.requests.append(entry)
         return entry
@@ -138,6 +147,10 @@ class ScriptedEndpoint:
 
             def _post(self):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                if endpoint._closing.is_set():  # closed: no answer and no record, even on a kept-alive connection
+                    self.close_connection = True
+                    return self._json(503, {"error": {"message": "the scripted endpoint is closed",
+                                                      "type": "server_error", "code": "closed"}})
                 if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
                     return self._json(404, {"error": {"message": "not found", "type": "invalid_request_error"}})
                 sent = self.headers.get("Authorization") or ""
@@ -211,6 +224,9 @@ class ScriptedEndpoint:
                         deadline = time.monotonic() + HANG_MAX_S
                         while time.monotonic() < deadline and not endpoint._closing.wait(0.2):
                             send(b": keep-alive\n\n")
+                        send(b": closing\n\n")  # a client that already left is still seen as a cancel
+                        time.sleep(0.05)
+                        send(b": closing\n\n")
                         return
                 except OSError:  # the client went away
                     if kind == "hang":
