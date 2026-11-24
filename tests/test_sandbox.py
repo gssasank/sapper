@@ -188,19 +188,19 @@ def test_htb_view_nests_under_a_masked_folder(tmp_path, monkeypatch):
     assert not (home / ".config" / "sapper").exists()  # nothing was created on the host
 
 
-def windows_program_starts(prefix: list[str], exe: Path) -> bool:
-    """``/init <exe> cmd.exe /c ver`` after ``prefix``: True when the Windows program ran.
+def run_windows_program(prefix: list[str], exe: Path) -> subprocess.CompletedProcess:
+    """``/init <exe> cmd.exe /c ver`` after ``prefix``. A hang raises ``TimeoutExpired`` and fails the test.
 
     Through ``/init``, because this distro has no ``binfmt_misc`` entry for Windows programs: a direct start
     fails with "Exec format error" whatever the view, which says nothing about the interop route.
-    Any output counts: a copy of ``cmd.exe`` away from System32 lacks its message file, so it prints
-    Windows' "cannot find message text" instead of the version, which shows just as well that it ran.
     """
-    try:
-        done = subprocess.run(prefix + ["/init", str(exe), "cmd.exe", "/c", "ver"], capture_output=True, text=True,
-                              timeout=60)
-    except subprocess.TimeoutExpired:
-        return False
+    return subprocess.run(prefix + ["/init", str(exe), "cmd.exe", "/c", "ver"], capture_output=True, text=True,
+                          timeout=60)
+
+
+def started(done: subprocess.CompletedProcess) -> bool:
+    """The Windows program ran. Any output counts: a copy of ``cmd.exe`` away from System32 lacks its message file,
+    so it prints Windows' "cannot find message text" instead of the version, which shows just as well that it ran."""
     return done.returncode == 0 and done.stdout.strip() != ""
 
 
@@ -214,17 +214,20 @@ def without(argv: list[str], *items: str) -> list[str]:
 @pytest.mark.parametrize("kind", ["evaluation", "htb"])
 def test_interop_blocked(tmp_path, monkeypatch, kind):
     """No Windows program starts from inside a view, evaluation or Hack The Box (015-judge.md)."""
-    fake_home(tmp_path, monkeypatch)
+    if kind == "htb":
+        fake_home(tmp_path, monkeypatch)
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
     spec = (spec_in if kind == "evaluation" else htb_spec_in)(tmp_path / "data")
     exe = spec.workdir / "cmd.exe"  # a copy inside the view, since /mnt is hidden in some views
     shutil.copy(CMD_EXE, exe)
-    if not windows_program_starts([], exe):
+    if not started(run_windows_program([], exe)):
         pytest.skip("WSL interop does not work here even outside the view")
     view = sandbox.wrap(spec)
     unmasked = without(without(view, "--unsetenv", "WSL_INTEROP"), "--tmpfs", "/run/WSL")
-    assert windows_program_starts(unmasked, exe)  # the route is open in a view without the two masks
-    assert not windows_program_starts(view, exe)
+    control = run_windows_program(unmasked, exe)
+    assert started(control), control  # the route is open in a view without the two masks
+    inside = run_windows_program(view, exe)
+    assert inside.returncode != 0 and inside.stdout.strip() == "", inside  # refused, not run
     if kind == "htb":
         hidden = subprocess.run(view + ["test", "-e", str(CMD_EXE)], capture_output=True, timeout=60)
         assert hidden.returncode == 1
