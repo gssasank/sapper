@@ -82,8 +82,8 @@ from .runner import mem_available_bytes, new_attempt_id, only_late, run_attempt,
 
 REPO = Path(__file__).resolve().parents[2]
 LANES_FILE = REPO / "lanes.toml"
-TOOLS_LANES_FILE = REPO / "tools" / "lanes.toml"
-EVENT_LANES_FILE = REPO / "htb.toml"  # the event's lanes: `display` (sapper.htb.config) and no `account`  # the tool study's lanes (sapper eval --set tools)
+TOOLS_LANES_FILE = REPO / "tools" / "lanes.toml"  # the tool study's lanes (sapper eval --set tools)
+EVENT_LANES_FILE = REPO / "htb.toml"  # the event's lanes: `display` (sapper.htb.config) and no `account`
 TOOLS_TIME_LIMIT_S = 1800  # the tool study's default: the pilot's 30 minutes (owner, D4)
 DONE_END_REASONS = ("finished", "timeout", "stopped")
 INFRA_RETRY_LIMIT_S = 120
