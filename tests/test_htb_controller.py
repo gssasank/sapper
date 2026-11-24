@@ -4599,7 +4599,8 @@ def test_digest_shows_solved_running_and_waiting_on_one_screen_redacted(env):
     assert env.call("hold", challenge="kept-off", reason="Opus said cyber, mythos notes")["ok"]
     active = running(c, "busy-one")
     with open(active.run_dir / "agent" / "transcript.jsonl", "a") as log:  # steps: a flag shape, then a note write
-        for command, output in ((f"echo {FLAG} HTB{{xy}} # cyber", FLAG), ("echo 'secret plan' >> NOTES.md", "")):
+        for command, output in ((f"echo {FLAG} HTB{{xy}} # cyber", FLAG),
+                                ("note=secret-plan; echo \"$note\" >> NOTES.md", "")):
             log.write(json.dumps({"time": time.time(), "type": "command", "command": command}) + "\n")
             log.write(json.dumps({"time": time.time(), "type": "output", "text": output, "exit": 0}) + "\n")
     reply = env.call("digest", by="mcp")
@@ -4609,10 +4610,24 @@ def test_digest_shows_solved_running_and_waiting_on_one_screen_redacted(env):
     assert lines[0].startswith(f"{EVENT} at ") and "queue running" in lines[0] and "provider block: switch" in lines[0]
     assert lines[1].startswith("Waiting for you:") and "kept-off: held (by you; `unhold kept-off`)" in lines[1]
     assert "Running busy-one on cc1-medium" in text and lines[-1].startswith("Solved 1 of 3: done-one (flag, ")
-    assert text.count(" shell echo\n") == 2  # the tool and the program only: never the arguments
+    assert " shell echo\n" in text and text.count("\n  ") == 2  # the program only for a plain command
+    assert "secret-plan" not in text and "note=" not in text  # a leading assignment shows only the tool
     blob = (text + json.dumps(data)).lower()
     assert FLAG.lower() not in blob and "htb{xy}" not in blob and "secret plan" not in blob
     assert not any(w in blob for w in ("mythos", "opus", "cyber"))
     assert [x["challenge"] for x in data["solved"]] == ["done-one"] and data["running"][0]["lane"] == "cc1-medium"
     assert len(data["running"][0]["steps"]) == 2 and isinstance(data["read_at"], float)
     assert cli.main(["htb", "digest", "--event", EVENT]) == 0
+
+
+def test_digest_keeps_every_section_inside_the_reply_cap(env):
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)
+    for n in range(16):
+        cid = f"a-rather-long-challenge-identifier-{n:02d}"
+        store.add_challenge(cid, category="web")
+        store.append_ledger("hold", challenge=cid, reason="mine", by="cli")
+    c = env.controller(client=DisabledClient("none", "off"))
+    ok, text, data = c._op_digest({}, "cli")
+    assert ok and len(text) <= ctl.DIGEST_CAP and len(data["waiting"]) == 16
+    assert "more" in text.splitlines()[1] and "Nothing running." in text and text.splitlines()[-1].startswith("Solved 0 of 16")
+    c.shutdown()

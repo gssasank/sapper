@@ -278,6 +278,8 @@ PREFLIGHT_RETRY_S = 60.0   # while the start-up check holds the queue, the drive
 STOP_SETTLE_S = 5.0        # an owner stop or halt waits at most this long for the attempt's flags still being sent
 HALTED_WHY = "the owner halted Sapper"
 DIGEST_CAP = 950  # the digest's text stays under the reply's 1000-character cap
+SHELL_TOOLS = ("shell", "Bash", "bash")  # the step reader's names for a shell command
+PROGRAM_RE = re.compile(r"[A-Za-z][A-Za-z0-9_.+-]{0,29}")  # a program's name (no `=`, brace, quote or path)
 DIGEST_FLAG = re.compile(r"[A-Za-z0-9_]{1,16}\{[^\s{}]{1,200}\}")  # any flag shape, one character upwards
 # Why an attempt failed, as a fixed word in ``attempt_ended`` and its event (Plan 013 A6); the raw text (an adapter's
 # error, a runner exception) stays in the attempt's own folder, never in events.jsonl or state.json.
@@ -932,6 +934,8 @@ class Controller:
                 self.held[cid] = line.get("reason")
                 if line.get("by") == "controller":
                     self.held_by_controller.add(cid)
+                else:  # the owner's hold, also over a provider-block decision replayed from attempt_ended
+                    self.held_by_controller.discard(cid)
             elif kind == "unhold":
                 self.held.pop(cid, None)
                 self.held_by_controller.discard(cid)
@@ -3553,10 +3557,12 @@ class Controller:
                 text = re.sub(re.escape(word), "[word]", text, flags=re.IGNORECASE)
             return text
 
-        def step_text(step: dict, cid: str) -> str:  # the tool and the program only: never its arguments (a note's
-            # text, a flag or a secret can sit in them, and the reader may have cut them before NOTES.md shows)
-            program = (str(step.get("text") or "").split() or [""])[0][:40]
-            return no_words(clean(f"{step.get('tool') or ''} {program}".strip(), cid))
+        def step_text(step: dict, cid: str) -> str:  # the tool, and for a shell command its program: never the
+            # arguments (a note's text, a flag or a secret can sit in them; the reader may have cut them)
+            tool = str(step.get("tool") or "")
+            first = (str(step.get("text") or "").split() or [""])[0].rsplit("/", 1)[-1]
+            program = first if tool in SHELL_TOOLS and PROGRAM_RE.fullmatch(first) else ""
+            return no_words(clean(f"{tool} {program}".strip(), cid))
 
         def hm(t) -> str:
             try:
@@ -3620,31 +3626,42 @@ class Controller:
                 waiting.append(f"{cid}: on hold after {r.get('wrong_flags')} wrong flags")
             elif r.get("eligible") is False and r.get("skip_reason") in ("no_target", "no_files"):
                 waiting.append(f"{cid}: will not run ({r['skip_reason']})")
-        lines = [f"{no_words(self.slug)} at {time.strftime('%H:%M:%S', time.localtime(now))}: queue {queue['state']}; "
-                 f"provider block: {self.settings.queue.block_failover}",
-                 "Waiting for you: " + ("; ".join(waiting) if waiting else "nothing")]
+        header = (f"{no_words(self.slug)} at {time.strftime('%H:%M:%S', time.localtime(now))}: queue {queue['state']}; "
+                  f"provider block: {self.settings.queue.block_failover}")
+        run_lines = []
         for item in running:
             if item.get("preparing"):
                 lines.append(f"Setting up {item['challenge']}")
                 continue
-            lines.append(f"Running {item['challenge']} on {item['lane'] or '-'}"
-                         + (f" for {item['for_s'] // 60} min" if item["for_s"] is not None else "")
-                         + (f", {max(0, item['box_left_s']) // 60} min left in its box" if item["box_left_s"] is not None
-                            else ""))
-            lines += [f"  {hm(step['at'])} {step['text']}" for step in item["steps"]]
+            run_lines.append(f"Running {item['challenge']} on {item['lane'] or '-'}"
+                             + (f" for {item['for_s'] // 60} min" if item["for_s"] is not None else "")
+                             + (f", {max(0, item['box_left_s']) // 60} min left in its box"
+                                if item["box_left_s"] is not None else ""))
+            run_lines += [f"  {hm(step['at'])} {step['text']}" for step in item["steps"]]
             if item.get("steps_unavailable"):
-                lines.append("  (its steps could not be read)")
+                run_lines.append("  (its steps could not be read)")
         if not running:
-            lines.append("Nothing running.")
-        budget = DIGEST_CAP - len(clean("\n".join(lines))) - 40  # the reply is capped: the solved list fits in what is left
-        head, items = f"Solved {len(solved)} of {len(rows)}: ", []
-        for x in solved:
-            item = f"{x['challenge']} ({x['by']}, {hm(x['at'])})"
-            if len(head) + len(", ".join(items + [item])) > budget:
-                break
-            items.append(item)
-        lines.append(head + (", ".join(items) or ("none" if not solved else ""))
-                     + (f"{', ' if items else ''}+{len(solved) - len(items)} more" if len(items) < len(solved) else ""))
+            run_lines.append("Nothing running.")
+
+        def fit(head: str, entries: list, sep: str, budget: int, empty: str) -> str:
+            """``head`` and as many entries as fit in ``budget`` characters, then "+N more" (the reply is capped)."""
+            shown = []
+            for entry in entries:
+                if len(head) + len(sep.join(shown + [entry])) + 12 > budget:
+                    break
+                shown.append(entry)
+            if not entries:
+                return head + empty
+            return head + sep.join(shown) + (f"{sep if shown else ''}+{len(entries) - len(shown)} more"
+                                             if len(shown) < len(entries) else "")
+
+        solved_entries = [f"{x['challenge']} ({x['by']}, {hm(x['at'])})" for x in solved]
+        solved_head = f"Solved {len(solved)} of {len(rows)}: "
+        fixed = len(header) + len("\n".join(run_lines)) + len(solved_head) + 40  # what the other sections need
+        wait_line = fit("Waiting for you: ", [clean(w) for w in waiting], "; ", (DIGEST_CAP - fixed) * 2 // 3, "nothing")
+        lines = [header, wait_line, *run_lines]
+        left = DIGEST_CAP - len(clean("\n".join(lines))) - 4
+        lines.append(fit(solved_head, solved_entries, ", ", left, "none"))
         message = clean("\n".join(lines))[:DIGEST_CAP]
 
         def values(value):  # redact every value, never a key (the keys are this reply's fixed schema)
