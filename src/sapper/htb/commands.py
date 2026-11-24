@@ -50,6 +50,9 @@ COMMANDS = (
                     "HTB's reply says, inferring files only when hasDocker is null, hasMachine empty and a file is "
                     "named). Wins over every refresh; applies from the next launch.",
             (CHALLENGE, Arg("kind", "files, instance or auto", choices=("files", "instance", "auto")))),
+    Command("digest", "One screen for the owner: what is solved (by a flag or by the team), what runs (lane, time, its "
+                      "last two steps), what waits for the owner (held flags and challenges, errors, the start gate), "
+                      "and when the data was read. Read-only and redacted; no notes.", (), owner_only=False),
     Command("settings_check", "Check a settings file (a .toml such as htb.toml or another event's file) without using "
                               "it: every lane, chain and setting is validated as the controller would load it. "
                               "Read-only; the reply lists its lanes and chains by display name, or what is wrong.",
