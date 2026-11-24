@@ -4132,3 +4132,8 @@ def test_a_halt_just_after_the_last_ready_check_still_stops_the_new_container(en
     assert reply["ok"]
     wait_for(lambda: fake.calls(env.fake_path, "container_stop"), 30, "the late container to be stopped")
     wait_for(lambda: any(e["data"].get("action") == "aborted" for e in env.events("container")), 15, "the event")
+    owed = env.ledger("container_stop_owed", "late-box")  # durable before the stop: a crash leaves it to recovery
+    assert owed and owed[0]["at"] <= fake.calls(env.fake_path, "container_stop")[0]["at"]
+    c.shutdown()
+    c2 = env.controller()
+    assert not c2.container_running.get("late-box")

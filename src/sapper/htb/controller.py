@@ -1808,6 +1808,9 @@ class Controller:
                 if late:
                     self._event("container", challenge=cid, action="aborted",
                                 text=f"{cid}: container started just as Sapper was halted; stopping it")
+                    self._ledger("container_stop_owed", challenge=cid, by="halt")  # a crash now: recovery stops it
+                    with self.lock:
+                        self.container_by.pop(cid, None)
                     self._release_container(cid, by)
                     self._start_why[cid] = HALTED_WHY
                     started = False
