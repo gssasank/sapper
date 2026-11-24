@@ -861,8 +861,7 @@ class Controller:
                         self.cooldowns[agent] = {"until": float(until), "since": line.get("at"), "challenge": cid}
                 decided = (line.get("decision") or {}) if kind == "attempt_ended" else {}
                 if kind == "attempt_ended" and agent and (  # B2's effects, durable with the decision itself
-                        line.get("provider_block") or (line.get("refused") == "vendor" and (
-                            decided.get("attempt_reason") == "failover" or decided.get("reason") == "provider_block"))):
+                        line.get("blocks_vendor") or line.get("provider_block")):
                     self.vendor_blocked.setdefault(cid, set()).add(agent)
                 if kind == "attempt_ended" and decided.get("action") == "end" and decided.get("reason") == "provider_block":
                     self.held.setdefault(cid, "provider_block")  # a later `unhold` line lifts it
@@ -2846,6 +2845,8 @@ class Controller:
                                         "reason": f"refused_{refused}"}))
                 return ("next", lane, "retry", "the previous session on this lane was refused; this is a fresh one",
                         None), notes
+            if refused == "vendor" and settings.queue.block_failover == "ask":  # the same rule as a provider block
+                return ("end", "provider_block", True), notes
             decision, notes = self._failover(turn, lane, f"refused_{refused}", f"{shown} refused twice", notes,
                                              skip_agent=agent if refused == "vendor" else None)
             if decision[0] == "end" and refused == "vendor" and self._all_blocked(cid, turn, also=agent):
@@ -2968,9 +2969,7 @@ class Controller:
             self._ledger("cooldown", agent=agent, until=until, challenge=cid)
             with self.lock:
                 self.cooldowns[agent] = {"until": until, "since": self.clock(), "challenge": cid}
-        refused_twice = (facts["refused"] == "vendor" and facts["end_reason"] in ("finished", "error")
-                         and lane in turn.retried and self.settings.auto_failover)
-        if facts.get("provider_block") or refused_twice:  # B2: never back to this vendor on this challenge
+        if self._blocks_vendor(turn, lane, facts):  # B2: never back to this vendor on this challenge (also in the line)
             with self.lock:
                 new = agent not in self.vendor_blocked.setdefault(cid, set())
                 self.vendor_blocked[cid].add(agent)
@@ -3236,7 +3235,8 @@ class Controller:
         facts = self._facts(cid, record, stop)
         decision, notes = self._choose(turn, lane_name, facts)
         self._ledger("attempt_ended", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
-                     owner_stopped=stop == "owner_stopped", decision=self._decision_line(decision), **facts)
+                     owner_stopped=stop == "owner_stopped", decision=self._decision_line(decision),
+                     blocks_vendor=self._blocks_vendor(turn, lane_name, facts), **facts)
         with self.lock:
             turn.decision = self._decision_line(decision)
         end_reason, refused = facts["end_reason"], facts["refused"]
@@ -3794,6 +3794,14 @@ class Controller:
         shown, source = self._kind_info(cid)
         return True, f"{cid}: kind {shown or 'unknown'} ({source or 'HTB has not said'})", {
             "challenge": cid, "kind": shown, "kind_source": source}
+
+    def _blocks_vendor(self, turn: Turn, lane: str, facts: dict) -> bool:
+        """Whether this attempt's end puts its vendor in the challenge's blocked set: a provider block, or a vendor
+        refusal after the lane's one retry (with ``auto_failover``). Decided before ``attempt_ended`` is written and
+        kept in it (``blocks_vendor``), so a crash before the effects cannot lose it."""
+        return bool(facts.get("provider_block")) or (
+            facts["refused"] == "vendor" and facts["end_reason"] in ("finished", "error") and lane in turn.retried
+            and self.settings.auto_failover)
 
     def _hold_internal(self, cid: str, reason: str) -> None:
         """The controller's own hold (a provider block in ``ask`` mode, or every vendor blocked): the same ledger line

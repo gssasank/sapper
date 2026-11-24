@@ -4563,3 +4563,24 @@ def test_switch_with_the_other_vendor_cooling_down_does_not_hold_and_the_queue_w
     wait_for(lambda: env.ledger("turn_ended", "guard2"), 30, "the blocked turn")
     assert env.ledger("turn_ended", "guard2")[0]["reason"] == "chain_exhausted" and "guard2" not in c.held
     assert row(c, "guard2")["skip_reason"] == "cooldown"  # only blocked or cooling vendors left: it waits
+
+
+def test_ask_mode_also_holds_after_a_second_vendor_refusal_and_the_block_is_in_the_line(env):
+    env.write_settings(lanes={**LANES, "sol": ("codex", "htb-solve")}, chains={**CHAINS, "blk": ["block", "sol"]})
+    c = env.serve()
+    assert env.call("queue", action="pause")["ok"]
+    assert env.call("settings", changes={"queue.block_failover": "ask"})["ok"]
+    assert env.call("challenge_add", id="asked2", category="blk")["ok"]
+    assert env.call("start", challenge="asked2")["ok"]
+    wait_for(lambda: env.ledger("turn_ended", "asked2"), 30, "the turn to end")
+    assert [a["lane"] for a in env.ledger("attempt_started", "asked2")] == ["block", "block"]  # its retry, no switch
+    assert env.ledger("turn_ended", "asked2")[0]["reason"] == "provider_block" and c.held["asked2"] == "provider_block"
+    assert [x.get("blocks_vendor") for x in env.ended("asked2")] == [False, True]
+    c.shutdown()
+    store = Store(EVENT, htb_event_id=1, settings_path=env.settings)  # a crash before the effects: the line is enough
+    store.append_ledger("attempt_ended", attempt_id="aid-x", challenge="other", lane="block", agent="claude",
+                        end_reason="finished", refused="vendor", blocks_vendor=True,
+                        decision={"action": "end", "reason": "chain_exhausted", "needs_owner": False})
+    c2 = env.controller(client=DisabledClient("none", "off"))
+    assert c2.vendor_blocked.get("other") == {"claude"} and "other" not in c2.held
+    c2.shutdown()
