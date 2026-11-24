@@ -152,6 +152,7 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     program = registry.get(name).program
+    assert "/" not in program, "a program given as a path would bypass the stand-ins on PATH"
     for each in {h.program for h in registry.harnesses() if h.program}:
         stub = bin_dir / Path(each).name  # never outside the temporary folder
         stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo stub && exit 0\necho "$@" > {outside}\nexit 1\n')
