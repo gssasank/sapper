@@ -310,9 +310,12 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         kit = kit or kits.CONTROL
     kit_def = kits.load(kit) if kit else None  # raises on a missing kit before anything starts
     meta, files_dir = (htb.meta, None) if htb else prepare.load_challenge(set_name, challenge)
-    account = account or accounts.builtin(agent)
     if account is None:
-        raise ValueError(f"harness {agent!r} has no built-in account; give the attempt one")
+        account = accounts.builtin(agent)
+        if account is None:
+            raise ValueError(f"harness {agent!r} has no built-in account; give the attempt one")
+    elif account != accounts.builtin(agent):  # until declared accounts exist, a harness uses only its own
+        raise ValueError(f"harness {agent!r} cannot use the {account.name!r} account")
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
     runs_root = runs_root or paths.runs_dir(set_name)
@@ -356,12 +359,12 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
     record: dict = {"attempt_id": attempt_id, "set": set_name, "challenge": challenge, "agent": agent,
                     "model": model, "effort": effort, "time_limit_s": time_limit_s,
                     "prompt_variant": "htb" if htb else ("study" if kit else prompt_variant) or "baseline",
-                    "account": account.record(),
-                    **(extra or {}),
+                    **(extra or {}), "account": account.record(),
                     "workdir": str(workdir), "run_dir": str(run_dir), "created_at": time.time(),
                     "created_mono": time.monotonic(), "cpuset": cpuset, "load_avg_start": os.getloadavg()}
     write_json_atomic(run_dir / "started.json", {k: record[k] for k in (
-        "attempt_id", "set", "challenge", "agent", "model", "effort", "account", "created_at")} | (extra or {}))
+        "attempt_id", "set", "challenge", "agent", "model", "effort", "created_at")} | (extra or {})
+                      | {"account": record["account"]})
     server = None
     result = None
     watcher = None

@@ -34,11 +34,16 @@ def test_an_unknown_lane_key_is_refused_in_each_lane_file(source, tmp_path):
 
 
 def test_htb_toml_still_loads_and_refuses_unknown_keys_and_accounts(tmp_path):
-    assert config.load().lanes  # display is a known key
+    assert config.load().lanes and evaluate.load_lanes(config.HTB_FILE)  # display is an event key
     with pytest.raises(config.ConfigError, match=r"unknown keys \['acount'\]"):
         config.load(_with_key(config.HTB_FILE, tmp_path, 'acount = "claude"'))
     with pytest.raises(config.ConfigError, match=r"unknown keys \['account'\]"):  # events get accounts in M2
         config.load(_with_key(config.HTB_FILE, tmp_path, 'account = "claude"'))
+
+
+def test_display_is_an_event_key_only(tmp_path):
+    with pytest.raises(ValueError, match=r"unknown keys \['display'\]"):
+        evaluate.load_lanes(_with_key(evaluate.LANES_FILE, tmp_path, 'display = "x"'))
 
 
 def _lanes(tmp_path, *rows):
@@ -59,7 +64,7 @@ def test_a_lane_names_only_an_account_its_harness_can_use(tmp_path):
 
 def test_a_harness_without_a_built_in_account_needs_one_named(tmp_path, monkeypatch, data_dir):
     module = types.ModuleType("keyed_harness_for_tests")
-    module.make_adapter, module.INFO = (lambda: None), registry.Harness(name="keyed")
+    module.make_adapter, module.INFO = (lambda: None), registry.Harness(name="keyed", account=None)
     monkeypatch.setitem(sys.modules, module.__name__, module)
     monkeypatch.setattr(registry, "_registered", {})
     registry.register(module)
@@ -136,3 +141,12 @@ def test_kits_check_and_the_uptake_study_refuse_a_named_account(tmp_path, monkey
     study.write_text('[harness.codex]\nagent = "codex"\nmodel = "m"\naccount = "codex"\n')
     with pytest.raises(ValueError, match="name an account"):
         uptake.load_study(study)
+
+
+def test_an_attempt_refuses_another_harness_account_and_extra_cannot_replace_it(data_dir):
+    with pytest.raises(ValueError, match="cannot use"):
+        run_attempt(challenge="toy", agent="fake", set_name="test", account=Account("claude", "subscription", "anthropic"))
+    record = run_attempt(challenge="toy", agent="fake", model="clean", set_name="test", time_limit_s=30,
+                         adapter=Recording(), extra={"account": "forged"})
+    started = json.loads((Path(record["run_dir"]) / "started.json").read_text())
+    assert record["account"]["name"] == started["account"]["name"] == "fake"

@@ -36,7 +36,7 @@ class Harness:
     mcp_names: str | None = None                # how it names MCP tools (the tool card's {mcp_names}); None: no MCP
     # Its built-in account (kind, provider), named after the harness and used by a lane that names no account;
     # None: a lane must name a declared account (sapper.accounts).
-    account: tuple[str, str | None] | None = None
+    account: tuple[str, str | None] | None = ("none", None)
 
 
 _registered: dict[str, ModuleType] = {}

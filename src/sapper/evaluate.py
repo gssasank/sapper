@@ -82,7 +82,8 @@ from .runner import mem_available_bytes, new_attempt_id, only_late, run_attempt,
 
 REPO = Path(__file__).resolve().parents[2]
 LANES_FILE = REPO / "lanes.toml"
-TOOLS_LANES_FILE = REPO / "tools" / "lanes.toml"  # the tool study's lanes (sapper eval --set tools)
+TOOLS_LANES_FILE = REPO / "tools" / "lanes.toml"
+EVENT_LANES_FILE = REPO / "htb.toml"  # the event's lanes: `display` (sapper.htb.config) and no `account`  # the tool study's lanes (sapper eval --set tools)
 TOOLS_TIME_LIMIT_S = 1800  # the tool study's default: the pilot's 30 minutes (owner, D4)
 DONE_END_REASONS = ("finished", "timeout", "stopped")
 INFRA_RETRY_LIMIT_S = 120
@@ -102,8 +103,7 @@ BOOKKEEPING_FILES = ("README.md", "src/sapper/evaluate.py", "src/sapper/report.p
                      "src/sapper/langfuse.py", "src/sapper/audit.py", "src/sapper/cli.py", "src/sapper/doctor.py")
 PARSER_CLASSES = ("ClaudeStream", "CodexStream", "_Recorder", "ToolLog", "ToolCall")
 STOPPED_EVENTS = ("freeze_mismatch", "lane_finished", "interrupted", "cleanup_failed")  # a lane log ending so: no slot runs it
-# Every key a lane file may use. `display` is the event's page label (htb.toml, checked by sapper.htb.config).
-LANE_KEYS = ("name", "agent", "model", "effort", "order", "env", "prompt", "kit", "card_only", "account", "display")
+LANE_KEYS = ("name", "agent", "model", "effort", "order", "env", "prompt", "kit", "card_only", "account")
 FOLLOWUP_AGENTS = ("claude", "fake")  # agents whose lanes a refusal follow-up may run (fake: for tests and proofs)
 FALLBACK_ENV = {"SAPPER_CLAUDE_REFUSAL_FALLBACK": "allow"}  # attempt 2 of a follow-up (agents/claude.py reads it)
 
@@ -115,16 +115,19 @@ class FreezeMismatch(Exception):
 # ---------------------------------------------------------------- lanes and the freeze
 
 
-def load_lanes(path: Path = LANES_FILE, accounts_allowed: bool = True) -> dict[str, dict]:
-    """Lane name -> definition, in the file's order (then by ``order``). A key outside ``LANE_KEYS`` is refused;
-    so is ``account`` when ``accounts_allowed`` is off (the event settings, until events get accounts)."""
+def load_lanes(path: Path = LANES_FILE, event: bool | None = None) -> dict[str, dict]:
+    """Lane name -> definition, in the file's order (then by ``order``). A key outside ``LANE_KEYS`` is refused.
+    An event's lanes (``event``; by default the repository's ``htb.toml``) also take ``display`` and refuse
+    ``account`` until events get accounts."""
+    if event is None:
+        event = path.resolve() == EVENT_LANES_FILE.resolve()
     data = tomllib.loads(path.read_text())
     lanes = {}
     for lane in data.get("lane", []):
         missing = {"name", "agent", "model"} - set(lane)
         if missing:
             raise ValueError(f"{path}: a lane lacks {sorted(missing)}")
-        known = set(LANE_KEYS) - (set() if accounts_allowed else {"account"})
+        known = (set(LANE_KEYS) - {"account"}) | {"display"} if event else set(LANE_KEYS)
         unknown = set(lane) - known
         if unknown:
             raise ValueError(f"{path}: lane {lane['name']!r} has unknown keys {sorted(unknown)}")
