@@ -121,7 +121,9 @@ stopped **before** ``turn_ended`` is written, so a crash in between leaves the t
 restart included) leaves Sapper waiting for the owner's start: the queue is paused, the recovered turn waits, and the
 gate holds every flag (``paused``: queued, recovered from a killed worker, re-sends) until ``queue resume``; reading HTB
 (imports, settling flags already sent) and cleanup of containers the controller owes go on. An owner ``start <c>`` is a
-start for ``c`` only: its turn runs and its flags may leave (a recovered turn of ``c`` is closed first). ``halt`` is the
+start for ``c`` only: its turn runs and its flags may leave (a recovered turn of ``c`` is closed first); after a ``halt``
+``start`` is refused. Even an owner-approved flag waits. The owner's own ``import`` and ``container`` commands stay
+owner actions. ``halt`` is the
 stop word: it stops the running attempt (or the one awaiting its verdicts), drops a pending start, hint or switch,
 gives up a container start in progress (stopped again), holds every queued flag and returns to the same waiting state,
 kept in the ledger until ``queue resume``; its reply lists the flags already sent (they cannot be called back).
@@ -1718,7 +1720,7 @@ class Controller:
                                                          "for HTB to say", method="details")
             return False
         if self.imported.get(cid, {}).get("has_files") and not item.get("files") and cid not in self.downloaded:
-            if not self._can("download"):
+            if not self._can("download") or self._gated(cid):  # a halt that came during this turn's setup
                 return False
             try:
                 self._download(cid)
@@ -1787,7 +1789,10 @@ class Controller:
                               "the target with `target` first")
             if self._stopping.is_set():  # the shutdown's container cleanup may already be done: nothing starts now
                 raise Refused(f"the controller is stopping; the container of {cid} was not started")
-            with self.lock:
+            with self.lock:  # one step with `halt`: it either sees this start in _polling or this check sees it
+                if by != "owner" and self._gated(cid):
+                    self._start_why[cid] = HALTED_WHY
+                    raise Refused(f"the container of {cid} was not started: {HALTED_WHY}")
                 self._polling.add(cid)
                 self._abort_ready.discard(cid)
             try:
@@ -1858,9 +1863,11 @@ class Controller:
             self._abandon_start(cid, by, adopted, release="shutdown")
             raise Refused(f"the controller began stopping while the container of {cid} was starting; it was "
                           "stopped again")
-        with self.lock:  # an owner stop accepted during the start wins over a late `ready`
+        with self.lock:  # an owner stop (or a halt) accepted during the start wins over a late `ready`
             if target and cid in self._abort_ready:
                 target, why = None, "the owner stopped it"
+            elif target and cid in self._halt_abort:
+                target, why = None, HALTED_WHY
         if not target:
             self._start_why[cid] = why
             if why == "the owner stopped it":
@@ -2991,12 +2998,12 @@ class Controller:
                                 text=f"drain: {type(error).__name__}: {error}")
         with self.lock:
             stop = self._stops.pop(attempt_id, None) or (record.get("stop_when") or {}).get("reason")
-        if stop in ("owner_stopped", "halt", "held"):
-            self._settle_stop(cid, attempt_id)  # a stop that raced a correct flag is decided as solved
         result = record.get("result") or {}
         if (stop is None and result.get("end_reason") == "finished" and not result.get("refused")
                 and not record.get("runner_error")):
             stop = self._await_verdicts(turn, attempt)  # a continue (rule 7) may follow: never race a verdict
+        if stop in ("owner_stopped", "halt", "held"):
+            self._settle_stop(cid, attempt_id)  # a stop that raced a correct flag is decided as solved
         facts = self._facts(cid, record, stop)
         decision, notes = self._choose(turn, lane_name, facts)
         self._ledger("attempt_ended", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
@@ -3376,6 +3383,8 @@ class Controller:
                 raise Refused(f"{busy}; use `queue pin {cid}` to run it next, or `stop` the running attempt first")
             if self.blocked:
                 raise Refused(f"no attempt can start: {self.blocked}")
+            if self.halted:
+                raise Refused("Sapper is halted: nothing starts until `queue resume`")
             if self.gate.is_solved(cid):
                 raise Refused(f"{cid} is solved")
             if self.gate.wrong_count(cid) >= self.settings.wrong_cap:

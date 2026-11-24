@@ -153,7 +153,7 @@ class Gate:
         settings, wrong = self.settings, self.fold.wrong.get(challenge, 0)
         if wrong >= (settings.wrong_ceiling if override else settings.wrong_cap):
             return "wrong_cap"
-        if not override and self.paused(challenge):
+        if self.paused(challenge):  # even an approved flag: nothing leaves before the owner's start
             return "paused"
         if not override and settings.submit_mode == "manual":
             return "manual_mode"

@@ -3967,7 +3967,8 @@ def test_the_start_gate_holds_a_recovered_turn_and_every_flag_until_resume(env):
     (run_dir / "htb").mkdir()
     printed_candidate(run_dir, FLAG)  # the killed worker's last candidate
     store.append_flag({"flag_id": "F1", "challenge": "gate-two", "attempt_id": "older", "request_id": "r1",
-                       "status": "queued", "value": FLAG, "instance_n": 1})
+                       "status": "queued", "value": FLAG, "instance_n": 1, "override": True, "priority": 1})
+    # (approved by the owner before the restart: it still waits for the start)
     c = env.serve()
     wait_for(lambda: len([f for f in c.gate.flags() if f["status"] == "held"]) == 2, 15, "both flags held")
     assert {f["reason"] for f in c.gate.flags()} == {"paused"}
@@ -4043,6 +4044,8 @@ def test_halt_stops_the_turn_holds_flags_lists_sent_ones_and_survives_a_restart(
     assert [f["reason"] for f in c.gate.flags("halted") if f["status"] == "held"] == ["paused"]
     snap = snapshot(c)
     assert snap["queue"]["start_gate"] == "halt" and snap["queue"]["state"] == "paused"
+    refused = env.call("start", challenge="halted")
+    assert not refused["ok"] and "halted" in refused["message"]
     c.shutdown()
     c2 = env.serve()  # start_paused is off: the halt in the ledger alone keeps Sapper waiting
     time.sleep(1.0)
@@ -4097,3 +4100,16 @@ def test_stop_needs_no_attempt_id_and_a_stop_racing_a_correct_flag_is_solved(env
     reply = env.call("stop", challenge="st2")
     assert reply["ok"] and reply["message"].startswith("nothing runs on st2")
     assert row(c, "st2")["skip_reason"] == "owner_stopped"
+
+
+def test_halt_gives_up_a_container_start_in_progress_and_stops_it(env):
+    env.write_settings(queue={"container_poll_s": 0.05, "container_ready_s": 60})
+    env.add_htb(651, "Slow Box", "idle", container=True, files=False)
+    fake.set_knob(env.fake_path, "ready_after", 100000)  # never ready while the test runs
+    c = env.serve()
+    wait_for(lambda: "slow-box" in c._polling, 30, "the container start to wait for ready")
+    assert env.call("halt")["ok"]
+    wait_for(lambda: fake.calls(env.fake_path, "container_stop"), 15, "the started container to be stopped")
+    time.sleep(0.5)
+    assert not env.ledger("attempt_started") and not env.ledger("instance", "slow-box")
+    assert len(fake.calls(env.fake_path, "container_start")) == 1
