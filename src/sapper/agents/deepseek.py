@@ -62,7 +62,8 @@ POLL_S = 0.1
 
 INFO = Harness(
     name="deepseek", program="dsh", process_names=("dsh", "deepseek-harnes", "MainThread"),
-    conversation="sapper.conversation:deepseek", tool_records="tools.jsonl", login="sapper.doctor:deepseek_key_file",
+    transcript="transcript.jsonl", conversation="sapper.conversation:deepseek", tool_records="tools.jsonl",
+    login="sapper.doctor:deepseek_key_file",
     credentials=(r"deepseek\.env",),
     mcp_names="Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`.")
 
@@ -89,7 +90,7 @@ class DeepSeekAdapter:
         effort = spec.effort or DEFAULT_EFFORT
         log_dir = spec.log_dir
         log_dir.mkdir(parents=True, exist_ok=True)
-        transcript_path = log_dir / "transcript.jsonl"
+        transcript_path = log_dir / INFO.transcript
         notes = {"model": model, "effort": effort, "dsh_profile": PROFILE}
         if spec.kit:  # wrappers reach dsh through PATH; the kit's MCP server through mcp.patch.yml
             notes["kit"] = spec.kit.name

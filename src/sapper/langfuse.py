@@ -278,7 +278,7 @@ def _tool_records(run_dir: Path, agent: str) -> list[dict]:
     from .agents import registry
 
     info = registry.get(agent)
-    for name in dict.fromkeys(((info.tool_records,) if info else ()) + ("tool_calls.jsonl", "tools.jsonl")):
+    for name in dict.fromkeys(("tool_calls.jsonl", "tools.jsonl") + ((info.tool_records,) if info else ())):
         path = run_dir / "agent" / name
         if path.is_file():
             records = []

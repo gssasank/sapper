@@ -291,7 +291,7 @@ class CodexAdapter:
             launch = sandbox.wrap(spec, private=private) + argv
             notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
         stream = CodexStream(str(spec.workdir))
-        transcript = spec.log_dir / "codex.jsonl"
+        transcript = spec.log_dir / INFO.transcript
         outcome = run_streaming(launch, stdin_text=spec.prompt, cwd=spec.workdir,
                                 env=env, transcript=transcript,
                                 stderr_log=spec.log_dir / "codex.stderr.log",
@@ -357,7 +357,8 @@ def _toml_inline(value) -> str:
 
 
 INFO = Harness(
-    name="codex", program="codex", process_names=("codex", "node"), conversation="sapper.conversation:codex",
+    name="codex", program="codex", process_names=("codex", "node"), transcript="codex.jsonl",
+    conversation="sapper.conversation:codex",
     login=("codex", "login", "status"), credentials=(r"\.codex(/|\b)",),
     mcp_names=("Its tools are in the `mcp__pwndbg` namespace, for example `mcp__pwndbg.load_executable`. If they are not "
                "in your direct tool list, find them in ALL_TOOLS (your tool search) and call them from there."))

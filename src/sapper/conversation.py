@@ -108,7 +108,7 @@ def _block_text(content: Any) -> str:
 
 # ---------------------------------------------------------------- Claude Code
 
-def claude(agent_dir: Path, prompt: str | None) -> tuple[list[dict], dict]:
+def claude(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
     steps: list[dict] = []
     info: dict[str, Any] = {}
     pending: list[dict] = [{"role": "user", "content": prompt}] if prompt else []
@@ -118,7 +118,7 @@ def claude(agent_dir: Path, prompt: str | None) -> tuple[list[dict], dict]:
     tools: dict[str, dict] = {}
     current: str | None = None
     last_time: float | None = None
-    for ev in _lines(agent_dir / "claude.jsonl"):
+    for ev in _lines(transcript):
         if ev.get("parent_tool_use_id"):
             continue  # a subagent's events: its tool calls are exported from the adapter's tool records
         typ = ev.get("type")
@@ -232,7 +232,7 @@ def _codex_input(item: dict) -> Any:
 CODEX_TOOL_NAMES = {"command_execution": "shell", "file_change": "apply_patch", "mcp_tool_call": "mcp"}
 
 
-def codex(agent_dir: Path, prompt: str | None) -> tuple[list[dict], dict]:
+def codex(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
     steps: list[dict] = []
     info: dict[str, Any] = {}
     pending: list[dict] = [{"role": "user", "content": prompt}] if prompt else []
@@ -247,7 +247,7 @@ def codex(agent_dir: Path, prompt: str | None) -> tuple[list[dict], dict]:
             steps.append(gen)
         return gen
 
-    for ev in _lines(agent_dir / "codex.jsonl"):
+    for ev in _lines(transcript):
         typ = ev.get("type")
         if typ in ("item.started", "item.updated", "item.completed"):
             item = ev.get("item") or {}
@@ -300,9 +300,9 @@ def _texts(content: Any, kind: str = "text") -> list[str]:
     return [str(c.get("text") or "") for c in content or [] if isinstance(c, dict) and c.get("type") == kind]
 
 
-def deepseek(agent_dir: Path, prompt: str | None) -> tuple[list[dict], dict]:
+def deepseek(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
     events: dict[tuple, dict] = {}
-    for line in _lines(agent_dir / "transcript.jsonl"):
+    for line in _lines(transcript):
         payload = line.get("payload") or {}
         event = payload.get("event")
         if line.get("method") == "session.event" and isinstance(event, dict) and "seq" in event:
@@ -376,5 +376,6 @@ def read(run_dir: Path, agent: str, prompt: str | None) -> tuple[list[dict], dic
     from .agents import registry
 
     info = registry.get(agent)
-    reader = registry.resolve(info.conversation) if info and info.conversation else None
-    return reader(run_dir / "agent", prompt) if reader else ([], {})
+    if not (info and info.conversation and info.transcript):
+        return [], {}
+    return registry.resolve(info.conversation)(run_dir / "agent" / info.transcript, prompt)

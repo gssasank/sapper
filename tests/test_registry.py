@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -59,8 +60,8 @@ def _toy_adapter_module(program):
             return AttemptResult("finished", started, ended, spec.log_dir / "toy.jsonl", ["cat note.txt"],
                                  notes={"cli_version": "toy 1.2.3"})
 
-    def read(log_dir, prompt):
-        line = json.loads((log_dir / "toy.jsonl").read_text())
+    def read(log_dir, prompt):  # log_dir: the transcript's path
+        line = json.loads(log_dir.read_text())
         call = {"id": line["call"], "name": "Bash", "input": {"command": "cat note.txt"}}
         return [{"kind": "generation", "input": [{"role": "user", "content": prompt}],
                  "output": {"role": "assistant", "content": line["text"], "tool_calls": [call]},
@@ -70,7 +71,8 @@ def _toy_adapter_module(program):
 
     module.make_adapter = ToyAdapter
     module.read = read
-    module.INFO = registry.Harness(name="toy", program=str(program), conversation=f"{module.__name__}:read",
+    module.INFO = registry.Harness(name="toy", program=str(program), transcript="toy.jsonl",
+                                   conversation=f"{module.__name__}:read",
                                    credentials=(r"(?i)\.toyrc\b",))  # inline flags must not break the audit
     return module
 
@@ -151,7 +153,7 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
     bin_dir.mkdir()
     program = registry.get(name).program
     for each in {h.program for h in registry.harnesses() if h.program}:
-        stub = bin_dir / each
+        stub = bin_dir / Path(each).name  # never outside the temporary folder
         stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo stub && exit 0\necho "$@" > {outside}\nexit 1\n')
         stub.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")

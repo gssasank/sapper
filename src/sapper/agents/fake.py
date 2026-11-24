@@ -136,7 +136,7 @@ class FakeAdapter:
         started = time.time()
         deadline = time.monotonic() + spec.time_limit_s
         spec.log_dir.mkdir(parents=True, exist_ok=True)
-        transcript = spec.log_dir / "transcript.jsonl"
+        transcript = spec.log_dir / INFO.transcript
         commands: list[str] = []
         end_reason = "finished"
         env = {**os.environ, **spec.env}
@@ -208,7 +208,7 @@ def _refusal(spec: AttemptSpec) -> tuple[str, str | None, list[str]]:
     return "clean", "vendor", ["fake-primary"]
 
 
-INFO = Harness(name="fake")  # no program, no reader, no MCP: tests and proofs only
+INFO = Harness(name="fake", transcript="transcript.jsonl")  # no program, no reader, no MCP: tests and proofs only
 
 
 

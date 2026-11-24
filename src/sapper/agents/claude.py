@@ -677,7 +677,7 @@ class ClaudeAdapter:
         stream = ClaudeStream(str(spec.workdir))
         deadline = time.time() + spec.time_limit_s
         stream.stopping = lambda: stop.is_set() or time.time() >= deadline
-        transcript = spec.log_dir / "claude.jsonl"
+        transcript = spec.log_dir / INFO.transcript
         outcome = run_streaming(launch, stdin_text=spec.prompt, cwd=spec.workdir,
                                 env=env, transcript=transcript,
                                 stderr_log=spec.log_dir / "claude.stderr.log",
@@ -727,7 +727,8 @@ class ClaudeAdapter:
 
 
 INFO = Harness(
-    name="claude", program="claude", process_names=("claude",), conversation="sapper.conversation:claude",
+    name="claude", program="claude", process_names=("claude",), transcript="claude.jsonl",
+    conversation="sapper.conversation:claude",
     login=("claude", "auth", "status"), credentials=(r"\.claude(/|\b)",),
     mcp_names=("Its tools are named `mcp__pwndbg__<tool>`, for example `mcp__pwndbg__load_executable`. If they are "
                "listed only by name, load them first with ToolSearch, query "

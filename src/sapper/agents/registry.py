@@ -26,7 +26,8 @@ class Harness:
     program: str | None = None                  # its program
     version: str | None = None                  # "module:function"() -> its version; None: `<program> --version`
     process_names: tuple[str, ...] = ()         # its own processes' /proc/<pid>/comm (egress does not count them)
-    conversation: str | None = None             # "module:function"(log_dir, prompt) -> (steps, info), for tracing
+    transcript: str | None = None               # its log file in agent/ (the adapter writes it, the reader reads it)
+    conversation: str | None = None             # "module:function"(transcript path, prompt) -> (steps, info), tracing
     tool_records: str = "tool_calls.jsonl"      # its tool-record file in agent/ (new harnesses: the ToolCall shape)
     # sapper doctor's readiness check: a status command (exit 0 = logged in), or a "module:function"
     # returning (row name, ok, detail); None = the program check only.
