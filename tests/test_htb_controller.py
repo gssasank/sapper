@@ -4154,7 +4154,7 @@ def test_a_team_solve_elsewhere_stops_the_turn_and_shows_solved_by_the_team(env)
     c = env.serve()
     running(c, "elsewhere")
     state = json.loads(env.fake_path.read_text())
-    state["solved"].append(661)  # a backup chat solved it at HTB: no flag of ours
+    state.setdefault("solved", []).append(661)  # a backup chat solved it at HTB: no flag of ours
     env.fake_path.write_text(json.dumps(state))
     wait_for(lambda: env.ledger("turn_ended", "elsewhere"), 30, "the turn to stop")
     assert env.ledger("turn_ended", "elsewhere")[0]["reason"] == "solved"
@@ -4182,3 +4182,14 @@ def test_the_recorded_json_reply_solves_and_a_conflicting_one_stays_unknown(env)
     wait_for(lambda: c.gate.is_solved("shaped-two"), 30, "the second solve")
     second = [f for f in read_jsonl(env.event_dir / "flags.jsonl") if f["challenge"] == "shaped-two"]
     assert [f["status"] for f in second][-2:] == ["sending", "correct"] and second[-1]["by"] == "htb"
+
+
+def test_a_challenge_imported_already_solved_by_the_team_is_never_queued(env):
+    env.add_htb(681, "Done Already", "web", files=False)
+    state = json.loads(env.fake_path.read_text())
+    state.setdefault("solved", []).append(681)
+    env.fake_path.write_text(json.dumps(state))
+    c = env.serve()
+    wait_for(lambda: env.ledger("team_solved", "done-already"), 15, "the team solve noted at the first import")
+    time.sleep(1.0)
+    assert not env.ledger("turn_started") and row(c, "done-already")["solved_by"] == "team"

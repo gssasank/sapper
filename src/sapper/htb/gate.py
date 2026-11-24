@@ -123,6 +123,7 @@ class Gate:
             for record in list(self.fold.flags.values()):
                 if record["status"] == "sending":  # the controller died during the HTB call
                     self._transition(record, "unknown", reason="no_reply", unknown_kind="no_reply", checks=0,
+                                     transmitted_at=record.get("sent_at"),
                                      next_try_at=now, text="the controller restarted during the send; "
                                                            "reconciling with HTB's team solves before any resend")
             for attempt_id in {r["attempt_id"] for r in self.fold.flags.values()}:
@@ -145,14 +146,30 @@ class Gate:
         """Solved by one of our flags (``flags.jsonl``) or by the team (HTB's team solves, kept by the controller)."""
         return challenge in self.fold.solved or self.team_solved(challenge) is not None
 
+    @staticmethod
+    def _left_at(record: dict) -> float | None:
+        """When the flag last may have reached HTB: in flight (``sending``) or a send that was not ``not_sent``."""
+        return record.get("sent_at") if record["status"] == "sending" else record.get("transmitted_at")
+
     def _credited(self, record: dict) -> bool:
         """Whether a team solve may confirm this ``unknown`` flag: the solve was first seen after the flag was sent and
-        no later flag of the challenge was sent. Safe only while the controller is the team's only submitter."""
-        seen, sent = self.team_solved(record["challenge"]), record.get("sent_at")
+        no later flag of the challenge may have reached HTB. Safe only while the controller is the team's only
+        submitter."""
+        seen, sent = self.team_solved(record["challenge"]), self._left_at(record)
         if seen is not None and (sent is None or seen < sent):
             return False
         return not any(r["challenge"] == record["challenge"] and r["flag_id"] != record["flag_id"]
-                       and (r.get("sent_at") or 0) > (sent or 0) for r in self.fold.flags.values())
+                       and (self._left_at(r) or 0) > (sent or 0) for r in self.fold.flags.values())
+
+    def supersede_unsent(self, challenge: str) -> int:
+        """The team solved the challenge: every flag of it that never left (queued or held, never transmitted) is
+        ``superseded`` (``team_solved``); flags already sent keep their state (their reconcile decides)."""
+        with self._lock:
+            unsent = [r for r in self.fold.flags.values() if r["challenge"] == challenge
+                      and r["status"] in ("queued", "held") and not r.get("transmitted_at")]
+            for record in unsent:
+                self._transition(record, "superseded", reason="team_solved", text="the team solved it; not sent")
+            return len(unsent)
 
     def wrong_count(self, challenge: str) -> int:
         return self.fold.wrong.get(challenge, 0)
@@ -525,6 +542,8 @@ class Gate:
         now = self.clock()
         reply = self.redactor.capped(result.text or "")
         extra = {"reply": reply}
+        if result.outcome != "not_sent":  # it may have reached HTB (a not_sent one keeps its earlier sends' time)
+            extra["transmitted_at"] = sending.get("sent_at")
         if result.retry_after:
             extra["retry_until"] = now + float(result.retry_after)
         if result.outcome == "correct":
@@ -579,7 +598,8 @@ class Gate:
                 if record is not seen:  # changed meanwhile (every transition is a new record): this answer is stale
                     continue
                 htb_id = (self.store.challenge(record["challenge"]) or {}).get("htb_id")
-                if ok and htb_id is not None and str(htb_id) in solved_ids:
+                listed = ok and htb_id is not None and str(htb_id) in solved_ids
+                if listed or self.team_solved(record["challenge"]) is not None:  # this read, or one recorded earlier
                     if self._credited(record):
                         self._solve(record, "correct", "reconcile", callbacks)
                     else:  # solved by the team before this flag left, or a later flag of ours was sent
