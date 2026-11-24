@@ -29,14 +29,16 @@ convert = { has_joined = "truthy" }   # hasJoined is the int 1 (2026-11-17)
 # reply seen (2026-11-17): an object with the event's facts, our participating_team and a challenges list. No category
 # name (only challenge_category_id: see [categories]), no flag format, no has_download: filename "" means no file
 # (null or missing is unknown); hasDocker is the int 1 or 0 (null or missing is unknown, never "no container"); solved
-# is OUR team's solve (only true counts).
+# is OUR team's solve (only true counts). hasMachine was null on every challenge seen (2026-11-17/18). A challenge counts
+# as files only (Plan 013 B1) when hasDocker is present and explicitly null, hasMachine is present and empty (null, 0,
+# false or "") and filename is a non-empty string; a missing key is unknown, never empty.
 tool = "retrieve_ctf"
 verified = true
 args = { event_id = "ctf_id" }
 name = "name"
 challenges = "challenges"
 event = { team_id = "participating_team.id", team_name = "participating_team.name", ai_usage_policy = "ai_usage_policy", starts_at = "starts_at", ends_at = "ends_at", status = "status" }
-fields = { htb_id = "id", name = "name", category_id = "challenge_category_id", description = "description", points = "points", solves = "solves", has_container = "hasDocker", has_files = "filename", difficulty = "difficulty", solved = "solved" }
+fields = { htb_id = "id", name = "name", category_id = "challenge_category_id", description = "description", points = "points", solves = "solves", has_container = "hasDocker", has_files = "filename", difficulty = "difficulty", solved = "solved", has_machine = "hasMachine" }
 convert = { has_container = "truthy", has_files = "nonempty", solved = "truthy" }
 
 [categories]

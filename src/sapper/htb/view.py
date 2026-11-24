@@ -137,7 +137,7 @@ KNOWN_ROW_KEYS = {
     "id", "name", "category", "state", "lane", "attempt_id", "attempt_n", "instance_n", "wrong_flags", "held_flags",
     "resumes", "time_limit_s", "attempt_started_at", "attempt_deadline_at", "last_activity_at", "solved_at",
     "retry_after", "target", "auto_submit", "hold_reason", "turns", "solves", "points", "eligible", "skip_reason",
-    "target_ok", "target_checked_at", "last_note", "last_end", "solved_by"}
+    "target_ok", "target_checked_at", "last_note", "last_end", "solved_by", "kind", "kind_source"}
 ALARM_SKIPS = {"max_turns": "turn limit reached", "no_files": "no files: the download failed or is not possible",
                "no_target": "no target: the container cannot be started", "owner_stopped":
                "stopped by the owner: start or pin it to run it again", "held": "held by the owner: unhold it to run it"}
@@ -146,7 +146,8 @@ ALARM_SKIPS = {"max_turns": "turn limit reached", "no_files": "no files: the dow
 HELD_WORDS = {"manual_mode": "manual mode: held for you to send", "wrong_cap": "3 wrong flags reached",
               "unknown": "HTB gave no clear answer", "client_unavailable": "HTB client unavailable",
               "candidate_cap": "too many flag candidates", "stale_instance": "found on an older instance",
-              "paused": "held until you start Sapper (queue resume)"}
+              "paused": "held until you start Sapper (queue resume)",
+              "decoy_file_only": "also in the challenge files (guessed files-only): you decide"}
 REJECT_WORDS = {"sanity": "not a real flag", "decoy": "found in the challenge files",
                 "no_provenance": "not seen in any command output"}
 LAST_END_WORDS = {"solved": "solved", "on_hold": "on hold", "owner_stopped": "stopped by you", "halted": "halted by you",
@@ -532,6 +533,8 @@ def build_row(ctx: _Ctx, c: dict) -> dict:
         "attempt_started_at": started, "attempt_deadline_at": _num(c.get("attempt_deadline_at")),
         "time_limit_s": _int(c.get("time_limit_s")), "last_activity_at": _past(c.get("last_activity_at"), now),
         "solved_at": solved_at, "solved_by": _str(c.get("solved_by")),
+        "challenge_kind": _str(c.get("kind")),  # files | instance | null ("kind" is the display tone above)
+        "kind_label": "files only (guessed from HTB's reply)" if c.get("kind_source") == "inferred" else None,
         "solved_after_s": (solved_at - started) if solved_at is not None and started is not None
         and solved_at >= started else None,
         "last_end": _str(c.get("last_end")), "last_step": _last_step(m, c.get("attempt_id")) if running else None,

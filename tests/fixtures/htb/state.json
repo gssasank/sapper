@@ -92,7 +92,9 @@
    "box_extensions": 0,
    "parallel": true,
    "last_note": null,
-   "last_end": null
+   "last_end": null,
+   "kind": "files",
+   "kind_source": "htb"
   },
   {
    "id": "pwn-1",
@@ -129,7 +131,9 @@
    "box_extensions": 0,
    "parallel": false,
    "last_note": null,
-   "last_end": "on_hold"
+   "last_end": "on_hold",
+   "kind": "files",
+   "kind_source": "htb"
   },
   {
    "id": "rev-1",
@@ -166,7 +170,9 @@
    "box_extensions": 0,
    "parallel": false,
    "last_note": null,
-   "last_end": "solved"
+   "last_end": "solved",
+   "kind": "files",
+   "kind_source": "htb"
   },
   {
    "id": "web-1",
@@ -203,7 +209,9 @@
    "box_extensions": 1,
    "parallel": false,
    "last_note": "cc1-medium hit its vendor's usage limit",
-   "last_end": null
+   "last_end": null,
+   "kind": "files",
+   "kind_source": "htb"
   }
  ],
  "flags": [

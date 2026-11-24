@@ -46,6 +46,10 @@ COMMANDS = (
                     "until `unhold`. Kept across restarts.",
             (CHALLENGE, Arg("reason", "why, in a few words (optional)", required=False))),
     Command("unhold", "Let Sapper work on a held challenge again (the queue may pick it).", (CHALLENGE,)),
+    Command("kind", "Say whether a challenge runs on its files only (no target) or needs an instance, or auto (what "
+                    "HTB's reply says, inferring files only when hasDocker is null, hasMachine empty and a file is "
+                    "named). Wins over every refresh; applies from the next launch.",
+            (CHALLENGE, Arg("kind", "files, instance or auto", choices=("files", "instance", "auto")))),
     Command("settings_check", "Check a settings file (a .toml such as htb.toml or another event's file) without using "
                               "it: every lane, chain and setting is validated as the controller would load it. "
                               "Read-only; the reply lists its lanes and chains by display name, or what is wrong.",

@@ -126,6 +126,7 @@ class Challenge:
     difficulty: str | None = None   # HTB's own wording ("Easy", "Hard", ...); the controller normalises it
     category_id: int | None = None  # HTB's challenge_category_id (its name comes from elsewhere: see the controller)
     solved: bool | None = None      # HTB says OUR team solved it
+    files_only: bool = False        # hasDocker explicitly null, hasMachine present and empty, a file name (B1)
 
 
 @dataclass
@@ -516,11 +517,15 @@ class Replies:
                                                      "a non-empty string", raw_name)))
                 continue
             f = self._fields("details", item)
+            docker = _lookup(item, row["fields"]["has_container"])  # an explicit null, kept apart from a missing key
+            machine = _lookup(item, row["fields"]["has_machine"]) if "has_machine" in row["fields"] else _MISSING
+            files_only = (docker is None and machine is not _MISSING and not isinstance(machine, (dict, list))
+                          and machine in (None, 0, False, "") and _yes_no(f.get("has_files")) is True)
             out.append(Challenge(self._ident(f.get("htb_id")), self._text(f.get("name")), self._text(f.get("category")),
                                  self._text(f.get("description")), _int(f.get("points")), _int(f.get("solves")),
                                  _yes_no(f.get("has_container")), _yes_no(f.get("has_files")),
                                  self._text(f.get("difficulty")) if f.get("difficulty") is not None else None,
-                                 _int(f.get("category_id")), _yes_no(f.get("solved"))))
+                                 _int(f.get("category_id")), _yes_no(f.get("solved")), files_only))
         facts = {key: mapping_mod.get(payload, path) for key, path in row.get("event", {}).items()}
         team_id = self._ident(facts.get("team_id"))
         if team_id is not None:

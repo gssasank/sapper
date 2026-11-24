@@ -26,10 +26,10 @@ from tests.test_htb_controller import EVENT, FLAG, env, wait_for  # noqa: F401  
 REPO = Path(__file__).resolve().parents[1]
 TOOLS = {"status", "events", "flags", "htb_info", "challenge_add", "challenge_import", "start", "stop", "hint",
          "switch", "target", "container", "settings", "queue", "flag_record", "flag_approve", "difficulty", "extend",
-         "parallel", "category", "halt", "hold", "unhold", "settings_check"}
+         "parallel", "category", "halt", "hold", "unhold", "settings_check", "kind"}
 UNTRUSTED_TOOLS = ("status", "events", "flags", "htb_info")
 OWNER_ONLY_TOOLS = ("flag_approve", "flag_record", "container", "settings", "stop", "challenge_import", "difficulty",
-                    "extend", "parallel", "category", "halt", "hold", "unhold")
+                    "extend", "parallel", "category", "halt", "hold", "unhold", "kind")
 ATTEMPT_TOOLS = ("stop", "hint", "switch", "extend")
 
 
@@ -251,7 +251,7 @@ def test_the_server_never_loads_the_token_or_the_htb_client(env, tmp_path):
                  "extend": {"challenge": "nope", "minutes": 5, "attempt_id": "x"},
                  "parallel": {"challenge": "nope", "mode": "on"}, "category": {"challenge": "nope", "category": "web"},
                  "hold": {"challenge": "nope"}, "unhold": {"challenge": "nope"}, "halt": {},
-                 "settings_check": {"file": "/nonexistent/htb.toml"}}
+                 "settings_check": {"file": "/nonexistent/htb.toml"}, "kind": {"challenge": "nope", "kind": "auto"}}
         assert set(calls) == TOOLS
         for tool, args in calls.items():
             reply = await call(client, tool, **args)

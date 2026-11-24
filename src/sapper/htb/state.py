@@ -55,7 +55,7 @@ CHALLENGE_STATES = ("new", "running", "idle", "needs_owner", "stuck", "solved", 
 FLAG_STATUSES = ("queued", "sending", "correct", "incorrect", "unknown", "not_sent", "held", "rejected", "duplicate",
                  "superseded", "owner_ok", "owner_bad")
 HELD_REASONS = ("manual_mode", "wrong_cap", "unknown", "client_unavailable", "candidate_cap", "stale_instance",
-                "paused")
+                "paused", "decoy_file_only")
 REJECT_REASONS = ("sanity", "decoy", "no_provenance")
 UNKNOWN_KINDS = ("no_reply", "unparsed_reply")
 VENDORS = ("claude", "codex", "deepseek")
@@ -362,14 +362,15 @@ class Store:
         """Change metadata (e.g. solves, points after a refresh; ``htb_difficulty`` = HTB's own field, normalised;
         ``difficulty`` and ``difficulty_source`` = the controller's resolution; ``category_id`` and ``htb_category`` =
         HTB's category id and name, ``category_source`` = how the controller resolved ``category``; ``htb_unknown`` =
-        the details fields HTB left unknown); ``files`` is re-listed from ``files/``."""
+        the details fields HTB left unknown; ``files_only`` = HTB's reply says files only, Plan 013 B1); ``files`` is
+        re-listed from ``files/``."""
         with self.lock:
             record = self.challenge(challenge)
             if record is None:
                 raise ValueError(f"no challenge {challenge}")
             bad = set(fields) - {"name", "category", "description", "htb_id", "has_container", "points", "solves",
                                  "htb_difficulty", "difficulty", "difficulty_source", "category_id", "htb_category",
-                                 "category_source", "htb_unknown"}
+                                 "category_source", "htb_unknown", "files_only"}
             if bad:
                 raise ValueError(f"cannot change {sorted(bad)}")
             record.update(fields)
@@ -579,7 +580,8 @@ class Store:
                    "difficulty_source": str(live.get("difficulty_source") or (item.get("difficulty_source")
                                                                               if item.get("difficulty") else None)
                                             or "default"),
-                   "box_extensions": int(live.get("box_extensions") or 0), "parallel": bool(live.get("parallel"))}
+                   "box_extensions": int(live.get("box_extensions") or 0), "parallel": bool(live.get("parallel")),
+                   "kind": live.get("kind"), "kind_source": live.get("kind_source")}
             for key in ("target", "last_note", "last_end"):
                 value = live.get(key)
                 row[key] = self.redactor.capped(value, TEXT_CAP) if value is not None else None

@@ -21,7 +21,8 @@ A ``scores`` row may also have ``team_id`` and ``solves`` (``last_solve_at`` is 
 A challenge's category id is its ``category_id``, else the id ``categories`` ({id: name}) gives its ``category``, else
 a made-up id (1000 + its first appearance); ``team_categories`` (``"all"``, the default, or ``"solved"``) says whether
 team solves list every category or only those with a solve. A challenge in ``solved`` is ``solved`` in the details. ``has_container: null`` sends ``hasDocker: null`` and a
-``filename`` key (null included) is sent as it is, for HTB's unknowns.
+``filename`` key (null included) is sent as it is, for HTB's unknowns; ``has_machine`` is sent as ``hasMachine`` (null by
+default, as seen), and ``omit`` lists reply keys left out entirely (e.g. ``["hasDocker"]``: missing, not null).
 The event may carry ``ai_usage_policy`` (default ``agentic_ai``), ``status``, ``starts_at`` and ``ends_at``. ``all_solves`` lists every team's solves
 (``team_id``, ``team_name``, ``challenge_id``, ``challenge_name``, ``at``);
 a correct submit adds our team's (the client's ``team_id``, else the first of ``teams``). ``files`` is a folder (relative to the state file) whose regular files a download copies. One container runs at a
@@ -274,7 +275,7 @@ class FakeClient(Replies):
                 challenges = []
                 for c in state.get("challenges", []):
                     category_id, _name = _category(state, c)
-                    challenges.append({
+                    challenges.append({key: value for key, value in {
                         "id": c.get("htb_id"), "name": c.get("name"), "creator": "fake",
                         "description": c.get("description"), "challenge_category_id": category_id,
                         "difficulty": c.get("difficulty"),
@@ -284,7 +285,9 @@ class FakeClient(Replies):
                                       1 if c.get("has_container") else 0),
                         "docker_online": None, "docker_ports": None,
                         "points": c.get("points"), "solves": c.get("solves"), "hostname": None,
-                        "solved": c.get("htb_id") in state["solved"], "flagsInfo": [], "team_solves": []})
+                        "hasMachine": c.get("has_machine"),
+                        "solved": c.get("htb_id") in state["solved"], "flagsInfo": [],
+                        "team_solves": []}.items() if key not in (c.get("omit") or ())})
                 payload = {"id": event.get("id"), "name": event.get("name"), "status": event.get("status", "Ongoing"),
                            "starts_at": event.get("starts_at"), "ends_at": event.get("ends_at"),
                            "ai_usage_policy": event.get("ai_usage_policy", "agentic_ai"), "mcp_access_mode": "both",
