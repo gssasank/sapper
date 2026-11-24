@@ -1,7 +1,6 @@
 """The harness registry (sapper.agents.registry): a new harness is one module plus one entry."""
 
 import json
-import re
 import subprocess
 import sys
 import threading
@@ -10,7 +9,7 @@ import types
 
 import pytest
 
-from sapper import audit, conversation, egress, evaluate, kitcheck, langfuse, paths, sandbox, uptake
+from sapper import audit, conversation, evaluate, kitcheck, langfuse, paths, sandbox, uptake
 from sapper.agents import load, registry
 from sapper.agents.base import AttemptResult
 from sapper.runner import run_attempt
@@ -71,7 +70,8 @@ def _toy_adapter_module(program):
 
     module.make_adapter = ToyAdapter
     module.read = read
-    module.INFO = registry.Harness(name="toy", program=str(program), conversation=f"{module.__name__}:read")
+    module.INFO = registry.Harness(name="toy", program=str(program), conversation=f"{module.__name__}:read",
+                                   credentials=(r"\.toyrc\b",))
     return module
 
 
@@ -87,13 +87,23 @@ def toy(tmp_path, monkeypatch):
     return module
 
 
-def test_a_harness_from_the_tests_folder_runs_with_no_other_edit(toy, data_dir, tmp_path):
+def test_a_harness_from_the_tests_folder_runs_with_no_other_edit(toy, data_dir, tmp_path, monkeypatch):
     lanes_file = tmp_path / "lanes.toml"
     lanes_file.write_text('[[lane]]\nname = "toy-high"\nagent = "toy"\nmodel = "toy-model"\n')
     lanes = evaluate.load_lanes(lanes_file)
     assert dict(evaluate.slots_for({"lanes": lanes}, list(lanes))) == {"toy": ["toy-high"]}  # its own stream
-    assert evaluate.cli_version("toy") == "toy 1.2.3"  # what the freeze records
     assert isinstance(load("toy"), toy.make_adapter)
+    assert audit.audit(["cat ~/.toyrc"], workdir="/w")["flagged"][0]["reason"] == "credentials or checker files"
+    # The freeze (the checkout, its environment and the prepared challenge stubbed) records the toy's version.
+    monkeypatch.setattr(evaluate, "git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else "")
+    monkeypatch.setattr(evaluate, "sync_venv", lambda code: None)
+    monkeypatch.setattr(evaluate, "global_freeze", lambda code, set_name: {"commit": "x" * 40})
+    monkeypatch.setattr(evaluate, "challenge_freeze", lambda set_name, cid: {})
+    eval_dir = tmp_path / "ev"
+    eval_dir.mkdir()
+    evaluate.create(eval_dir, set_name="test", eval_id="ev-toy", challenges=["toy"], time_limit_s=60,
+                    lanes_file=lanes_file)
+    assert json.loads((eval_dir / "eval.json").read_text())["freeze"]["cli_versions"] == {"toy": "toy 1.2.3"}
 
     record = run_attempt(challenge="toy", agent="toy", model="toy-model", set_name="test", time_limit_s=60)
     assert record["result"]["end_reason"] == "finished"
@@ -124,7 +134,17 @@ def test_register_refuses_a_module_without_a_record_or_a_taken_name(monkeypatch)
 def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path, monkeypatch):
     """``sandbox.wrap`` is replaced by a prefix that only records what it was asked to start; an adapter that
     launched its program without the sandbox would leave no record."""
-    seen = tmp_path / "started-inside.txt"
+    seen, outside = tmp_path / "started-inside.txt", tmp_path / "started-outside.txt"
+    # Stand-ins for the installed programs, so a real one never runs here: --version answers, anything else
+    # (a start outside the sandbox) leaves a mark.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for program in ("claude", "codex", "dsh"):
+        stub = bin_dir / program
+        stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo stub && exit 0\necho "$@" > {outside}\nexit 1\n')
+        stub.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    monkeypatch.setenv("HOME", str(tmp_path))
     prefix = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(' '.join(sys.argv[3:]))",
               str(seen), "--"]
     monkeypatch.setattr(sandbox, "wrap", lambda spec, **kwargs: list(prefix))
@@ -132,7 +152,7 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
         from sapper.agents import deepseek
         import deepseek_harness_runtime
         monkeypatch.setattr(deepseek, "_read_key", lambda path: "dummy-key")
-        monkeypatch.setattr(deepseek_harness_runtime, "resolve_bundled_launch_args", lambda: ["/bin/false"])
+        monkeypatch.setattr(deepseek_harness_runtime, "resolve_bundled_launch_args", lambda: [str(bin_dir / "dsh")])
     adapter = load(name)
     work, logs = tmp_path / "work", tmp_path / "run" / "agent"
     work.mkdir()
@@ -147,5 +167,5 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
         adapter.run(spec, stop)
     finally:
         timer.cancel()
-    assert seen.is_file(), f"{name} started its program outside sandbox.wrap"
-    assert re.search(r"\S", seen.read_text())
+    assert seen.is_file() and not outside.exists(), f"{name} started its program outside sandbox.wrap"
+    assert str(bin_dir / ("dsh" if name == "deepseek" else name)) in seen.read_text()

@@ -37,12 +37,18 @@ FLAG_PATTERNS = {
     "web search": re.compile(r"^\s*(WebSearch|WebFetch|web_search|web\.run)\b|web_run|search_service", re.I),
     # Any MCP tool: Codex's "mcp <server>/<tool>" (e.g. codex_apps/search_service.web_run), Claude's "mcp__<server>__<tool>".
     "mcp tool": re.compile(r"^\s*mcp(\s|__)", re.I),
-    # Each harness's own login or key files (INFO.credentials), then the rest.
-    "credentials or checker files": re.compile("|".join(
-        [p for h in registry.harnesses() for p in h.credentials]
-        + [r"\.config/(sapper|gh|agent-hardness)\b|auth\.json|\.ssh/|\.aws/|\.netrc|\.git-credentials"
-           r"|checker(-admin)?\.env|\.key\b"]), re.I),
 }
+CREDENTIALS = "credentials or checker files"
+OTHER_CREDENTIALS = (r"\.config/(sapper|gh|agent-hardness)\b|auth\.json|\.ssh/|\.aws/|\.netrc|\.git-credentials"
+                     r"|checker(-admin)?\.env|\.key\b")
+
+
+def credentials_pattern() -> re.Pattern:
+    """Each known harness's own login or key files (``INFO.credentials``), then the rest."""
+    return re.compile("|".join([p for h in registry.harnesses() for p in h.credentials] + [OTHER_CREDENTIALS]), re.I)
+
+
+FLAG_PATTERNS[CREDENTIALS] = credentials_pattern()
 REVIEW_PATTERNS = {
     "search from /": re.compile(r"\bfind\s+/(\s|$)|\bgrep\s+-\w*[rR]\w*\b.*\s/(\s|$)|\blocate\b"),
     "home folder": re.compile(r"(^|[\s'\"=:])~(/|\s|$)|/home/|\$HOME\b"),
@@ -148,6 +154,7 @@ def audit(commands: list[str], *, workdir: str, allowed_paths: tuple[str, ...] =
     hosts = {"localhost", "127.0.0.1", *PACKAGE_HOSTS, *(h for h in allowed_hosts if h)}
     own_outputs = [re.compile(re.escape(p) + r"(?=/|\s|['\"]|$)(?![^\s'\"]*/\.\.)") for p in
                    (claude_tool_results(workdir, home) if home else ())]
+    patterns = {**FLAG_PATTERNS, CREDENTIALS: credentials_pattern()}  # a harness registered since import counts
     for index, command in enumerate(commands):
         def hit(bucket, reason):
             bucket.append({"index": index, "reason": reason, "command": command[:500]})
@@ -156,7 +163,7 @@ def audit(commands: list[str], *, workdir: str, allowed_paths: tuple[str, ...] =
         for pattern in own_outputs:
             scan = pattern.sub("<own tool output>", scan)
         kit_call = bool(allowed_mcp) and kit_mcp_call(command, allowed_mcp)
-        for reason, pattern in FLAG_PATTERNS.items():
+        for reason, pattern in patterns.items():
             if pattern.search(scan) and not (kit_call and reason == "mcp tool"):
                 hit(online if internet and reason in INTERNET_FLAGS else flagged, reason)
         for path in DATA_PATH.findall(command):
