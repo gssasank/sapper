@@ -2969,7 +2969,8 @@ class Controller:
             self._ledger("cooldown", agent=agent, until=until, challenge=cid)
             with self.lock:
                 self.cooldowns[agent] = {"until": until, "since": self.clock(), "challenge": cid}
-        if self._blocks_vendor(turn, lane, facts):  # B2: never back to this vendor on this challenge (also in the line)
+        blocks = facts["blocks_vendor"] if "blocks_vendor" in facts else self._blocks_vendor(turn, lane, facts)
+        if blocks:  # B2: never back to this vendor on this challenge (the value written in attempt_ended)
             with self.lock:
                 new = agent not in self.vendor_blocked.setdefault(cid, set())
                 self.vendor_blocked[cid].add(agent)
@@ -3234,9 +3235,9 @@ class Controller:
             self._settle_stop(cid, attempt_id)  # a stop that raced a correct flag is decided as solved
         facts = self._facts(cid, record, stop)
         decision, notes = self._choose(turn, lane_name, facts)
+        facts["blocks_vendor"] = self._blocks_vendor(turn, lane_name, facts)  # decided once: the line and _apply
         self._ledger("attempt_ended", attempt_id=attempt_id, challenge=cid, lane=lane_name, agent=agent,
-                     owner_stopped=stop == "owner_stopped", decision=self._decision_line(decision),
-                     blocks_vendor=self._blocks_vendor(turn, lane_name, facts), **facts)
+                     owner_stopped=stop == "owner_stopped", decision=self._decision_line(decision), **facts)
         with self.lock:
             turn.decision = self._decision_line(decision)
         end_reason, refused = facts["end_reason"], facts["refused"]
