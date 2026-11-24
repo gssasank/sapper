@@ -4606,7 +4606,7 @@ def test_digest_shows_solved_running_and_waiting_on_one_screen_redacted(env):
     lines = text.splitlines()
     assert lines[0].startswith(f"{EVENT} at ") and "queue running" in lines[0] and "provider block: switch" in lines[0]
     assert "Solved 1 of 2: done-one (" in text and "Running busy-one on cc1-medium" in text
-    assert "nmap -p- target" in text and FLAG not in text and "HTB{••••}" in text
+    assert "nmap -p- target" in text and FLAG not in text and "echo [redacted]" in text  # a known flag: redacted
     assert not any(w in text.lower() for w in ("mythos", "opus", "cyber"))
     assert "Waiting for you:" in lines[-1]
     data = reply["data"]
