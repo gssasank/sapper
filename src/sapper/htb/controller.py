@@ -463,6 +463,7 @@ class Controller:
         self._owner_go: set[str] = set()            # challenges the owner started while the start gate was closed
         self.held: dict[str, str | None] = {}       # the owner's `hold` (ledger): challenge -> reason
         self.team_solved: dict[str, float] = {}     # challenge -> when HTB's team solves first listed it (ledger)
+        self._team_htb: dict[str, float] = {}       # HTB id -> when a team solves reply first listed it (this run)
         try:
             self.redactor = Redactor()
             install_redaction(self.redactor)
@@ -2160,8 +2161,9 @@ class Controller:
                                              description=remote.description or "", htb_id=remote.htb_id, source="htb",
                                              has_container=bool(remote.has_container), points=remote.points,
                                              solves=remote.solves)
-                    if solved is not None and str(remote.htb_id) in {str(x) for x in solved}:
-                        self._note_team_solves([remote.htb_id], seen_at)  # imported already solved: never queued
+                    seen = self._team_htb.get(str(remote.htb_id))  # any import's reply that listed it
+                    if seen is not None:
+                        self._note_team_solves([remote.htb_id], seen)  # imported already solved: never queued
                 if difficulty is not None:
                     self.store.update_challenge(cid, htb_difficulty=difficulty)
                 self._refresh_difficulty(cid)
@@ -2262,6 +2264,9 @@ class Controller:
         counts as solved from then on (``Gate.is_solved``): the queue skips it, a running turn on it stops."""
         wanted = {str(x) for x in htb_ids}
         seen = self.clock() if seen_at is None else seen_at  # when the reply arrived
+        with self.lock:  # an import that adds one of these rows later records its solve from here
+            for htb_id in wanted:
+                self._team_htb.setdefault(htb_id, seen)
         new = []
         for item in self.store.challenges():
             htb_id = item.get("htb_id")
@@ -2291,8 +2296,7 @@ class Controller:
             if not isinstance(error, ReplyMismatch):  # a mismatch is logged once per text (_note_reply_mismatches)
                 self._event("htb_error", text=f"team solves (category names): {error}", method="team_solves")
             return None, None
-        seen_at = self.clock()
-        self._note_team_solves(solved, seen_at)  # the rows that exist already, before anything else
+        seen_at = self.clock()  # the solve time is the reply's; it is recorded after the categories (below)
         ids = dict(getattr(solved, "categories", {}) or {})
         challenges = {}
         for htb_id, (category_id, name) in (getattr(solved, "named", {}) or {}).items():
@@ -2301,6 +2305,7 @@ class Controller:
                 if category_id is not None:
                     ids.setdefault(category_id, name)
         self._learn(ids, challenges, "team solves")
+        self._note_team_solves(solved, seen_at)  # the rows that exist already, with the time the reply arrived
         return solved, seen_at
 
     def learn_from_all_solves(self, solves: list) -> None:
