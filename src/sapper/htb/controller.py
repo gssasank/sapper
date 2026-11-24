@@ -3430,10 +3430,10 @@ class Controller:
         if not path.is_absolute() or path.suffix != ".toml":
             raise Refused("file must be an absolute path to a .toml settings file")
         try:
-            regular = stat.S_ISREG(os.stat(path).st_mode)  # never a FIFO or a device: a read could block
+            info = os.stat(path)
         except OSError as error:
             raise Refused(f"{path.name} cannot be read: {type(error).__name__}") from None
-        if not regular or os.stat(path).st_size > MAX_LINE:
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_LINE:  # never a FIFO or a device: a read could block
             raise Refused(f"{path.name} is not a regular settings file")
         try:
             checked = config.load(path)
