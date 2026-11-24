@@ -171,5 +171,6 @@ def test_no_answer_after_close_on_a_kept_alive_connection():
         assert conn.getresponse().read() and len(ep.requests) == 1
     conn.request("POST", url.path + "/chat/completions", json.dumps(request(stream=False)),
                  {"Content-Type": "application/json"})
-    assert conn.getresponse().status == 503 and len(ep.requests) == 1
+    late = conn.getresponse()
+    assert late.status == 503 and late.getheader("Connection") == "close" and len(ep.requests) == 1
     conn.close()
