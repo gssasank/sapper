@@ -484,10 +484,11 @@ def _guard_key(record: dict, result: AttemptResult | None, launched: str, accoun
         pass
     seen: bool | None = False
     for key in keys:
-        if result is not None:
-            result = dataclasses.replace(result, **{f.name: accounts.redact(getattr(result, f.name), key)
-                                                    for f in dataclasses.fields(result)
-                                                    if isinstance(getattr(result, f.name), (str, list, dict))})
+        if result is not None:  # commands are parsed by the audit and egress after this: a URL-safe placeholder
+            result = dataclasses.replace(result, **{
+                f.name: accounts.redact(getattr(result, f.name), key,
+                                        accounts.REDACTED_IN_COMMAND if f.name == "commands" else accounts.REDACTED)
+                for f in dataclasses.fields(result) if isinstance(getattr(result, f.name), (str, list, dict))})
         found = accounts.search(key, folders)
         seen = True if found or seen is True else (None if found is None or seen is None else False)
     record["key_seen"] = seen

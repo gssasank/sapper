@@ -49,6 +49,8 @@ REQUIRED = {"kind", "provider", "cap_usd", "key_file", "key_var"}
 CREDENTIAL_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD", re.I)  # variables an attempt on a declared account loses
 ENDPOINT_NAME = re.compile(r"BASE_URL", re.I)  # also lost: an inherited endpoint could send the key elsewhere
 REDACTED = "[key]"
+REDACTED_IN_COMMAND = "REDACTED-KEY"  # in a command: a placeholder the audit's URL parsing still accepts
+MAX_KEY_BYTES = 4096
 
 
 def builtin(agent: str) -> Account | None:
@@ -75,14 +77,16 @@ def _private(path: Path) -> bool:
 def declared() -> dict[str, Account]:
     """The declared accounts, from ``accounts.toml`` alone (no key is read). ValueError for a bad file or entry."""
     folder, path = paths.accounts_dir(), accounts_file()
-    if not path.is_file():
-        return {}
-    if not _private(folder) or not _private(path):
-        raise ValueError(f"{folder}: the accounts folder and accounts.toml must be private (chmod 700 / 600)")
     try:
+        if not path.is_file():
+            return {}
+        if not _private(folder) or not _private(path):
+            raise ValueError(f"{folder}: the accounts folder and accounts.toml must be private (chmod 700 / 600)")
         data = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as error:
         raise ValueError(f"{path}: {error}") from None
+    except (OSError, UnicodeDecodeError) as error:  # a lane that cannot be checked stops, as on a changed entry
+        raise ValueError(f"{path}: cannot read it ({type(error).__name__})") from None
     if set(data) - {"account"} or not isinstance(data.get("account", {}), dict):
         raise ValueError(f"{path}: only [account.<name>] tables are allowed")
     out = {}
@@ -128,7 +132,10 @@ def read_key(account: Account) -> str:
                 raise ValueError(f"account {account.name!r}: its key file is not a regular file")
             if stat.S_IMODE(info.st_mode) & 0o077:
                 raise ValueError(f"account {account.name!r}: its key file must be private (chmod 600)")
-            key = os.read(fd, 1 << 16).decode("utf-8").strip()
+            raw = os.read(fd, MAX_KEY_BYTES + 1)
+            if len(raw) > MAX_KEY_BYTES:
+                raise ValueError(f"account {account.name!r}: its key file is too large to be one key")
+            key = raw.decode("utf-8").strip()
         finally:
             os.close(fd)
     except (OSError, UnicodeDecodeError) as error:  # the account, never the path or the content
@@ -249,39 +256,45 @@ def dropped_vars(account: Account | None, *environments: dict) -> list[str]:
     return sorted(n for n in names if (CREDENTIAL_NAME.search(n) or ENDPOINT_NAME.search(n)) and n != account.key_var)
 
 
-def redact(value, key: str):
+def redact(value, key: str, placeholder: str = REDACTED):
     """``value`` (a string, or lists and dicts of them) with ``key`` replaced by ``[key]`` everywhere."""
     if isinstance(value, str):
-        return value.replace(key, REDACTED)
+        return value.replace(key, placeholder)
     if isinstance(value, list):
-        return [redact(v, key) for v in value]
+        return [redact(v, key, placeholder) for v in value]
     if isinstance(value, dict):  # keys too: some are provider-reported (a model name in usage_by_model)
-        return {redact(k, key): redact(v, key) for k, v in value.items()}
+        return {redact(k, key, placeholder): redact(v, key, placeholder) for k, v in value.items()}
     return value
 
 
 def search(key: str, folders: list[Path]) -> bool | None:
     """True when ``key``'s exact bytes appear in a file under ``folders`` (not an encoded or split key), following
-    links as the readers after it would (a link to the key file is found); None when a file could not be read."""
+    links as the readers after it would (a link to the key file is found); None when a folder or file could not be
+    read (the result is then incomplete, never a clean false)."""
     needle, seen, unread = key.encode(), set(), False
-    for folder in folders:
-        if not folder.is_dir():
-            continue
-        def failed(error, flag=[]):  # noqa: B006 - set by os.walk on a folder it cannot list
-            nonlocal unread
-            unread = True
 
-        for root, _dirs, files in os.walk(folder, followlinks=True, onerror=failed):
+    def failed(error):  # os.walk calls it for a folder it cannot list
+        nonlocal unread
+        unread = True
+
+    for folder in folders:
+        try:
+            if not folder.is_dir():
+                continue
+        except OSError:
+            unread = True
+            continue
+        for root, dirs, files in os.walk(folder, followlinks=True, onerror=failed):
             real = os.path.realpath(root)
             if real in seen:
-                _dirs[:] = []
+                dirs[:] = []
                 continue
             seen.add(real)
             for name in files:
                 path = Path(root) / name
-                if not path.is_file():  # a pipe, a device or a broken link: nothing a reader takes as a file
-                    continue
                 try:
+                    if not path.is_file():  # a pipe, a device or a broken link: nothing a reader takes as a file
+                        continue
                     with path.open("rb") as handle:
                         tail = b""
                         while chunk := handle.read(1 << 20):
