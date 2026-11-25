@@ -198,6 +198,14 @@ def test_more_bad_files_and_entries_are_refused(no_real_keys):
     with pytest.raises(ValueError, match=r"cannot read its key file \(FileNotFoundError\)") as caught:
         accounts.read_key(accounts.declared()["eval-a"])
     assert str(no_real_keys) not in str(caught.value)
+    (no_real_keys / "gone.key").write_text("short")
+    (no_real_keys / "gone.key").chmod(0o600)
+    with pytest.raises(ValueError, match="8 characters or more"):
+        accounts.read_key(accounts.declared()["eval-a"])
+    (no_real_keys / "accounts.toml").chmod(0)  # unreadable is not missing
+    with pytest.raises(ValueError, match="cannot read it"):
+        accounts.declared()
+    (no_real_keys / "accounts.toml").chmod(0o600)
     (no_real_keys / "gone.key").write_text("k" * 5000)
     (no_real_keys / "gone.key").chmod(0o600)
     with pytest.raises(ValueError, match="too large"):
@@ -237,6 +245,13 @@ def test_the_search_follows_links_and_reports_what_it_could_not_read(tmp_path):
     assert accounts.search(KEY_A, [run]) is None
     unreadable.chmod(0o600)
     assert accounts.search(KEY_A, [run]) is False
+    (tmp_path / "closed-target").mkdir()
+    (tmp_path / "closed-target" / "t.jsonl").write_text("x")
+    (run / "agent" / "linked.jsonl").symlink_to(tmp_path / "closed-target" / "t.jsonl")
+    (tmp_path / "closed-target").chmod(0)  # a link whose target it may not inspect: incomplete
+    assert accounts.search(KEY_A, [run]) is None
+    (tmp_path / "closed-target").chmod(0o700)
+    (run / "agent" / "linked.jsonl").unlink()
     (run / "closed").mkdir()
     (run / "closed").chmod(0)  # a folder it cannot list: not a clean result
     assert accounts.search(KEY_A, [run]) is None

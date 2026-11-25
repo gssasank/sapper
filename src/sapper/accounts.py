@@ -78,7 +78,10 @@ def declared() -> dict[str, Account]:
     """The declared accounts, from ``accounts.toml`` alone (no key is read). ValueError for a bad file or entry."""
     folder, path = paths.accounts_dir(), accounts_file()
     try:
-        if not path.is_file():
+        try:
+            if not stat.S_ISREG(path.stat().st_mode):
+                raise ValueError(f"{path}: not a regular file")
+        except FileNotFoundError:
             return {}
         if not _private(folder) or not _private(path):
             raise ValueError(f"{folder}: the accounts folder and accounts.toml must be private (chmod 700 / 600)")
@@ -132,7 +135,9 @@ def read_key(account: Account) -> str:
                 raise ValueError(f"account {account.name!r}: its key file is not a regular file")
             if stat.S_IMODE(info.st_mode) & 0o077:
                 raise ValueError(f"account {account.name!r}: its key file must be private (chmod 600)")
-            raw = os.read(fd, MAX_KEY_BYTES + 1)
+            raw = b""
+            while len(raw) <= MAX_KEY_BYTES and (chunk := os.read(fd, MAX_KEY_BYTES + 1 - len(raw))):
+                raw += chunk
             if len(raw) > MAX_KEY_BYTES:
                 raise ValueError(f"account {account.name!r}: its key file is too large to be one key")
             key = raw.decode("utf-8").strip()
@@ -140,8 +145,8 @@ def read_key(account: Account) -> str:
             os.close(fd)
     except (OSError, UnicodeDecodeError) as error:  # the account, never the path or the content
         raise ValueError(f"account {account.name!r}: cannot read its key file ({type(error).__name__})") from None
-    if not key or "\n" in key:
-        raise ValueError(f"account {account.name!r}: its key file must hold one key")
+    if len(key) < 8 or "\n" in key or key in REDACTED or key in REDACTED_IN_COMMAND:
+        raise ValueError(f"account {account.name!r}: its key file must hold one key of 8 characters or more")
     return key
 
 
@@ -279,8 +284,10 @@ def search(key: str, folders: list[Path]) -> bool | None:
 
     for folder in folders:
         try:
-            if not folder.is_dir():
+            if not stat.S_ISDIR(folder.stat().st_mode):
                 continue
+        except FileNotFoundError:
+            continue
         except OSError:
             unread = True
             continue
@@ -293,7 +300,11 @@ def search(key: str, folders: list[Path]) -> bool | None:
             for name in files:
                 path = Path(root) / name
                 try:
-                    if not path.is_file():  # a pipe, a device or a broken link: nothing a reader takes as a file
+                    try:
+                        mode = path.stat().st_mode  # follows a link, as a reader would
+                    except FileNotFoundError:  # a broken link: nothing a reader can open
+                        continue
+                    if not stat.S_ISREG(mode):  # a pipe or a device: nothing a reader takes as a file
                         continue
                     with path.open("rb") as handle:
                         tail = b""
