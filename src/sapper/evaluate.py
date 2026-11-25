@@ -155,6 +155,10 @@ def load_lanes(path: Path = LANES_FILE, event: bool | None = None) -> dict[str, 
         kit = lane.get("kit")
         if kit is not None and (not isinstance(kit, str) or not kits.NAME_RE.fullmatch(kit) or variant):
             raise ValueError(f"{path}: lane {lane['name']!r} has a bad kit {kit!r} (a kit lane takes no prompt variant)")
+        info = registry.get(lane["agent"])
+        if kit not in (None, kits.CONTROL) and info is not None and info.mcp_names is None and info.name != "fake" \
+                and kits.load(kit).mcp:  # the fake agent runs a kit's wrappers and ignores its server (tests)
+            raise ValueError(f"{path}: lane {lane['name']!r}: {lane['agent']} takes no MCP server; kit {kit} has one")
         if lane.get("card_only") not in (None, False, True) or (lane.get("card_only") and kit in (None, kits.CONTROL)):
             raise ValueError(f"{path}: lane {lane['name']!r}: card_only needs a kit other than K0")
     return dict(sorted(lanes.items(), key=lambda item: item[1]["order"]))

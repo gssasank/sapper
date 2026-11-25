@@ -84,7 +84,8 @@ def masks() -> list[str]:
     return argv + ["--unsetenv", "WSL_INTEROP"]
 
 
-def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Path, ...] = ()) -> list[str]:
+def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Path, ...] = (),
+         data: tuple[tuple[int, str], ...] = ()) -> list[str]:
     """The ``bwrap`` argv to put in front of a vendor CLI's argv.
 
     ``read_only``: extra paths the CLI needs from inside the data folder (DeepSeek's
@@ -118,6 +119,8 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
         argv += ["--tmpfs", str(path)]
     for socket in sorted({str(Path(s).resolve()) for s in DOCKER_SOCKETS if Path(s).exists()}):
         argv += ["--ro-bind", "/dev/null", socket]
+    for fd, dest in data:  # a file made inside the view only, from a descriptor the caller passes (Pi's key)
+        argv += ["--ro-bind-data", str(fd), dest]
     folder = paths.accounts_dir().resolve()
     if folder.is_dir():  # last, so no bind above can show it again, at its real path (usually in ~/.config/sapper)
         argv += ["--tmpfs", str(folder)]

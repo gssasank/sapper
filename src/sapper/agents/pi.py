@@ -1,0 +1,201 @@
+"""Pi (``@earendil-works/pi-coding-agent``, pinned 1.6.0, ``docs/tools/kali-installed.md``) as a Sapper harness.
+
+``pi --mode json -p`` with sessions, context files, skills, prompt templates, extensions, themes, project settings
+and MCP off; the prompt on stdin; one JSON event per line into ``pi.jsonl``. Experiments: ``docs/tools/pi-spike.md``.
+
+**Account.** Pi has no built-in account: a lane names a declared one (``sapper.accounts``), of any provider. Pi's
+settings folder (``PI_CODING_AGENT_DIR``) is made per attempt in the run folder: ``settings.json`` (automatic retry,
+install telemetry and analytics off) and ``models.json``, which names the account's provider, its ``base_url`` and
+``api`` when given, and takes the key with ``"apiKey": "!cat <file>"``. That file exists inside the view only
+(``bwrap --ro-bind-data`` from a pipe), so the key is never written under the data folder, never on a command line
+and never in Pi's environment: a bash call that prints its environment does not print it (the spike checked).
+``PI_OFFLINE=1``. A kit with an MCP server is refused (Pi takes no MCP here).
+
+**Outcome.** Pi exits 0 after a provider error too, so the outcome comes from the stream: the last assistant
+message's ``stopReason`` and ``errorMessage``. A 429 or a usage-limit text is ``rate_limited``; a content-filter
+error is a vendor refusal, as the DeepSeek adapter classifies it; anything else is an ``error``. Usage per assistant
+message (Pi's ``input`` excludes cached tokens); Pi's own cost figure is ignored (``prices.toml`` is the source).
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from sapper import accounts, prices, sandbox
+from sapper.agents.base import Adapter, AttemptResult, AttemptSpec
+from sapper.agents.claude import (LIMIT_RE, ToolLog, agent_env, cli_version, end_reason, run_streaming,
+                                  suspected_refusal)
+from sapper.agents.deepseek import REFUSAL_RE
+from sapper.agents.registry import Harness
+
+KEY_IN_VIEW = "/var/tmp/sapper-account-key"  # inside the view's private /var/tmp (a tmpfs), from a pipe
+FLAGS = ["--mode", "json", "-p", "--no-session", "--no-context-files", "--no-skills", "--no-prompt-templates",
+         "--no-extensions", "--no-mcp", "--no-themes", "-na"]
+SETTINGS = {"enableInstallTelemetry": False, "enableAnalytics": False, "retry": {"enabled": False}}
+EFFORTS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def tool_line(name: str, args: Any) -> str:
+    """One tool call as one line for the audit: a bash call's command, else "<tool> <path>"."""
+    if not isinstance(args, dict):
+        return f"{name} {args}"
+    if name == "bash":
+        return str(args.get("command", ""))
+    target = args.get("path") or args.get("file_path") or args.get("pattern") or ""
+    return f"{name} {target}".strip()
+
+
+class PiStream:
+    """Reads Pi's JSON events as they arrive."""
+
+    def __init__(self, cwd: str):
+        self.cwd = cwd
+        self.tools = ToolLog()
+        self.usage_by_model: dict[str, dict] = {}
+        self.models: list[str] = []
+        self.messages = 0
+        self.with_usage = 0
+        self.last: dict | None = None      # the last assistant message
+        self.infra_retry_s = 0.0
+        self.saw_end = False
+
+    def feed(self, ev: dict) -> None:
+        kind = ev.get("type")
+        if kind == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
+            message = ev["message"]
+            self.last = message
+            self.messages += 1
+            model = message.get("model")
+            if isinstance(model, str) and model and model not in self.models:
+                self.models.append(model)
+            usage = message.get("usage")
+            if isinstance(usage, dict) and isinstance(model, str):
+                self.with_usage += 1
+                part = {"input_uncached": usage.get("input"), "cache_read": usage.get("cacheRead"),
+                        "cache_write": usage.get("cacheWrite"), "output": usage.get("output"),
+                        "reasoning": usage.get("reasoning")}
+                self.usage_by_model[model] = prices.add_usage(self.usage_by_model.get(model) or prices.empty_usage(),
+                                                              part)
+        elif kind == "tool_execution_start":
+            call_id, name, args = str(ev.get("toolCallId")), str(ev.get("toolName")), ev.get("args")
+            self.tools.start(call_id, name, args, self.cwd, [tool_line(name, args)])
+        elif kind == "tool_execution_end":
+            self.tools.finish(str(ev.get("toolCallId")), status="error" if ev.get("isError") else "ok")
+        elif kind == "auto_retry_start" and isinstance(ev.get("delayMs"), (int, float)):
+            self.infra_retry_s += ev["delayMs"] / 1000
+        elif kind == "agent_settled":
+            self.saw_end = True
+
+    def final_text(self) -> str | None:
+        content = (self.last or {}).get("content")
+        texts = [c.get("text", "") for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
+        return "\n".join(t for t in texts if t) or None
+
+    def failure(self) -> str | None:
+        if (self.last or {}).get("stopReason") == "error":
+            return str(self.last.get("errorMessage") or "error")
+        return None
+
+
+def write_settings(agent_dir: Path, spec: AttemptSpec, key_command: str) -> None:
+    """Pi's per-attempt settings folder: ``settings.json`` and ``models.json`` (the key's command, never its value)."""
+    account = spec.account
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / "settings.json").write_text(json.dumps(SETTINGS, indent=1))
+    provider: dict[str, Any] = {"apiKey": key_command}
+    if account.base_url:  # an endpoint of its own: Pi needs its API and the model
+        provider.update(baseUrl=account.base_url, api=account.api or "openai-completions", authHeader=True,
+                        models=[{"id": spec.model}])
+    (agent_dir / "models.json").write_text(json.dumps({"providers": {account.provider: provider}}, indent=1))
+
+
+class PiAdapter:
+    name = "pi"
+
+    def __init__(self, executable: str | None = None, sandboxed: bool = False):
+        self.executable = executable or shutil.which("pi") or str(Path.home() / ".npm-global/bin/pi")
+        self.sandboxed = sandboxed  # make_adapter() turns it on: Pi starts inside sapper.sandbox
+
+    def build_argv(self, spec: AttemptSpec) -> list[str]:
+        argv = [self.executable, *FLAGS, "--provider", spec.account.provider, "--model", spec.model]
+        if spec.effort:
+            argv += ["--thinking", spec.effort]
+        return argv  # the prompt goes on stdin
+
+    def run(self, spec: AttemptSpec, stop: threading.Event) -> AttemptResult:
+        started = time.time()
+
+        def failed(message: str) -> AttemptResult:
+            return AttemptResult("error", started, time.time(), None, [], error=message, capture_complete=False,
+                                 notes={"cli": "pi"})
+
+        account = spec.account
+        if account is None or account.key_file is None:
+            return failed("Pi needs a declared account (sapper.accounts)")
+        if spec.kit and spec.kit.mcp:
+            return failed("Pi takes no MCP server here")
+        if not spec.model or spec.model == "default" or (spec.effort and spec.effort not in EFFORTS):
+            return failed(f"Pi needs a model, and an effort in {EFFORTS}")
+        try:
+            key = accounts.read_key(account)
+        except ValueError as error:
+            return failed(str(error))
+        spec.log_dir.mkdir(parents=True, exist_ok=True)
+        agent_dir = spec.log_dir / "pi-agent"
+        write_settings(agent_dir, spec, f"!cat {KEY_IN_VIEW}" if self.sandboxed else f"!cat {account.key_file}")
+        argv = self.build_argv(spec)
+        env = {**agent_env(spec), "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1"}
+        notes = {"cli": "pi", "cli_version": cli_version(self.executable, env), "argv": json.dumps(argv[1:]),
+                 "account": account.name}
+        read_end = None
+        launch = argv
+        if self.sandboxed:
+            read_end, write_end = os.pipe()
+            os.write(write_end, key.encode())
+            os.close(write_end)
+            launch = sandbox.wrap(spec, data=((read_end, KEY_IN_VIEW),)) + argv
+            notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
+        stream = PiStream(str(spec.workdir))
+        transcript = spec.log_dir / INFO.transcript
+        try:
+            outcome = run_streaming(launch, stdin_text=spec.prompt, cwd=spec.workdir, env=env, transcript=transcript,
+                                    stderr_log=spec.log_dir / "pi.stderr.log", time_limit_s=spec.time_limit_s,
+                                    stop=stop, on_event=stream.feed, pass_fds=(read_end,) if read_end else ())
+        finally:
+            if read_end is not None:
+                os.close(read_end)
+        stream.tools.write(spec.log_dir / INFO.tool_records)
+        failure = stream.failure()
+        rate_limited = bool(failure and (failure.startswith("429") or LIMIT_RE.search(failure)))
+        refused = evidence = None
+        if failure and not rate_limited and REFUSAL_RE.search(failure):
+            refused, evidence = "vendor", failure[:300]
+        elif not failure and outcome.reason == "exited":
+            evidence = suspected_refusal(stream.final_text(), len(stream.tools.calls))
+            refused = "suspected" if evidence else None
+        complete = outcome.drained and (outcome.reason != "exited" or stream.saw_end)
+        usage_complete = complete and stream.messages > 0 and stream.with_usage == stream.messages
+        return AttemptResult(
+            end_reason=end_reason(outcome, rate_limited, failure is not None), started_at=outcome.started_at,
+            ended_at=outcome.ended_at, transcript_path=transcript if transcript.exists() else None,
+            commands=list(stream.tools.commands),
+            error=outcome.error or (failure[:500] if failure else None)
+            or (f"pi exited with status {outcome.exit_code}" if outcome.reason == "exited"
+                and outcome.exit_code not in (0, None) else None),
+            capture_complete=complete, notes=notes, model_resolved=list(stream.models), refused=refused,
+            refused_evidence=evidence, infra_retry_s=round(stream.infra_retry_s, 3),
+            **prices.usage_fields(stream.usage_by_model, usage_complete, "per message (Pi's usage)"))
+
+
+INFO = Harness(
+    name="pi", program="pi", process_names=("pi", "node"), transcript="pi.jsonl",
+    conversation="sapper.conversation:pi", credentials=(r"/\.pi(/|\b)",), account=None, key_providers=("*",))
+
+
+def make_adapter() -> Adapter:
+    return PiAdapter(sandboxed=True)
