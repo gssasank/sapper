@@ -103,7 +103,9 @@ class PiStream:
             self.last = message
             self.messages += 1
             model = message.get("model")  # the id asked for: usage and its price row are keyed by it
-            answered = message.get("responseModel") or model  # Pi sets responseModel only when the provider differs
+            # The provider's model: responseModel when Pi reports one (only when it differs from the id asked for),
+            # else that id, but only for a message the provider answered (not Pi's placeholder on a refused request).
+            answered = message.get("responseModel") or (model if not placeholder_usage(message) else None)
             if isinstance(answered, str) and answered and answered not in self.models:
                 self.models.append(answered)
             if isinstance(message.get("thinkingLevel"), str):
@@ -151,8 +153,8 @@ def write_settings(agent_dir: Path, spec: AttemptSpec, key_command: str) -> None
     provider: dict[str, Any] = {"apiKey": key_command}
     if account.base_url:  # an endpoint of its own: Pi needs its API and the model
         provider.update(baseUrl=account.base_url, api=account.api or "openai-completions", authHeader=True,
-                        models=[{"id": spec.model, **({"reasoning": True} if spec.effort and spec.effort != "off"
-                                                      else {})}])  # without it Pi lowers any effort to off
+                        # reasoning: without it Pi lowers any effort to off, and sends no "disabled" for off
+                        models=[{"id": spec.model, **({"reasoning": True} if spec.effort else {})}])
     (agent_dir / "models.json").write_text(json.dumps({"providers": {account.provider: provider}}, indent=1))
 
 
@@ -183,6 +185,8 @@ class PiAdapter:
             return failed("Pi takes no MCP server here")
         if not self.sandboxed:  # its key file exists only inside the view
             return failed("Pi runs only inside the sandbox")
+        if account.base_url and spec.effort in ("xhigh", "max"):  # Pi clamps them to high on a model row of ours
+            return failed(f"Pi runs an endpoint of its own at most at effort high, not {spec.effort}")
         if not spec.model or spec.model == "default" or (spec.effort and spec.effort not in EFFORTS):
             return failed(f"Pi needs a model, and an effort in {EFFORTS}")
         try:
@@ -225,15 +229,17 @@ class PiAdapter:
                                          len(stream.tools.calls))
             refused = "suspected" if evidence else None
         other = sorted(stream.efforts - {spec.effort}) if spec.effort else []
-        if other and not failure:  # the lane's effort not applied: not the setting the lane names
+        end = end_reason(outcome, rate_limited, failure is not None)
+        if other:  # the lane's effort not applied: not the setting the lane names, whatever else happened
             failure = f"Pi ran at thinking {', '.join(other)}, not the lane's {spec.effort}"
+            end, refused, evidence = "error", None, None
         complete = outcome.drained and (outcome.reason != "exited" or stream.saw_end)
         usage_complete = complete and stream.usage_known()
         return AttemptResult(
-            end_reason=end_reason(outcome, rate_limited, failure is not None), started_at=outcome.started_at,
+            end_reason=end, started_at=outcome.started_at,
             ended_at=outcome.ended_at, transcript_path=transcript if transcript.exists() else None,
             commands=list(stream.tools.commands),
-            error=outcome.error or (failure[:500] if failure else None)
+            error=(failure[:500] if other else None) or outcome.error or (failure[:500] if failure else None)
             or (f"pi exited with status {outcome.exit_code}" if outcome.reason == "exited"
                 and outcome.exit_code not in (0, None) else None),
             capture_complete=complete, notes=notes, model_resolved=list(stream.models), refused=refused,
