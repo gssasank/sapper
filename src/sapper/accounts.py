@@ -55,7 +55,7 @@ ENDPOINT_NAME = re.compile(r"BASE_URL", re.I)  # also lost: an inherited endpoin
 REDACTED = "[key]"
 REDACTED_IN_COMMAND = "REDACTED-KEY"  # in a command: a placeholder the audit's URL parsing still accepts
 MAX_KEY_BYTES = 4096
-OUTSIDE_READ_BYTES = 256 << 20  # the most the search reads of a linked file outside the attempt's folders (a venv's python, a libc)
+OUTSIDE_READ_BYTES = 256 << 20  # the most read of a linked file outside the attempt's folders (a venv's python)
 
 
 def builtin(agent: str) -> Account | None:
