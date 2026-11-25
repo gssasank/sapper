@@ -24,7 +24,11 @@ the toolkit, the network), except:
   controller checkout (the repository this code runs from) shown read-only, also when it lies under
   ``~/.t3``. An evaluation attempt does not need it: its kit and DeepSeek's runtime have their own binds;
 - the set's check-token file (``spec.check_token``, the only file ``sapper-submit`` reads in
-  ``~/.config/sapper``) shown again read-only, on an attempt graded by the checker.
+  ``~/.config/sapper``) shown again read-only, on an attempt graded by the checker;
+- the declared accounts' folder (``paths.accounts_dir()``, resolved; usually inside ``~/.config/sapper``) hidden
+  last, after every bind, so nothing above can show it again;
+- on an attempt on a declared account (``sapper.accounts``), every variable whose name holds KEY, TOKEN,
+  SECRET or PASSWORD unset, except the account's own key variable, and every ``*BASE_URL``.
 
 The agent keeps its user id. Nothing here changes the prompt or the after-the-fact audit.
 """
@@ -36,7 +40,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import paths
+from . import accounts, paths
 from .agents.base import AttemptSpec
 
 BWRAP = "/usr/bin/bwrap"
@@ -114,6 +118,11 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
         argv += ["--tmpfs", str(path)]
     for socket in sorted({str(Path(s).resolve()) for s in DOCKER_SOCKETS if Path(s).exists()}):
         argv += ["--ro-bind", "/dev/null", socket]
+    folder = paths.accounts_dir().resolve()
+    if folder.is_dir():  # last, so no bind above can show it again, at its real path (usually in ~/.config/sapper)
+        argv += ["--tmpfs", str(folder)]
+    for name in accounts.dropped_vars(spec.account, os.environ, spec.env):  # a declared account: no other credential
+        argv += ["--unsetenv", name]
     return argv + ["--chdir", str(workdir), "--"]
 
 

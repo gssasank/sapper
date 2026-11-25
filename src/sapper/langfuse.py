@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import conversation, paths, submit
+from . import accounts, conversation, paths, submit
 
 ASCII_WHITESPACE = " \t\n\r\x0b\x0c"  # what the checker strips before hashing (checker/upload.py)
 BRACED = re.compile(r"\w{1,30}\{([^}]{1,300})\}")
@@ -452,6 +452,12 @@ def build_payload(run_dir: Path) -> dict:
     }
 
 
+def withheld(record: dict) -> bool:
+    """Never sent (Plan 015): an attempt whose account's key was found in its files (``key_seen``), and an attempt on
+    a declared account whose record does not say the search found nothing."""
+    return record.get("key_seen") is True or (accounts.is_declared(record) and record.get("key_seen") is not False)
+
+
 def find_attempts(target: str) -> list[Path]:
     """Attempt folders for an attempt folder, an eval folder, or an eval id under ``runs/<set>/``."""
     path = Path(target)
@@ -681,6 +687,9 @@ def export(target: str, *, settings: dict | None = None, span_exporter=None, ver
     for folder, record in records:
         if "solved" not in record:  # the runner writes ``solved`` last; anything without it is unfinished
             print(f"{folder.name}  skipped (not finished)")
+            continue
+        if withheld(record):
+            print(f"{folder.name}  skipped (its account's key is in its files, or that was not checked)")
             continue
         try:
             payload = clip(gate(precut(build_payload(folder)), hashes))

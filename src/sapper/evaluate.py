@@ -131,6 +131,11 @@ def load_lanes(path: Path = LANES_FILE, event: bool | None = None) -> dict[str, 
         unknown = set(lane) - known
         if unknown:
             raise ValueError(f"{path}: lane {lane['name']!r} has unknown keys {sorted(unknown)}")
+        bad_env = [name for name in lane.get("env") or {} if accounts.CREDENTIAL_NAME.search(name)
+                   or name in ("SAPPER_ACCOUNTS_DIR", "HOME")]
+        if bad_env:  # the freeze writes a lane's env into eval.json; HOME would move the folders the view hides
+            raise ValueError(f"{path}: lane {lane['name']!r}: env may not hold {sorted(bad_env)} (a credential, "
+                             "the accounts folder or the home folder)")
         try:
             accounts.for_lane(lane)
         except ValueError as error:
@@ -269,8 +274,8 @@ def code_dir(eval_dir: Path, frozen: dict) -> Path:
     return Path(amendments[-1]["code_dir"]) if amendments else eval_dir / "code"
 
 
-def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> None:
-    """Raise FreezeMismatch naming what changed since the evaluation was frozen."""
+def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> accounts.Account:
+    """Raise FreezeMismatch naming what changed since the evaluation was frozen; return the lane's account."""
     code = code_dir(eval_dir, frozen)
     if git(code, "status", "--porcelain"):
         raise FreezeMismatch("the frozen worktree has local changes")
@@ -282,14 +287,19 @@ def check_freeze(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> None:
         changed.append(f"{lane['agent']} CLI version")
     if challenge_freeze(frozen["set"], cid) != frozen["freeze"]["challenges"].get(cid):
         changed.append(f"prepared challenge {cid}")
-    account = accounts.for_lane(lane)
-    if "accounts" in frozen["freeze"] and frozen["freeze"]["accounts"].get(account.name) != accounts.freeze(account):
-        changed.append(f"account {account.name}")
+    try:
+        account = accounts.for_lane(lane)
+    except ValueError as error:  # an entry removed or broken since the freeze: the lane stops, the slot goes on
+        changed.append(f"account: {error}")
+    else:
+        if "accounts" in frozen["freeze"] and frozen["freeze"]["accounts"].get(account.name) != accounts.freeze(account):
+            changed.append(f"account {account.name}")
     kit = lane.get("kit")
     if kit and kit != kits.CONTROL and kits.kit_sha256(code / "tools" / kit) != frozen["freeze"]["kits"][kit]["sha256"]:
         changed.append(f"kit {kit}")
     if changed:
         raise FreezeMismatch("changed since the freeze: " + ", ".join(changed))
+    return account
 
 
 # ---------------------------------------------------------------- attempts on record
@@ -589,26 +599,33 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
                 if not containers_removed(eval_dir, name, cid, record):
                     return f"cleanup failed for {record['attempt_id']}"
                 return "done"
-        try:
-            check_freeze(eval_dir, frozen, lane, cid)
-        except FreezeMismatch as error:
+        wait_for_memory(eval_dir, name)
+        try:  # the account checked against the freeze is the one launched
+            account = check_freeze(eval_dir, frozen, lane, cid) or accounts.for_lane(lane)
+        except (FreezeMismatch, ValueError) as error:
             log_event(eval_dir, name, "freeze_mismatch", challenge=cid, reason=str(error))
             say(name, f"STOPPED: {error}")
             return f"freeze mismatch: {error}"
-        wait_for_memory(eval_dir, name)
         attempt_id = new_attempt_id(cid, name)
         log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id, **followup)
-        with Progress(name, cid):
+        with Progress(name, cid), _account_stops(eval_dir, name, cid) as stopped:
             record = run_attempt(
                 challenge=cid, agent=lane["agent"], model=lane["model"], effort=lane["effort"],
                 time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
-                account=accounts.for_lane(lane),
+                account=account,
                 extra={"eval_id": frozen["eval_id"], "lane": name, **followup}, cpuset=cpuset, attempt_id=attempt_id,
                 followup_prompt=step is not None, agent_env=FALLBACK_ENV if fallback else None,
                 prompt_variant=lane.get("prompt"),
                 **({"kit": lane.get("kit") or kits.CONTROL, "card_only": bool(lane.get("card_only"))}
                    if frozen["set"] == "tools" else {}),
             )
+        if stopped:
+            return f"freeze mismatch: {stopped[0]}"
+        if record.get("key_seen"):
+            log_event(eval_dir, name, "key_seen", challenge=cid, attempt_id=attempt_id)
+            say(name, f"{cid}: the key of account {record['account']['name']} is in the attempt's files; replace it")
+        elif "key_seen" in record and record["key_seen"] is None:  # not sent to tracing; worth a look
+            log_event(eval_dir, name, "key_search_incomplete", challenge=cid, attempt_id=attempt_id)
         if record.get("interrupted"):
             log_event(eval_dir, name, "interrupted", challenge=cid, attempt_id=attempt_id)
             raise KeyboardInterrupt
@@ -876,6 +893,19 @@ def baseline_refusals(eval_dir: Path, frozen: dict, lane: str) -> list[str]:
         if counted and refused_unsolved(*counted) and not any(solved for _, solved in found):
             refused.append(cid)
     return refused
+
+
+@contextlib.contextmanager
+def _account_stops(eval_dir: Path, name: str, cid: str):
+    """An account that cannot be used at launch (changed or unreadable since the freeze check) stops the lane, not
+    the slot: logged as a freeze mismatch; the list it yields holds the reason."""
+    stopped: list[str] = []
+    try:
+        yield stopped
+    except accounts.AccountError as error:
+        log_event(eval_dir, name, "freeze_mismatch", challenge=cid, reason=f"account: {error}")
+        say(name, f"STOPPED: account: {error}")
+        stopped.append(f"account: {error}")
 
 
 def with_account(lane: dict) -> dict:

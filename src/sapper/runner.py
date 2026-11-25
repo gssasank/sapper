@@ -24,6 +24,7 @@ folder also holds ``htb/candidates.jsonl`` and ``htb/verdicts.json`` (``sapper.s
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -314,8 +315,15 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         account = accounts.builtin(agent)
         if account is None:
             raise ValueError(f"harness {agent!r} has no built-in account; give the attempt one")
-    elif account != accounts.builtin(agent):  # until declared accounts exist, a harness uses only its own
-        raise ValueError(f"harness {agent!r} cannot use the {account.name!r} account")
+    launch_key = None
+    try:
+        if account is not None and (why := accounts.usable(agent, account)):
+            raise accounts.AccountError(why)
+        if account.entry_sha256 is not None:  # a declared account: the same-key rule, and its key as launched
+            accounts.check_keys(accounts.declared())
+            launch_key = accounts.read_key(account)
+    except ValueError as error:  # AccountError included: every account problem at launch stops the lane
+        raise accounts.AccountError(str(error)) from None
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
     runs_root = runs_root or paths.runs_dir(set_name)
@@ -445,6 +453,10 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
             except Exception:
                 pass
     record["interrupted"] = interrupted.is_set()
+    keys: list[str] = []
+    if account.entry_sha256 is not None:  # a declared account: its key out of the result, and was it seen?
+        result, keys = _guard_key(record, result, launch_key, account,
+                                  [run_dir, workdir, workdir.with_name(workdir.name + ".tmp")])
     if kit:
         commands = result.commands if result is not None else []
         record["kit"] = kits.summarise(kit_def, card_only, commands, kit_dir,
@@ -452,9 +464,39 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         # On HTB the internet is allowed: the contacts are recorded for the owner and never void or rerun the attempt.
         record["egress"] = egress.verdict(net_watch, commands, allowed_hosts if htb else services.allowed_hosts(server),
                                           informational=htb is not None)
+        for key in keys:  # tool names in the kit's logs come from the agent's own output
+            record["kit"], record["egress"] = accounts.redact(record["kit"], key), accounts.redact(record["egress"], key)
     allowed_mcp = kits.allowed_mcp(kit_def, card_only) if kit else {}
     return _finish(record, result, watcher, run_dir, workdir, bin_dir, server, None if no_checker else checker_env,
                    runs_root, allowed_mcp, allowed_hosts if htb else None, internet=htb is not None)
+
+
+def _guard_key(record: dict, result: AttemptResult | None, launched: str, account: Account, folders: list[Path]
+               ) -> tuple[AttemptResult | None, list[str]]:
+    """An attempt on a declared account: the key's value as launched replaced by ``[key]`` in every string of the
+    adapter's result (it reaches attempts.jsonl and the lane log), and ``record["key_seen"]``: whether the exact key
+    is in a file of the attempt's run, work or /tmp folder (an agent that printed its environment); None when a file
+    could not be read, which the tracing export treats like true. The values covered are the key as the runner read
+    it before the launch and the key in the file at the end; a key the owner wrote into the file only in between
+    (rotated in place twice during one attempt) is not, which the plan leaves to the owner. Files are not changed."""
+    keys = [launched]
+    try:
+        current = accounts.read_key(account)
+        if current != launched:
+            keys.append(current)
+    except ValueError:
+        pass
+    seen: bool | None = False
+    for key in keys:
+        if result is not None:  # commands are parsed by the audit and egress after this: a URL-safe placeholder
+            result = dataclasses.replace(result, **{
+                f.name: accounts.redact(getattr(result, f.name), key,
+                                        accounts.REDACTED_IN_COMMAND if f.name == "commands" else accounts.REDACTED)
+                for f in dataclasses.fields(result) if isinstance(getattr(result, f.name), (str, list, dict))})
+        found = accounts.search(key, folders)
+        seen = True if found or seen is True else (None if found is None or seen is None else False)
+    record["key_seen"] = seen
+    return result, keys
 
 
 def _poll_stop_when(stop_when, run_dir: Path, stop: threading.Event, record: dict, every_s: float = 0.5,
@@ -497,6 +539,9 @@ def _finish(record, result, watcher, run_dir, workdir, bin_dir, server, checker_
         )
     else:
         record["audit"] = {"result": "incomplete", "flagged": [], "review": []}
+    if record.get("key_seen"):  # a note for the owner, who replaces the key
+        record["audit"]["review"].append({"index": None, "reason": "the account's key is in the attempt's files",
+                                          "command": ""})
     first = watcher.first_correct if watcher else None
     record["stopped_by"] = watcher.stopped_by if watcher else None
     record["stop_set_at"] = watcher.stop_set_at if watcher else None

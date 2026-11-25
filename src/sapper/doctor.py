@@ -52,6 +52,42 @@ def deepseek_key_file() -> tuple[str, bool, str]:
     return "key file mode 0600", mode == 0o600, f"{DEEPSEEK_KEY} mode {mode:o}"
 
 
+def account_rows() -> list[tuple[str, str, str]]:
+    """Each declared account's name, provider and cap_usd (its key file read only to check it); a warning when an
+    evaluation lane uses a built-in account other than fake (Plan 015's rule on keys)."""
+    from . import accounts
+    from .evaluate import LANES_FILE, TOOLS_LANES_FILE, load_lanes
+
+    rows = []
+    try:
+        declared = accounts.declared()
+    except ValueError as error:
+        return [("fail", "accounts file", str(error))]
+    for name, account in declared.items():
+        try:
+            accounts.read_key(account)
+            rows.append(("pass", f"account {name}", f"provider {account.provider}, cap_usd {account.cap_usd:g}"))
+        except (OSError, ValueError) as error:
+            rows.append(("fail", f"account {name}", f"key file: {type(error).__name__}"))
+    if declared:
+        try:
+            accounts.check_keys(declared)
+        except (OSError, ValueError) as error:
+            rows.append(("fail", "one key per account", str(error)))
+    builtin = []
+    for lanes_file in (LANES_FILE, TOOLS_LANES_FILE):
+        try:
+            lanes = load_lanes(lanes_file)
+        except (OSError, ValueError):
+            continue
+        builtin += [n for n, lane in lanes.items() if accounts.for_lane(lane).kind != "none"
+                    and accounts.for_lane(lane).entry_sha256 is None]
+    if builtin:
+        rows.append(("warn", "evaluation lanes on built-in accounts",
+                     f"{len(builtin)} lanes use an event login or key, e.g. {', '.join(builtin[:3])}"))
+    return rows
+
+
 def _run(command: list[str], timeout: float = 30, env: dict | None = None) -> tuple[int, str]:
     try:
         done = subprocess.run(command, capture_output=True, text=True, timeout=timeout, env=env)
@@ -183,6 +219,7 @@ def checks(selected: str | None = None, set_name: str | None = None) -> list[tup
             working.append(agent)
     if not working:
         add("fail", "at least one agent ready", "none")
+    out += account_rows()
 
     env_path = paths.checker_env()
     try:

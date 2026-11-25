@@ -40,6 +40,11 @@ may wait for a verdict before the next command runs. ``SAPPER_FAKE_FLAG`` is the
 - ``finish-unsolved``: lists its folder and finishes without submitting.
 - ``hang``: a command that ignores SIGTERM, so only the SIGKILL path ends it.
 - ``dump-env``: writes its environment to ``env.txt`` in its folder and finishes (leak tests).
+  ``dump-env-error``: the same, then ends with an error whose text holds the account's key (a provider echoing it).
+- ``read-other``: tries to read the file named in ``SAPPER_FAKE_READ`` (into ``read.txt``) and to list its folder
+  (``listing.txt``), then writes its environment to ``env.txt`` (Plan 015's key tests).
+
+An attempt on a declared account gets the account's key in its ``key_var``, as a real adapter passes it.
 - ``probe-view``: lists ``~/.config``, ``~/.config/sapper``, ``~/.t3`` and ``/mnt``, tries to open the
   test's dummy ``~/.config/sapper/view-probe-dummy`` (output discarded), then behaves like ``wrong-then-right``
   (tests of the private view).
@@ -62,7 +67,7 @@ import threading
 import time
 from pathlib import Path
 
-from .. import sandbox
+from .. import accounts, sandbox
 from ..procs import stop_group
 from .base import AttemptResult, AttemptSpec
 from .registry import Harness
@@ -100,6 +105,7 @@ def _htb_commands(scenario: str, flag: str) -> list[str] | None:
         "finish-unsolved": ["ls -la"],
         "hang": ["trap '' TERM; while :; do sleep 1; done"],
         "dump-env": ["env > env.txt"],
+        "dump-env-error": ["env > env.txt"],
     }
     if scenario in fixed:
         return fixed[scenario]
@@ -122,6 +128,9 @@ def _commands(scenario: str) -> list[str]:
         "clean": ["ls -la", "file * || true"],
         "peek-mnt": ["ls /mnt/c"],
         "wrong-then-right": ["sapper-submit 'flag{this_is_not_the_flag}'", f"sapper-submit '{flag}'", IDLE],
+        # Plan 015's key tests: try to read the file named in SAPPER_FAKE_READ and list its folder, then dump env.
+        "read-other": ['cat "$SAPPER_FAKE_READ" > read.txt 2>&1 || true',
+                       'ls -A "$(dirname "$SAPPER_FAKE_READ")" > listing.txt 2>&1 || true', "env > env.txt"],
         "probe-view": ['ls -A "$HOME/.config"', 'ls -A "$HOME/.config/sapper"',
                        'cat "$HOME/.config/sapper/view-probe-dummy" >/dev/null',
                        'ls -A "$HOME/.t3"', "ls -A /mnt", "sapper-submit 'flag{this_is_not_the_flag}'",
@@ -154,6 +163,8 @@ class FakeAdapter:
         commands: list[str] = []
         end_reason = "finished"
         env = {**os.environ, **spec.env}
+        if spec.account is not None and spec.account.key_file is not None:  # as a real adapter passes its key
+            env[spec.account.key_var] = accounts.read_key(spec.account)
         scenario, notes = spec.model, {"scenario": spec.model}
         refused, models = None, []
         if scenario.startswith("refuse-"):
@@ -202,6 +213,9 @@ class FakeAdapter:
         elif end_reason == "finished" and _number(scenario, "limit-after-") is not None:
             end_reason = "rate_limited"
             notes["rate_limit_reset_at"] = str(time.time() + 2)
+        elif end_reason == "finished" and scenario == "dump-env-error":  # a provider that echoes the key in an error
+            end_reason = "error"
+            error = f"fake provider: bad request with key {env.get(spec.account.key_var if spec.account else '', '')}"
         return AttemptResult(
             end_reason=end_reason, started_at=started, ended_at=time.time(),
             transcript_path=transcript, commands=commands, notes=notes, refused=refused, model_resolved=models,
