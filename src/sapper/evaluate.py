@@ -708,7 +708,13 @@ def slot_main(eval_dir: Path, lanes: list[str], offset: int, cpuset: str | None)
     signal.signal(signal.SIGTERM, _interrupt_once)
     frozen = json.loads((eval_dir / "eval.json").read_text())
     global ACCOUNT_LOCK
-    ACCOUNT_LOCK = accounts.lock_for(accounts.for_lane(frozen["lanes"][lanes[0]]))
+    try:
+        ACCOUNT_LOCK = accounts.lock_for(accounts.for_lane(frozen["lanes"][lanes[0]]))
+    except ValueError as error:  # the account cannot be used now: the stream's lanes stop, as on a changed freeze
+        for name in lanes:
+            log_event(eval_dir, name, "freeze_mismatch", reason=f"account: {error}")
+            say(name, f"STOPPED: account: {error}")
+        return 0
     if ACCOUNT_LOCK is not None:  # a declared account: one attempt at a time on it, everywhere
         killed = ACCOUNT_LOCK.acquire(on_wait=lambda: [log_event(eval_dir, name, "account_wait",
                                                                  account=ACCOUNT_LOCK.name) for name in lanes])
