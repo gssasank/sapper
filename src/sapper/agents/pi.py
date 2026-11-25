@@ -34,7 +34,7 @@ from sapper.agents.deepseek import REFUSAL_RE
 from sapper.agents.registry import Harness
 
 PACKAGE = "@earendil-works/pi-coding-agent"
-LIMIT_TEXT = re.compile(r"insufficient.?balance|\b402\b", re.I)  # DeepSeek's quota, as its own adapter reads it
+LIMIT_TEXT = re.compile(r"^402\b|insufficient.?balance", re.I)  # DeepSeek's quota (its own adapter: QUOTA)
 KEY_IN_VIEW = "/var/tmp/sapper-account-key"  # inside the view's private /var/tmp (a tmpfs), from a pipe
 FLAGS = ["--mode", "json", "-p", "--no-session", "--no-context-files", "--no-skills", "--no-prompt-templates",
          "--no-extensions", "--no-mcp", "--no-themes", "-na"]
@@ -43,10 +43,10 @@ EFFORTS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def placeholder_usage(message: dict) -> bool:
-    """True for an assistant message that ended in an error with every token count zero: Pi fills the counters
-    before the provider answers, so these are unknown, not zero."""
+    """True for an assistant message whose token counts are all zero: Pi fills the counters before the provider
+    answers and keeps them when it never reports usage, so these are unknown, not zero (a real answer has tokens)."""
     usage = message.get("usage")
-    return message.get("stopReason") == "error" and isinstance(usage, dict) and not any(
+    return isinstance(usage, dict) and not any(
         usage.get(k) for k in ("input", "output", "cacheRead", "cacheWrite", "reasoning"))
 
 
@@ -87,6 +87,7 @@ class PiStream:
         self.usage_by_model: dict[str, dict] = {}
         self.models: list[str] = []
         self.messages = 0
+        self.started = 0                   # assistant messages begun; one without its end has no usage
         self.with_usage = 0
         self.last: dict | None = None      # the last assistant message
         self.infra_retry_s = 0.0
@@ -94,6 +95,8 @@ class PiStream:
 
     def feed(self, ev: dict) -> None:
         kind = ev.get("type")
+        if kind == "message_start" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
+            self.started += 1
         if kind == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
             message = ev["message"]
             self.last = message
@@ -215,7 +218,8 @@ class PiAdapter:
                                          len(stream.tools.calls))
             refused = "suspected" if evidence else None
         complete = outcome.drained and (outcome.reason != "exited" or stream.saw_end)
-        usage_complete = complete and stream.messages > 0 and stream.with_usage == stream.messages
+        usage_complete = (complete and stream.messages > 0 and stream.with_usage == stream.messages
+                          and stream.started <= stream.messages)
         return AttemptResult(
             end_reason=end_reason(outcome, rate_limited, failure is not None), started_at=outcome.started_at,
             ended_at=outcome.ended_at, transcript_path=transcript if transcript.exists() else None,

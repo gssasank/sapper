@@ -415,9 +415,10 @@ def pi(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
                     gen["tool_calls"].append({"id": str(block.get("id")), "name": block.get("name"),
                                               "input": block.get("arguments")})
             usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
-            if message.get("stopReason") == "error" and not any(
-                    usage.get(k) for k in ("input", "output", "cacheRead", "cacheWrite", "reasoning")):
-                usage = {}  # Pi's zero-filled counters on a request the provider never answered: unknown
+            from .agents.pi import placeholder_usage
+
+            if placeholder_usage(message):
+                usage = {}  # Pi's zero-filled counters when the provider reported no usage: unknown
             mapped = {"input_uncached": usage.get("input"), "cache_read": usage.get("cacheRead"),
                       "cache_write": usage.get("cacheWrite"), "output": usage.get("output")}
             mapped = {k: v for k, v in mapped.items() if isinstance(v, int) and v >= 0}

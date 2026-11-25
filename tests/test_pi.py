@@ -154,6 +154,9 @@ def test_the_stream_reader_and_the_settings_it_writes(tmp_path):
     for event in events:
         stream.feed(event)
     assert stream.tools.commands == ["ls"] and stream.failure() == "429: {}" and stream.saw_end
+    assert pi.placeholder_usage({"stopReason": "stop", "usage": {"input": 0, "output": 0}})  # no usage reported
+    assert not pi.placeholder_usage({"stopReason": "stop", "usage": {"input": 9, "output": 0}})
+    assert pi.LIMIT_TEXT.search("402: Insufficient Balance") and not pi.LIMIT_TEXT.search("400: req-402-abc filtered")
     assert stream.usage_by_model["m1"]["input_uncached"] == 9 and stream.infra_retry_s == 2.0
     key_file = tmp_path / "k"
     account = Account("a", "api_key", "scripted", key_file=key_file, entry_sha256="0" * 64, key_var="X_KEY",
