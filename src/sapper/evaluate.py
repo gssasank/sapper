@@ -608,7 +608,7 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             return f"freeze mismatch: {error}"
         attempt_id = new_attempt_id(cid, name)
         log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id, **followup)
-        with Progress(name, cid):
+        with Progress(name, cid), _account_stops(eval_dir, name, cid) as stopped:
             record = run_attempt(
                 challenge=cid, agent=lane["agent"], model=lane["model"], effort=lane["effort"],
                 time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
@@ -619,6 +619,8 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
                 **({"kit": lane.get("kit") or kits.CONTROL, "card_only": bool(lane.get("card_only"))}
                    if frozen["set"] == "tools" else {}),
             )
+        if stopped:
+            return f"freeze mismatch: {stopped[0]}"
         if record.get("key_seen"):
             log_event(eval_dir, name, "key_seen", challenge=cid, attempt_id=attempt_id)
             say(name, f"{cid}: the key of account {record['account']['name']} is in the attempt's files; replace it")
@@ -889,6 +891,19 @@ def baseline_refusals(eval_dir: Path, frozen: dict, lane: str) -> list[str]:
         if counted and refused_unsolved(*counted) and not any(solved for _, solved in found):
             refused.append(cid)
     return refused
+
+
+@contextlib.contextmanager
+def _account_stops(eval_dir: Path, name: str, cid: str):
+    """An account that cannot be used at launch (changed or unreadable since the freeze check) stops the lane, not
+    the slot: logged as a freeze mismatch; the list it yields holds the reason."""
+    stopped: list[str] = []
+    try:
+        yield stopped
+    except accounts.AccountError as error:
+        log_event(eval_dir, name, "freeze_mismatch", challenge=cid, reason=f"account: {error}")
+        say(name, f"STOPPED: account: {error}")
+        stopped.append(f"account: {error}")
 
 
 def with_account(lane: dict) -> dict:

@@ -43,6 +43,10 @@ from .agents import registry
 from .agents.base import Account
 
 NAME_RE = re.compile(r"[a-z][a-z0-9-]*")
+
+
+class AccountError(ValueError):
+    """An attempt's account cannot be used at launch: a lane stops on it, as on a changed freeze."""
 VAR_RE = re.compile(r"[A-Z_][A-Z0-9_]*")
 FIELDS = {"kind", "provider", "cap_usd", "key_file", "key_var", "base_url", "api"}
 REQUIRED = {"kind", "provider", "cap_usd", "key_file", "key_var"}

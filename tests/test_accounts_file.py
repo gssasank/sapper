@@ -369,3 +369,20 @@ def test_a_marker_key_reaches_no_record_report_export_or_result(visible_accounts
     (folder / "method.md").write_text("### Method\n\nOne run.\n")
     for text in results.build(folder).values():
         assert MARKER not in text and path_text not in text
+
+
+def test_an_account_unusable_at_launch_stops_the_lane_not_the_slot(no_real_keys, keyholder, data_dir, tmp_path,
+                                                                   monkeypatch):
+    write_accounts(no_real_keys, {"eval-a": entry()}, {"a.key": KEY_A})
+    account = accounts.declared()["eval-a"]
+    monkeypatch.setattr(evaluate, "check_freeze", lambda *a: account)  # it passed; then the key file goes
+    monkeypatch.setattr(evaluate, "MEMORY_POLL_S", 0)
+    (no_real_keys / "a.key").unlink()
+    eval_dir = tmp_path / "ev"
+    (eval_dir / "attempts").mkdir(parents=True)
+    lane = {"name": "k", "agent": "keyholder", "model": "clean", "effort": None, "order": 1, "env": {},
+            "account": "eval-a"}
+    frozen = {"eval_id": "ev-k", "set": "test", "time_limit_s": 30, "challenges": ["toy"], "lanes": {"k": lane},
+              "freeze": {"commit": "x" * 40, "cli_versions": {}}}
+    assert evaluate.run_challenge(eval_dir, frozen, lane, "toy", None).startswith("freeze mismatch: account:")
+    assert evaluate.read_lane_log(eval_dir, "k")[-1]["event"] == "freeze_mismatch"

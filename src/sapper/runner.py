@@ -316,11 +316,14 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         if account is None:
             raise ValueError(f"harness {agent!r} has no built-in account; give the attempt one")
     elif why := accounts.usable(agent, account):
-        raise ValueError(why)
+        raise accounts.AccountError(why)
     launch_key = None
     if account.entry_sha256 is not None:  # a declared account: the same-key rule, and its key as launched
-        accounts.check_keys(accounts.declared())
-        launch_key = accounts.read_key(account)
+        try:
+            accounts.check_keys(accounts.declared())
+            launch_key = accounts.read_key(account)
+        except ValueError as error:
+            raise accounts.AccountError(str(error)) from None
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
     runs_root = runs_root or paths.runs_dir(set_name)
