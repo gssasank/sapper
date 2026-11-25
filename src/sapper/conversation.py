@@ -398,9 +398,11 @@ def pi(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
             pending.append({"role": "user", "content": "\n".join(_texts(message.get("content")))})
             start = _ms(message.get("timestamp"))
         elif kind == "message_end" and message.get("role") == "assistant":
-            gen = _gen(pending, start)
+            began = _ms(message.get("timestamp"))  # Pi stamps an assistant message when it starts
+            gen = _gen(pending, began if began is not None else start)
             pending = []
-            gen["end"] = _ms(message.get("timestamp"))
+            took = message.get("durationMs")
+            gen["end"] = began + took / 1000 if began is not None and isinstance(took, (int, float)) else None
             gen["model"] = message.get("model")
             for block in message.get("content") or []:
                 if not isinstance(block, dict):
@@ -413,6 +415,9 @@ def pi(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
                     gen["tool_calls"].append({"id": str(block.get("id")), "name": block.get("name"),
                                               "input": block.get("arguments")})
             usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+            if message.get("stopReason") == "error" and not any(
+                    usage.get(k) for k in ("input", "output", "cacheRead", "cacheWrite", "reasoning")):
+                usage = {}  # Pi's zero-filled counters on a request the provider never answered: unknown
             mapped = {"input_uncached": usage.get("input"), "cache_read": usage.get("cacheRead"),
                       "cache_write": usage.get("cacheWrite"), "output": usage.get("output")}
             mapped = {k: v for k, v in mapped.items() if isinstance(v, int) and v >= 0}

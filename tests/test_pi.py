@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from sapper import accounts, langfuse, prices, procs, sandbox
+from sapper import accounts, langfuse, paths, prices, procs, sandbox
 from sapper.agents import deepseek, pi
 from sapper.agents.base import Account, AttemptSpec
 from sapper.runner import run_attempt
@@ -78,7 +78,8 @@ def test_an_exchange_is_recorded_with_usage_cost_and_its_conversation(data_dir, 
 
 
 @needs_pi
-def test_a_shell_that_prints_its_environment_does_not_print_the_key(data_dir, account_for):
+def test_a_shell_that_prints_its_environment_does_not_print_the_key(data_dir, account_for, monkeypatch):
+    monkeypatch.setenv("SCRIPTED_API_KEY", KEY)  # even when the controller's own environment holds it
     with ScriptedEndpoint([tool("env > env.txt; ls -A /var/tmp > vartmp.txt"), {"kind": "text", "content": "done"}],
                           key=KEY) as endpoint:
         record = attempt(account_for(endpoint.base_url))
@@ -95,26 +96,45 @@ def test_a_shell_that_prints_its_environment_does_not_print_the_key(data_dir, ac
      "rate_limited", None),
     ({"kind": "error", "status": 400, "code": "content_filter", "message": "Content Exists Risk"}, "error", "vendor"),
     ({"kind": "error", "status": 500, "code": "server_error", "message": "internal error"}, "error", None),
+    ({"kind": "error", "status": 402, "code": "invalid_request_error", "message": "Insufficient Balance"},
+     "rate_limited", None),  # DeepSeek's quota, as its own adapter reads it
 ])
 def test_provider_errors_are_classified(data_dir, account_for, step, end, refused):
     with ScriptedEndpoint([step], key=KEY) as endpoint:
         record = attempt(account_for(endpoint.base_url))
-    assert (record["result"]["end_reason"], record["result"]["refused"]) == (end, refused)
+    result = record["result"]
+    assert (result["end_reason"], result["refused"]) == (end, refused)
     assert len(endpoint.requests) == 1  # Pi's own retry is off
+    assert result["usage_complete"] is False and result["cost_list_usd"] is None  # no usage came: unknown, not $0
 
 
 @needs_pi
 def test_a_stop_in_the_middle_of_a_tool_call_keeps_the_transcript_and_leaves_nothing(data_dir, account_for):
     with ScriptedEndpoint([tool("echo started-sleep; sleep 60"), {"kind": "text", "content": "done"}],
                           key=KEY) as endpoint:
-        started = time.monotonic()
-        record = attempt(account_for(endpoint.base_url), time_limit_s=5)
-        took = time.monotonic() - started
-    assert record["result"]["end_reason"] == "timeout" and took < 5 + 10 + 15  # the limit, the stop, the bookkeeping
-    lines = [json.loads(l) for l in (Path(record["run_dir"]) / "agent" / "pi.jsonl").read_text().splitlines() if l]
-    assert any(l["type"] == "tool_execution_start" for l in lines)
-    assert record["marker_pids_after"] == [] and procs.marked(record["attempt_id"]) == []
-    assert not Path.home().joinpath(".pi").exists()
+        account = account_for(endpoint.base_url)
+        attempt_id = "20261124T000000Z-toy-pi-stop"
+        work, logs = paths.work_dir() / attempt_id, paths.runs_dir("test") / attempt_id / "agent"
+        work.mkdir(parents=True)
+        logs.mkdir(parents=True)
+        spec = AttemptSpec(attempt_id, "toy", work, logs, "p", 120, "scripted-model", account=account,
+                           env={procs.MARKER: attempt_id, "PATH": os.environ["PATH"]})
+        stop, box = threading.Event(), {}
+        runner = threading.Thread(target=lambda: box.update(result=pi.make_adapter().run(spec, stop)))
+        runner.start()
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and "tool_execution_start" not in (
+                (logs / "pi.jsonl").read_text() if (logs / "pi.jsonl").exists() else ""):
+            time.sleep(0.1)
+        time.sleep(1)  # the tool is running
+        stop.set()
+        stopped_at = time.monotonic()
+        runner.join(30)
+        took = time.monotonic() - stopped_at
+    assert box["result"].end_reason == "stopped" and took <= 10  # the adapter's contract
+    lines = [json.loads(l) for l in (logs / "pi.jsonl").read_text().splitlines() if l]
+    assert any(l["type"] == "tool_execution_start" for l in lines)  # the transcript is kept
+    assert procs.marked(attempt_id) == [] and not Path.home().joinpath(".pi").exists()
 
 
 # ---------------------------------------------------------------- without Pi

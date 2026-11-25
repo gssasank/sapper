@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -28,16 +29,43 @@ from typing import Any
 
 from sapper import accounts, prices, sandbox
 from sapper.agents.base import Adapter, AttemptResult, AttemptSpec
-from sapper.agents.claude import (LIMIT_RE, ToolLog, agent_env, cli_version, end_reason, run_streaming,
-                                  suspected_refusal)
+from sapper.agents.claude import LIMIT_RE, ToolLog, agent_env, end_reason, run_streaming, suspected_refusal
 from sapper.agents.deepseek import REFUSAL_RE
 from sapper.agents.registry import Harness
 
+PACKAGE = "@earendil-works/pi-coding-agent"
+LIMIT_TEXT = re.compile(r"insufficient.?balance|\b402\b", re.I)  # DeepSeek's quota, as its own adapter reads it
 KEY_IN_VIEW = "/var/tmp/sapper-account-key"  # inside the view's private /var/tmp (a tmpfs), from a pipe
 FLAGS = ["--mode", "json", "-p", "--no-session", "--no-context-files", "--no-skills", "--no-prompt-templates",
          "--no-extensions", "--no-mcp", "--no-themes", "-na"]
 SETTINGS = {"enableInstallTelemetry": False, "enableAnalytics": False, "retry": {"enabled": False}}
 EFFORTS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def placeholder_usage(message: dict) -> bool:
+    """True for an assistant message that ended in an error with every token count zero: Pi fills the counters
+    before the provider answers, so these are unknown, not zero."""
+    usage = message.get("usage")
+    return message.get("stopReason") == "error" and isinstance(usage, dict) and not any(
+        usage.get(k) for k in ("input", "output", "cacheRead", "cacheWrite", "reasoning"))
+
+
+def installed_version(executable: str | None = None) -> str | None:
+    """Pi's version from its installed package.json, without starting Pi (whose start writes a compile cache)."""
+    executable = executable or shutil.which("pi") or str(Path.home() / ".npm-global/bin/pi")
+    try:
+        start = Path(os.path.realpath(executable))
+    except OSError:
+        return None
+    for folder in start.parents:
+        manifest = folder / "package.json"
+        if manifest.is_file():
+            try:
+                data = json.loads(manifest.read_text())
+            except (OSError, ValueError):
+                return None
+            return str(data.get("version")) if data.get("name") == PACKAGE else None
+    return None
 
 
 def tool_line(name: str, args: Any) -> str:
@@ -74,6 +102,8 @@ class PiStream:
             if isinstance(model, str) and model and model not in self.models:
                 self.models.append(model)
             usage = message.get("usage")
+            if placeholder_usage(message):  # Pi's zero-filled counters on a message the provider never answered
+                usage = None
             if isinstance(usage, dict) and isinstance(model, str):
                 self.with_usage += 1
                 part = {"input_uncached": usage.get("input"), "cache_read": usage.get("cacheRead"),
@@ -150,8 +180,9 @@ class PiAdapter:
         write_settings(agent_dir, spec, f"!cat {KEY_IN_VIEW}" if self.sandboxed else f"!cat {account.key_file}")
         argv = self.build_argv(spec)
         env = {**agent_env(spec), "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1"}
-        notes = {"cli": "pi", "cli_version": cli_version(self.executable, env), "argv": json.dumps(argv[1:]),
-                 "account": account.name}
+        env.pop(account.key_var or "", None)  # the key reaches Pi only through the file in the view
+        notes = {"cli": "pi", "cli_version": installed_version(self.executable) or "unknown",
+                 "argv": json.dumps(argv[1:]), "account": account.name}
         read_end = None
         launch = argv
         if self.sandboxed:
@@ -171,12 +202,17 @@ class PiAdapter:
                 os.close(read_end)
         stream.tools.write(spec.log_dir / INFO.tool_records)
         failure = stream.failure()
-        rate_limited = bool(failure and (failure.startswith("429") or LIMIT_RE.search(failure)))
+        if failure:  # the key out before any cut (the runner replaces it again in the whole result)
+            failure = failure.replace(key, accounts.REDACTED)
+        rate_limited = bool(failure and (failure.startswith("429") or LIMIT_RE.search(failure)
+                                         or LIMIT_TEXT.search(failure)))
         refused = evidence = None
         if failure and not rate_limited and REFUSAL_RE.search(failure):
             refused, evidence = "vendor", failure[:300]
         elif not failure and outcome.reason == "exited":
-            evidence = suspected_refusal(stream.final_text(), len(stream.tools.calls))
+            final = stream.final_text()
+            evidence = suspected_refusal(final.replace(key, accounts.REDACTED) if final else final,
+                                         len(stream.tools.calls))
             refused = "suspected" if evidence else None
         complete = outcome.drained and (outcome.reason != "exited" or stream.saw_end)
         usage_complete = complete and stream.messages > 0 and stream.with_usage == stream.messages
@@ -193,7 +229,8 @@ class PiAdapter:
 
 
 INFO = Harness(
-    name="pi", program="pi", process_names=("pi", "node"), transcript="pi.jsonl",
+    name="pi", program="pi", version="sapper.agents.pi:installed_version", process_names=("pi", "node"),
+    transcript="pi.jsonl",
     conversation="sapper.conversation:pi", credentials=(r"/\.pi(/|\b)",), account=None, key_providers=("*",))
 
 
