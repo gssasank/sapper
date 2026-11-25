@@ -63,3 +63,21 @@ def of_record(record: dict) -> dict | None:
         return record["account"]
     account = builtin(str(record.get("agent")))
     return account.record() if account else None
+
+
+def of_lane(frozen: dict, lane: dict) -> dict:
+    """``{name, kind, provider}`` of a frozen lane's account, from ``eval.json`` alone (no accounts file is read);
+    a lane frozen before accounts reads as its agent's built-in account."""
+    name = lane.get("account") or lane["agent"]
+    entry = ((frozen.get("freeze") or {}).get("accounts") or {}).get(name)
+    if isinstance(entry, dict):
+        return {"name": name, "kind": entry.get("kind"), "provider": entry.get("provider")}
+    own = builtin(lane["agent"])
+    return own.record() if own else {"name": name, "kind": None, "provider": None}
+
+
+def only_builtin(frozen: dict, names=None) -> bool:
+    """True when every lane (of ``names``) runs on its agent's own built-in account, as every evaluation before
+    declared accounts did: the reports then keep their wording."""
+    return all(of_lane(frozen, lane)["name"] == lane["agent"]
+               for name, lane in frozen["lanes"].items() if names is None or name in names)

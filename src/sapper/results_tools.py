@@ -43,9 +43,10 @@ def arm_name(lane: dict) -> str:
 
 
 def harness_key(lane: dict) -> str:
-    """What a lane's harness setup is, without its arm: agent, model, effort and settings."""
-    return json.dumps({"agent": lane["agent"], "model": lane["model"], "effort": lane.get("effort"),
-                       "env": lane.get("env") or {}}, sort_keys=True)
+    """What a lane's harness setup is, without its arm: agent, account (a lane without one: its agent's built-in
+    account), model, effort and settings. Two lanes on different accounts are never paired."""
+    return json.dumps({"agent": lane["agent"], "account": lane.get("account") or lane["agent"], "model": lane["model"],
+                       "effort": lane.get("effort"), "env": lane.get("env") or {}}, sort_keys=True)
 
 
 def _fallback(record: dict, lane: dict) -> bool:
@@ -135,13 +136,14 @@ def summarise(data: dict) -> dict:
             "refused": sum(bool(c["refused"]) for c in mine), "void": sum(c["void"] for c in mine),
             "retry_solved": sum(bool(c["retry_solved"]) and not c["retry_fallback"] for c in mine),
             "fallback_solved": sum(bool(c["retry_solved"]) and bool(c["retry_fallback"]) for c in mine)})
-    pairs = []
+    pairs, unpaired = [], []
     groups: dict[str, list[str]] = {}
     for name, lane in lanes.items():
         groups.setdefault(harness_key(lane), []).append(name)
     for names in groups.values():
         control = [n for n in names if arm_name(lanes[n]) == "K0"]
-        if len(control) != 1:
+        if len(control) != 1:  # no pair can be formed: reported by lane name, not dropped silently
+            unpaired.append({"lanes": names, "k0_lanes": len(control)})
             continue
         base = by_lane.get(control[0], {})
         for name in names:
@@ -170,7 +172,8 @@ def summarise(data: dict) -> dict:
                           "ratio_low": None if low is None else round(low, 3),
                           "ratio_high": None if high is None else round(high, 3), "rule": rule})
     return {"evals": data["evals"], "arms": arms, "pairs": pairs,
-            "tasks": sorted(cells, key=lambda c: (c["lane"], c["challenge"]))}
+            "tasks": sorted(cells, key=lambda c: (c["lane"], c["challenge"])),
+            **({"unpaired": unpaired} if unpaired else {})}
 
 
 def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str]:
@@ -191,6 +194,9 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
         interval = "–" if p["median_ratio"] is None else f"{p['median_ratio']} ({p['ratio_low']}–{p['ratio_high']})"
         md.append(f"| {p['harness']} | {p['arm']} | {p['tasks']} | {p['kit_solved']} | {p['k0_solved']} | {p['net']:+d} | "
                   f"{interval} | {p['rule']} |")
+    if summary.get("unpaired"):
+        md += ["", "Not paired (a group of lanes with one harness setup needs exactly one K0 lane): "
+               + "; ".join(f"{', '.join(u['lanes'])} ({u['k0_lanes']} K0 lanes)" for u in summary["unpaired"]) + "."]
     md += ["", "## Arms", "",
            "| lane | arm | tasks | solved | median capped s | uptake | calls/attempt | tool errors | refused | retry solved | fallback solved | void |",
            "|---|---|---|---|---|---|---|---|---|---|---|---|"]
