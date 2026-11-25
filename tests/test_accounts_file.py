@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -252,6 +253,12 @@ def test_the_search_follows_links_and_reports_what_it_could_not_read(tmp_path):
     assert accounts.search(KEY_A, [run]) is None
     (tmp_path / "closed-target").chmod(0o700)
     (run / "agent" / "linked.jsonl").unlink()
+    (run / "proc").symlink_to("/proc/self")  # a folder elsewhere: not walked, so incomplete, and at once
+    started = time.monotonic()
+    assert accounts.search(KEY_A, [run]) is None and time.monotonic() - started < 5
+    (run / "proc").unlink()
+    (run / "inside").symlink_to(run / "agent")  # a link within the folders is fine
+    assert accounts.search(KEY_A, [run]) is False
     (run / "closed").mkdir()
     (run / "closed").chmod(0)  # a folder it cannot list: not a clean result
     assert accounts.search(KEY_A, [run]) is None

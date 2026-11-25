@@ -623,6 +623,8 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             return f"freeze mismatch: {stopped[0]}"
         if record.get("key_seen"):
             log_event(eval_dir, name, "key_seen", challenge=cid, attempt_id=attempt_id)
+        elif "key_seen" in record and record["key_seen"] is None:  # not sent to tracing; worth a look
+            log_event(eval_dir, name, "key_search_incomplete", challenge=cid, attempt_id=attempt_id)
             say(name, f"{cid}: the key of account {record['account']['name']} is in the attempt's files; replace it")
         if record.get("interrupted"):
             log_event(eval_dir, name, "interrupted", challenge=cid, attempt_id=attempt_id)

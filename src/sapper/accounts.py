@@ -55,6 +55,7 @@ ENDPOINT_NAME = re.compile(r"BASE_URL", re.I)  # also lost: an inherited endpoin
 REDACTED = "[key]"
 REDACTED_IN_COMMAND = "REDACTED-KEY"  # in a command: a placeholder the audit's URL parsing still accepts
 MAX_KEY_BYTES = 4096
+OUTSIDE_READ_BYTES = 1 << 20  # the most the search reads of a linked file outside the attempt's folders
 
 
 def builtin(agent: str) -> Account | None:
@@ -277,10 +278,16 @@ def redact(value, key: str, placeholder: str = REDACTED):
 
 
 def search(key: str, folders: list[Path]) -> bool | None:
-    """True when ``key``'s exact bytes appear in a file under ``folders`` (not an encoded or split key), following
-    links as the readers after it would (a link to the key file is found); None when a folder or file could not be
-    read (the result is then incomplete, never a clean false)."""
-    needle, seen, unread = key.encode(), set(), False
+    """True when ``key``'s exact bytes appear in a file under ``folders`` (not an encoded or split key); None when the
+    search is incomplete (never a clean false). It stays inside the folders: a link to a folder elsewhere is not
+    followed and makes the result incomplete; a link to a file is read as a reader after it would read it (a link to
+    the key file is found), at most ``OUTSIDE_READ_BYTES`` of a file outside the folders."""
+    needle, unread = key.encode(), False
+    roots = [os.path.realpath(f) for f in folders]
+
+    def inside(path: Path) -> bool:
+        real = os.path.realpath(path)
+        return any(real == root or real.startswith(root + os.sep) for root in roots)
 
     def failed(error):  # os.walk calls it for a folder it cannot list
         nonlocal unread
@@ -295,12 +302,10 @@ def search(key: str, folders: list[Path]) -> bool | None:
         except OSError:
             unread = True
             continue
-        for root, dirs, files in os.walk(folder, followlinks=True, onerror=failed):
-            real = os.path.realpath(root)
-            if real in seen:
-                dirs[:] = []
-                continue
-            seen.add(real)
+        for root, dirs, files in os.walk(folder, onerror=failed):  # never into a linked folder
+            for name in dirs:
+                if os.path.islink(os.path.join(root, name)) and not inside(Path(root) / name):
+                    unread = True  # a folder elsewhere: not searched, so the result is incomplete
             for name in files:
                 path = Path(root) / name
                 try:
@@ -310,12 +315,18 @@ def search(key: str, folders: list[Path]) -> bool | None:
                         continue
                     if not stat.S_ISREG(mode):  # a pipe or a device: nothing a reader takes as a file
                         continue
+                    limit = None if inside(path) else OUTSIDE_READ_BYTES
+                    read = 0
                     with path.open("rb") as handle:
                         tail = b""
-                        while chunk := handle.read(1 << 20):
+                        while chunk := handle.read(1 << 20 if limit is None else min(1 << 20, limit + 1 - read)):
                             if needle in tail + chunk:
                                 return True
                             tail = chunk[-(len(needle) - 1):] if len(needle) > 1 else b""
+                            read += len(chunk)
+                            if limit is not None and read > limit:
+                                unread = True  # a large file elsewhere: not read to its end
+                                break
                 except OSError:
                     unread = True
     return None if unread else False

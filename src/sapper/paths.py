@@ -43,7 +43,7 @@ def config_dir() -> Path:
 
 def accounts_dir() -> Path:
     """Declared accounts (``sapper.accounts``): ``accounts.toml`` and the key files. Hidden from every attempt."""
-    return Path(os.environ.get("SAPPER_ACCOUNTS_DIR", config_dir() / "accounts"))
+    return Path(os.environ.get("SAPPER_ACCOUNTS_DIR") or config_dir() / "accounts")  # empty: the default
 
 
 def checker_env(set_name: str = "dev") -> Path:
