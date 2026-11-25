@@ -223,7 +223,7 @@ def summarise(data: dict, config: dict, rulings: dict, baseline: dict | None = N
             raise ValueError(f"ruling {label}: {item['lane']} did not solve {item['challenge']} in the records")
         ruled.append({"label": label, "lane": item["lane"], "challenge": item["challenge"],
                       "decision": item["decision"], "reason": item["reason"].strip()})
-    named = any(lane["account"]["name"] != lane["agent"] for lane in lanes)
+    named = any((lane.get("account") or {"name": lane["agent"]})["name"] != lane["agent"] for lane in lanes)
     rows = []
     for lane in lanes:
         n = len(challenges)

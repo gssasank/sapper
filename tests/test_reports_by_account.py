@@ -52,7 +52,9 @@ def evaluation(data_dir, tmp_path, monkeypatch):
 
 def test_a_report_on_built_in_accounts_keeps_its_wording(evaluation):
     eval_dir, _ = evaluation
-    text = report.markdown(report.build(eval_dir))
+    built = report.build(eval_dir)
+    assert "only_builtin" not in built and all("account" not in lane for lane in built["lanes"])  # report.json too
+    text = report.markdown(built)
     assert "| DeepSeek spend |" in text and "Claude and Codex ran on subscriptions" in text
     assert "Account keys seen" not in text
 
@@ -97,7 +99,9 @@ def test_the_tool_study_pairs_within_an_account_and_names_what_it_cannot_pair():
     old = {"name": "x", "agent": "claude", "model": "m"}
     assert results_tools.harness_key(old) == results_tools.harness_key({**old, "account": "claude"})
     summary = results_tools.summarise({"lanes": lanes, "cells": [], "evals": []})
-    assert [(p["lane"], p["control"]) for p in summary["pairs"]] == [("k2-a", "k0-a")]
+    assert [(p["lane"], p["control"], p["harness"]) for p in summary["pairs"]] == [("k2-a", "k0-a", "pi m on acc-a")]
+    entry_a = {**lanes["k2-a"], "account_entry": "1" * 64}  # the same label, another frozen entry: not one harness
+    assert results_tools.harness_key(entry_a) != results_tools.harness_key({**lanes["k2-a"], "account_entry": "2" * 64})
     assert summary["unpaired"] == [{"lanes": ["k2-b"], "k0_lanes": 0}]
     md = results_tools.render(summary, "m", "t", "tools-x")["README.md"]
     assert "Not paired" in md and "k2-b (0 K0 lanes)" in md

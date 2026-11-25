@@ -223,7 +223,10 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
         "counts": counts, "stops": stops, "first": first_ts, "last": last_ts,
         "cells": cells, "solve_times": solve_times, "solved_ids": sorted(solved_ids),
         "audit_notes": audit_notes, "retried": retried,
-        "account": accounts.of_lane(frozen, frozen["lanes"][name]), "key_seen": key_seen,
+        "account": accounts.of_lane(frozen, frozen["lanes"][name]),
+        "key_seen": key_seen + [{"challenge": cid, "attempt_id": record["attempt_id"]} for cid in challenges
+                                for _, _, record in attempts_of(eval_dir, name, cid, None, True)
+                                if record is not None and record.get("key_seen")],  # the tool study's retries
     }
 
 
@@ -266,8 +269,12 @@ def build(eval_dir: Path) -> dict:
         meta_path = paths.benchmarks_dir(frozen["set"]) / cid / "challenge.json"
         category = json.loads(meta_path.read_text()).get("category", "?") if meta_path.is_file() else "?"
         categories.setdefault(category, []).append(cid)
+    only_builtin = accounts.only_builtin(frozen, names)
+    if only_builtin and not any(lane["key_seen"] for lane in lanes):  # as before accounts: the same report.json
+        for lane in lanes:
+            del lane["account"], lane["key_seen"]
     return {"eval_id": frozen["eval_id"], "set": frozen["set"], "commit": frozen["freeze"]["commit"],
-            "only_builtin": accounts.only_builtin(frozen, names),
+            **({} if only_builtin else {"only_builtin": False}),
             "time_limit_s": frozen["time_limit_s"], "challenges": frozen["challenges"], "lanes": lanes,
             "common_solved": sorted(common), "categories": categories, "amendments": frozen.get("amendments") or []}
 
@@ -353,11 +360,11 @@ def markdown(report: dict) -> str:
             "? = no completed attempt; – = not run; † = rerun after a usage limit cut the first attempt short.",
             "- Service tier: Codex lanes only. default is Codex's standard tier; priority is the tier Codex calls Fast "
             "(\"1.5x speed\" in codex-cli 0.167.1's model list), used only where the lane says so. – for Claude and DeepSeek lanes."]
-    seen = [(lane["lane"], item) for lane in lanes for item in lane.get("key_seen") or []]
+    seen = [(lane, item) for lane in lanes for item in lane.get("key_seen") or []]
     if seen:
         out.append("- **Account keys seen in attempt files**: replace each key below at its provider (the attempts are "
-                   "not sent to tracing): " + "; ".join(f"{name} {item['challenge']} ({item['attempt_id']}, account "
-                   f"{next(l['account']['name'] for l in lanes if l['lane'] == name)})" for name, item in seen) + ".")
+                   "not sent to tracing): " + "; ".join(f"{lane['lane']} {item['challenge']} ({item['attempt_id']}, "
+                                                       f"account {lane['account']['name']})" for lane, item in seen) + ".")
     for change in report.get("amendments") or []:
         out.append(f"- ² Code changed during the evaluation, {_date(change['at'])}: {change['old_commit'][:12]} → "
                    f"{change['new_commit'][:12]}, accepted as a bookkeeping fix (nothing the agents see or run with). "
