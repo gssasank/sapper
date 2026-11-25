@@ -716,8 +716,13 @@ def slot_main(eval_dir: Path, lanes: list[str], offset: int, cpuset: str | None)
             say(name, f"STOPPED: account: {error}")
         return 0
     if ACCOUNT_LOCK is not None:  # a declared account: one attempt at a time on it, everywhere
-        killed = ACCOUNT_LOCK.acquire(on_wait=lambda: [log_event(eval_dir, name, "account_wait",
-                                                                 account=ACCOUNT_LOCK.name) for name in lanes])
+        try:
+            killed = ACCOUNT_LOCK.acquire(on_wait=lambda: [log_event(eval_dir, name, "account_wait",
+                                                                     account=ACCOUNT_LOCK.name) for name in lanes])
+        except KeyboardInterrupt:  # stopped while waiting: the lanes can be resumed beside a running evaluation
+            for name in lanes:
+                log_event(eval_dir, name, "interrupted", account=ACCOUNT_LOCK.name)
+            return 130
         if killed:
             log_event(eval_dir, lanes[0], "account_leftovers_killed", account=ACCOUNT_LOCK.name, pids=killed)
     try:

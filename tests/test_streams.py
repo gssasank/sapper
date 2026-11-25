@@ -138,6 +138,7 @@ def test_a_new_holder_kills_what_a_killed_holder_left_running(data_dir, two_acco
     while procs.marked("att-dead-holder") and time.monotonic() < deadline:
         time.sleep(0.05)
     assert procs.marked("att-dead-holder") == []
+    assert lock.path.read_text() == ""  # cleared only once nothing is left
     lock.release()
 
 

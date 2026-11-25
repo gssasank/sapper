@@ -342,6 +342,7 @@ class AccountLock:
     dead stream left behind cannot share the account. The descriptor is close-on-exec: no agent inherits it."""
 
     WAIT_S = 30
+    CLEANUP_S = 10
 
     def __init__(self, name: str):
         self.name = name
@@ -367,8 +368,15 @@ class AccountLock:
                     on_wait()
                 time.sleep(self.WAIT_S if wait_s is None else wait_s)
         self.fd = fd
-        left = os.pread(fd, 200, 0).decode(errors="replace").strip()
-        killed = procs.kill_marked(left) if left else []
+        left = os.pread(fd, 4096, 0).decode(errors="replace").strip()
+        killed: list[int] = []
+        deadline = time.monotonic() + self.CLEANUP_S
+        while left and (pids := procs.kill_marked(left)):  # again until none is left (a child may fork meanwhile)
+            killed += [pid for pid in pids if pid not in killed]
+            if time.monotonic() > deadline:
+                self.release()  # the id stays in the file; the next holder tries again
+                raise RuntimeError(f"account {self.name}: processes of attempt {left} survive; nothing launched")
+            time.sleep(0.1)
         self.running("")
         return killed
 
