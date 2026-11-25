@@ -259,6 +259,10 @@ def test_the_search_follows_links_and_reports_what_it_could_not_read(tmp_path):
     (run / "proc").unlink()
     (run / "inside").symlink_to(run / "agent")  # a link within the folders is fine
     assert accounts.search(KEY_A, [run]) is False
+    big = tmp_path / "python3.x"
+    big.write_bytes(b"\0" * (2 << 20))  # an ordinary large file elsewhere, as a venv's python link points at
+    (run / "agent" / "python").symlink_to(big)
+    assert accounts.search(KEY_A, [run]) is False
     (run / "closed").mkdir()
     (run / "closed").chmod(0)  # a folder it cannot list: not a clean result
     assert accounts.search(KEY_A, [run]) is None
