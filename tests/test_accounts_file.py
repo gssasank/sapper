@@ -386,3 +386,5 @@ def test_an_account_unusable_at_launch_stops_the_lane_not_the_slot(no_real_keys,
               "freeze": {"commit": "x" * 40, "cli_versions": {}}}
     assert evaluate.run_challenge(eval_dir, frozen, lane, "toy", None).startswith("freeze mismatch: account:")
     assert evaluate.read_lane_log(eval_dir, "k")[-1]["event"] == "freeze_mismatch"
+    (no_real_keys / "accounts.toml").write_text("[account.eval-a\n")  # malformed after the check
+    assert evaluate.run_challenge(eval_dir, frozen, lane, "toy", None).startswith("freeze mismatch: account:")

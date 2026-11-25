@@ -315,15 +315,15 @@ def run_attempt(*, challenge: str, agent: str, model: str = "default", effort: s
         account = accounts.builtin(agent)
         if account is None:
             raise ValueError(f"harness {agent!r} has no built-in account; give the attempt one")
-    elif why := accounts.usable(agent, account):
-        raise accounts.AccountError(why)
     launch_key = None
-    if account.entry_sha256 is not None:  # a declared account: the same-key rule, and its key as launched
-        try:
+    try:
+        if account is not None and (why := accounts.usable(agent, account)):
+            raise accounts.AccountError(why)
+        if account.entry_sha256 is not None:  # a declared account: the same-key rule, and its key as launched
             accounts.check_keys(accounts.declared())
             launch_key = accounts.read_key(account)
-        except ValueError as error:
-            raise accounts.AccountError(str(error)) from None
+    except ValueError as error:  # AccountError included: every account problem at launch stops the lane
+        raise accounts.AccountError(str(error)) from None
     adapter = adapter or load(agent)
     attempt_id = attempt_id or new_attempt_id(challenge, agent)
     runs_root = runs_root or paths.runs_dir(set_name)
@@ -476,8 +476,9 @@ def _guard_key(record: dict, result: AttemptResult | None, launched: str, accoun
     """An attempt on a declared account: the key's value as launched replaced by ``[key]`` in every string of the
     adapter's result (it reaches attempts.jsonl and the lane log), and ``record["key_seen"]``: whether the exact key
     is in a file of the attempt's run, work or /tmp folder (an agent that printed its environment); None when a file
-    could not be read, which the tracing export treats like true. A key the owner wrote into the file meanwhile is
-    handled the same way. Files are not changed."""
+    could not be read, which the tracing export treats like true. The values covered are the key as the runner read
+    it before the launch and the key in the file at the end; a key the owner wrote into the file only in between
+    (rotated in place twice during one attempt) is not, which the plan leaves to the owner. Files are not changed."""
     keys = [launched]
     try:
         current = accounts.read_key(account)
