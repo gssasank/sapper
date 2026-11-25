@@ -12,10 +12,13 @@ Layout of one evaluation, ``/srv/sapper/runs/<ctftiny|dev>/<eval id>/``:
 
 How it runs:
 
-- One subprocess per vendor slot (Claude lanes one after another in one slot; Codex and
-  DeepSeek in their own), each pinned with ``taskset`` to the same 8 CPUs in every wave;
-  the challenge's server containers get the same CPUs. Lanes start at different offsets
-  in one fixed challenge order.
+- One subprocess per stream: one stream per account (Plan 015; a lane without an account uses its agent's
+  built-in one, so today's lanes give one stream per vendor), its lanes one after another. The layout is
+  fixed at the freeze and stored in ``eval.json`` (``streams``): ``size = min(8, cores // streams)`` CPUs
+  each, pinned with ``taskset`` only when ``size`` is at least 4, stream *i* starting at challenge offset
+  ``i*N // streams``; every resume reuses it. The challenge's server containers get the stream's CPUs. An
+  evaluation frozen before streams keeps one slot per vendor on its fixed 8-CPU sets. A declared account's
+  stream holds that account's lock for its whole life (``accounts.AccountLock``).
 - Before every launch the freeze is checked again (code, locks, lanes, prices, CLI
   version, the prepared challenge and its images, checker membership). A mismatch stops
   the lane. So does a CLI version or model that changes during the lane.
@@ -35,9 +38,9 @@ The tool study (Plan 006) is the ``tools`` set, records under ``/srv/sapper/runs
     uv run sapper eval --set tools --lanes sol-medium-fast-K0,sol-medium-fast-K1 --challenges a,b,c
 
 Its lanes (``tools/lanes.toml`` by default) each name a kit (``kit``, ``K0`` for the control) and may
-set ``card_only``. Each vendor slot takes the tasks one by one and runs that task's arms (its lanes
+set ``card_only``. Each stream takes the tasks one by one and runs that task's arms (its lanes
 whose kit matches the task's category; K0 always) back to back in a random order seeded by the
-evaluation id and the task, on the slot's CPU set. The default time limit is 30 minutes. The kits'
+evaluation id and the task, on the stream's CPU set. The default time limit is 30 minutes. The kits'
 folders are frozen with the evaluation. An attempt that contacted a host other than the challenge
 server (``sapper.egress``) is void and rerun once; the rerun counts, void or not. An initial attempt
 that ended in a vendor refusal, unsolved, gets one fresh-session retry (Claude's model fallback
@@ -519,7 +522,7 @@ def arm_order(frozen: dict, lanes: list[dict], cid: str) -> list[dict]:
 
 
 def run_tools_slot(eval_dir: Path, frozen: dict, names: list[str], offset: int, cpuset: str | None) -> str:
-    """One vendor slot of the tool study: task by task, that task's arms back to back in random order."""
+    """One stream of the tool study: task by task, that task's arms back to back in random order."""
     lanes = [frozen["lanes"][name] for name in names]
     for cid in challenge_order(frozen["challenges"], offset):
         arms = arm_order(frozen, lanes, cid)
@@ -708,7 +711,8 @@ def _interrupt_once(*_):
 
 
 def slot_main(eval_dir: Path, lanes: list[str], offset: int, cpuset: str | None) -> int:
-    """Entry point of one slot subprocess: its lanes, one after another."""
+    """Entry point of one stream's subprocess (``sapper eval-slot``): its lanes, one after another, under its
+    account's lock when the account is declared."""
     signal.signal(signal.SIGINT, _interrupt_once)
     signal.signal(signal.SIGTERM, _interrupt_once)
     frozen = json.loads((eval_dir / "eval.json").read_text())

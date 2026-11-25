@@ -158,3 +158,57 @@ def test_the_next_attempt_is_noted_only_once_the_previous_ones_processes_are_gon
     assert lock.running("att-next") == [child.pid]
     assert child.wait(5) is not None and lock.path.read_text() == "att-next"
     lock.release()
+
+
+# ---------------------------------------------------------------- the layout reaches eval.json and sapper eval
+
+
+def test_the_freeze_stores_the_layout(data_dir, tmp_path, monkeypatch):
+    lanes_file = tmp_path / "lanes.toml"
+    lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\n'
+                          '[[lane]]\nname = "b"\nagent = "fake"\nmodel = "clean"\n')
+    for name, stub in (("git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else ""),
+                       ("sync_venv", lambda code: None), ("global_freeze", lambda code, set_name: {"commit": "x" * 40}),
+                       ("challenge_freeze", lambda set_name, cid: {})):
+        monkeypatch.setattr(evaluate, name, stub)
+    eval_dir = tmp_path / "ev"
+    eval_dir.mkdir()
+    frozen = evaluate.create(eval_dir, set_name="test", eval_id="ev-l", challenges=["toy"], time_limit_s=60,
+                             lanes_file=lanes_file)
+    stored = json.loads((eval_dir / "eval.json").read_text())["streams"]
+    assert stored == evaluate.plan_streams(frozen, os.cpu_count() or 1) == frozen["streams"]
+    assert [s["lanes"] for s in stored] == [["a", "b"]]  # one account, one stream: its lanes in turn
+
+
+def test_sapper_eval_starts_one_stream_per_stored_entry_and_a_resume_keeps_it(data_dir, tmp_path, monkeypatch):
+    eval_dir = tmp_path / "ev"
+    (eval_dir / "attempts").mkdir(parents=True)
+    lanes = {n: {"name": n, "agent": agent, "model": "clean", "effort": None, "order": 1, "env": {}}
+             for n, agent in (("a", "fake"), ("b", "other"))}
+    streams = [{"account": "fake", "lanes": ["a"], "cpus": "40-45", "offset": 0},  # not what this machine computes
+               {"account": "other", "lanes": ["b"], "cpus": "46-51", "offset": 3}]
+    frozen = {"eval_id": "ev-s", "set": "test", "time_limit_s": 60, "challenges": ["toy"], "lanes": lanes,
+              "freeze": {"commit": "x" * 40, "cli_versions": {}}, "streams": streams}
+    (eval_dir / "eval.json").write_text(json.dumps(frozen))
+    monkeypatch.setattr(evaluate, "eval_dir_for", lambda *a: eval_dir)
+    monkeypatch.setattr(evaluate, "git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else "")
+    monkeypatch.setattr(evaluate.shutil, "which", lambda name: "/usr/bin/taskset" if name == "taskset" else None)
+    launched = []
+
+    class Slot:
+        def __init__(self, command, env, pass_fds):
+            at = command.index("--lanes")
+            launched.append((command[:3] if command[0] == "taskset" else None, command[at + 1],
+                             command[command.index("--offset") + 1]))
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(evaluate.subprocess, "Popen", Slot)
+    run = lambda lanes: evaluate.main(set_name="test", lanes=lanes, eval_id="ev-s", challenges=None,  # noqa: E731
+                                      time_limit_s=60, lanes_file=None)
+    assert run("all") == 0
+    assert launched == [(["taskset", "-c", "40-45"], "a", "0"), (["taskset", "-c", "46-51"], "b", "3")]
+    launched.clear()
+    assert run("b") == 0  # a resume of one lane: the stored stream, its CPUs and offset
+    assert launched == [(["taskset", "-c", "46-51"], "b", "3")]

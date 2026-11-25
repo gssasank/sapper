@@ -558,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="a refusal follow-up: rerun only what the named Claude lanes refused in EVAL_ID (its own evaluation)")
     p.set_defaults(func=_eval)
 
-    p = sub.add_parser("eval-slot")  # started by 'sapper eval', one per vendor slot
+    p = sub.add_parser("eval-slot")  # started by 'sapper eval', one per stream (one per account)
     p.add_argument("--eval-dir", required=True)
     p.add_argument("--lanes", required=True)
     p.add_argument("--offset", type=int, default=0)
