@@ -609,7 +609,12 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             return f"freeze mismatch: {error}"
         attempt_id = new_attempt_id(cid, name)
         if ACCOUNT_LOCK is not None:
-            ACCOUNT_LOCK.running(attempt_id)
+            try:  # the previous attempt's leftovers gone first, then this attempt noted
+                ACCOUNT_LOCK.running(attempt_id)
+            except RuntimeError as error:
+                log_event(eval_dir, name, "cleanup_failed", challenge=cid, reason=str(error))
+                say(name, f"STOPPED: {error}")
+                return f"cleanup failed: {error}"
         log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id, **followup)
         with Progress(name, cid), _account_stops(eval_dir, name, cid) as stopped:
             record = run_attempt(
@@ -723,6 +728,11 @@ def slot_main(eval_dir: Path, lanes: list[str], offset: int, cpuset: str | None)
             for name in lanes:
                 log_event(eval_dir, name, "interrupted", account=ACCOUNT_LOCK.name)
             return 130
+        except RuntimeError as error:  # a dead holder's processes survive: nothing launches on the account
+            for name in lanes:
+                log_event(eval_dir, name, "cleanup_failed", reason=str(error))
+            say(",".join(lanes), f"STOPPED: {error}")
+            return 1
         if killed:
             log_event(eval_dir, lanes[0], "account_leftovers_killed", account=ACCOUNT_LOCK.name, pids=killed)
     try:

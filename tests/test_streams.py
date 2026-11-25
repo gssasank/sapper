@@ -145,3 +145,16 @@ def test_a_new_holder_kills_what_a_killed_holder_left_running(data_dir, two_acco
 def test_a_built_in_account_takes_no_lock(two_accounts):
     assert accounts.lock_for(accounts.builtin("claude")) is None
     assert accounts.lock_for(accounts.declared()["acc-a"]).name == "acc-a"
+
+
+def test_the_next_attempt_is_noted_only_once_the_previous_ones_processes_are_gone(data_dir, two_accounts):
+    lock = accounts.AccountLock("acc-b")
+    lock.acquire(wait_s=0.1)
+    lock.running("att-previous")
+    child = subprocess.Popen(["sleep", "60"], env={**os.environ, procs.MARKER: "att-previous"}, start_new_session=True)
+    deadline = time.monotonic() + 5
+    while not procs.marked("att-previous") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert lock.running("att-next") == [child.pid]
+    assert child.wait(5) is not None and lock.path.read_text() == "att-next"
+    lock.release()

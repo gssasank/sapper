@@ -35,6 +35,7 @@ import math
 import os
 import re
 import stat
+import time
 import tomllib
 from pathlib import Path
 
@@ -353,9 +354,6 @@ class AccountLock:
         """Block until the lock is held (``on_wait()`` before each wait); return the pids of a dead holder's
         attempt that were killed."""
         import fcntl
-        import time
-
-        from . import procs
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
@@ -368,24 +366,37 @@ class AccountLock:
                     on_wait()
                 time.sleep(self.WAIT_S if wait_s is None else wait_s)
         self.fd = fd
-        left = os.pread(fd, 4096, 0).decode(errors="replace").strip()
+        try:
+            return self.running("")
+        except RuntimeError:
+            self.release()  # the id stays in the file; the next holder tries again
+            raise
+
+    def _clear(self) -> list[int]:
+        """Kill the noted attempt's marked processes, again until none is left (one may fork meanwhile); RuntimeError
+        after ``CLEANUP_S``, with the id kept."""
+        from . import procs
+
+        left = os.pread(self.fd, 4096, 0).decode(errors="replace").strip()
         killed: list[int] = []
         deadline = time.monotonic() + self.CLEANUP_S
-        while left and (pids := procs.kill_marked(left)):  # again until none is left (a child may fork meanwhile)
+        while left and (pids := procs.kill_marked(left)):
             killed += [pid for pid in pids if pid not in killed]
             if time.monotonic() > deadline:
-                self.release()  # the id stays in the file; the next holder tries again
                 raise RuntimeError(f"account {self.name}: processes of attempt {left} survive; nothing launched")
             time.sleep(0.1)
-        self.running("")
         return killed
 
-    def running(self, attempt_id: str) -> None:
-        """Note the attempt now running on the account (empty: none)."""
-        if self.fd is not None:
-            os.ftruncate(self.fd, 0)
-            os.pwrite(self.fd, attempt_id.encode(), 0)
-            os.fsync(self.fd)
+    def running(self, attempt_id: str) -> list[int]:
+        """Note the attempt now running on the account (empty: none), once nothing of the one noted before is
+        left; return the pids killed for that."""
+        if self.fd is None:
+            return []
+        killed = self._clear()
+        os.ftruncate(self.fd, 0)
+        os.pwrite(self.fd, attempt_id.encode(), 0)
+        os.fsync(self.fd)
+        return killed
 
     def release(self) -> None:
         if self.fd is not None:
