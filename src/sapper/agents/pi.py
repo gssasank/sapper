@@ -87,7 +87,7 @@ class PiStream:
         self.usage_by_model: dict[str, dict] = {}
         self.models: list[str] = []
         self.messages = 0
-        self.started = 0                   # assistant messages begun; one without its end has no usage
+        self.turns = 0                     # turns begun (Pi starts one before it sends the request)
         self.with_usage = 0
         self.last: dict | None = None      # the last assistant message
         self.infra_retry_s = 0.0
@@ -95,8 +95,8 @@ class PiStream:
 
     def feed(self, ev: dict) -> None:
         kind = ev.get("type")
-        if kind == "message_start" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
-            self.started += 1
+        if kind == "turn_start":
+            self.turns += 1
         if kind == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
             message = ev["message"]
             self.last = message
@@ -123,6 +123,10 @@ class PiStream:
             self.infra_retry_s += ev["delayMs"] / 1000
         elif kind == "agent_settled":
             self.saw_end = True
+
+    def usage_known(self) -> bool:
+        """Every turn begun has its assistant message, and every assistant message its usage."""
+        return self.messages > 0 and self.with_usage == self.messages and self.turns <= self.messages
 
     def final_text(self) -> str | None:
         content = (self.last or {}).get("content")
@@ -218,8 +222,7 @@ class PiAdapter:
                                          len(stream.tools.calls))
             refused = "suspected" if evidence else None
         complete = outcome.drained and (outcome.reason != "exited" or stream.saw_end)
-        usage_complete = (complete and stream.messages > 0 and stream.with_usage == stream.messages
-                          and stream.started <= stream.messages)
+        usage_complete = complete and stream.usage_known()
         return AttemptResult(
             end_reason=end_reason(outcome, rate_limited, failure is not None), started_at=outcome.started_at,
             ended_at=outcome.ended_at, transcript_path=transcript if transcript.exists() else None,

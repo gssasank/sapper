@@ -154,6 +154,14 @@ def test_the_stream_reader_and_the_settings_it_writes(tmp_path):
     for event in events:
         stream.feed(event)
     assert stream.tools.commands == ["ls"] and stream.failure() == "429: {}" and stream.saw_end
+    answered = {"type": "message_end", "message": {"role": "assistant", "model": "m1", "stopReason": "toolUse",
+                                                   "content": [], "usage": {"input": 5, "output": 1}}}
+    two = pi.PiStream("/w")
+    for event in ({"type": "turn_start"}, answered, {"type": "turn_start"}):  # stopped before the 2nd reply came
+        two.feed(event)
+    assert not two.usage_known()
+    two.feed(answered)
+    assert two.usage_known()
     assert pi.placeholder_usage({"stopReason": "stop", "usage": {"input": 0, "output": 0}})  # no usage reported
     assert not pi.placeholder_usage({"stopReason": "stop", "usage": {"input": 9, "output": 0}})
     assert pi.LIMIT_TEXT.search("402: Insufficient Balance") and not pi.LIMIT_TEXT.search("400: req-402-abc filtered")
