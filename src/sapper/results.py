@@ -35,7 +35,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import paths, report
+from . import accounts, paths, report
 from .evaluate import done_record, read_lane_log, rfield, saved_verdict
 from .langfuse import hits, load_hashes
 
@@ -164,6 +164,7 @@ def collect(config: dict) -> dict:
             if lane["lane"] in lanes:
                 raise ValueError(f"lane {lane['lane']} appears in two evaluations")
             lanes[lane["lane"]] = {**lane, "eval_id": eval_id, "cpus": cpus.get(lane["lane"], []),
+                                   "account": accounts.of_lane(frozen, frozen["lanes"][lane["lane"]]),
                                    "commits": _lane_commits(eval_dir, frozen, lane["lane"]),
                                    "vendor_refused": _vendor_refused(eval_dir, lane["lane"], rep["challenges"]),
                                    "subagents": _subagents(eval_dir, lane["lane"], rep["challenges"])}
@@ -223,7 +224,7 @@ def summarise(data: dict, config: dict, rulings: dict, baseline: dict | None = N
             raise ValueError(f"ruling {label}: {item['lane']} did not solve {item['challenge']} in the records")
         ruled.append({"label": label, "lane": item["lane"], "challenge": item["challenge"],
                       "decision": item["decision"], "reason": item["reason"].strip()})
-    named = any((lane.get("account") or {"name": lane["agent"]})["name"] != lane["agent"] for lane in lanes)
+    named = any(lane["account"]["name"] != lane["agent"] for lane in lanes)
     rows = []
     for lane in lanes:
         n = len(challenges)

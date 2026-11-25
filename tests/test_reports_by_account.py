@@ -105,3 +105,21 @@ def test_the_tool_study_pairs_within_an_account_and_names_what_it_cannot_pair():
     assert summary["unpaired"] == [{"lanes": ["k2-b"], "k0_lanes": 0}]
     md = results_tools.render(summary, "m", "t", "tools-x")["README.md"]
     assert "Not paired" in md and "k2-b (0 K0 lanes)" in md
+
+
+def test_a_set_of_an_old_and_a_declared_evaluation_builds(evaluation, tmp_path):
+    eval_dir, declare = evaluation
+    old = paths.runs_dir("test") / "ev-old"
+    (old / "attempts").mkdir(parents=True)
+    frozen = {"eval_id": "ev-old", "set": "test", "time_limit_s": 60, "challenges": ["toy"],
+              "lanes": {"c": lane("c", "clean")}, "freeze": {"commit": "a" * 40, "cli_versions": {"fake": "1.0"}}}
+    (old / "eval.json").write_text(json.dumps(frozen))
+    evaluate.run_lane(old, frozen, frozen["lanes"]["c"], 0, None)
+    declare()
+    folder = tmp_path / "results" / "mixed"
+    folder.mkdir(parents=True)
+    (folder / "config.toml").write_text('title = "Mixed"\nset = "test"\nevals = ["ev-acct", "ev-old"]\n'
+                                        'lanes = ["a", "b", "c"]\n')
+    (folder / "method.md").write_text("### Method\n\nOne run.\n")
+    rows = {r["lane"]: r for r in csv.DictReader(io.StringIO(results.build(folder)["lanes.csv"]))}
+    assert (rows["b"]["account"], rows["c"]["account"]) == ("eval-x", "fake")
