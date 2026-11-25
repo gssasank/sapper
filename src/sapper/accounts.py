@@ -319,13 +319,14 @@ def search(key: str, folders: list[Path]) -> bool | None:
                     read = 0
                     with path.open("rb") as handle:
                         tail = b""
-                        while chunk := handle.read(1 << 20 if limit is None else min(1 << 20, limit + 1 - read)):
+                        while chunk := handle.read(1 << 20 if limit is None else min(1 << 20, limit - read)):
                             if needle in tail + chunk:
                                 return True
                             tail = chunk[-(len(needle) - 1):] if len(needle) > 1 else b""
                             read += len(chunk)
-                            if limit is not None and read > limit:
-                                unread = True  # a large file elsewhere: not read to its end
+                            if limit is not None and read >= limit:
+                                if handle.read(1):  # more than the cap: a large file elsewhere, not read to its end
+                                    unread = True
                                 break
                 except OSError:
                     unread = True
