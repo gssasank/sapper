@@ -104,8 +104,9 @@ class PiStream:
             self.messages += 1
             model = message.get("model")  # the id asked for: usage and its price row are keyed by it
             # The provider's model: responseModel when Pi reports one (only when it differs from the id asked for),
-            # else that id, but only for a message the provider answered (not Pi's placeholder on a refused request).
-            answered = message.get("responseModel") or (model if not placeholder_usage(message) else None)
+            # else that id, but only for a message the provider answered (not one that ended in an error).
+            answered = message.get("responseModel") or (model if message.get("stopReason") not in ("error", "aborted")
+                                                        else None)
             if isinstance(answered, str) and answered and answered not in self.models:
                 self.models.append(answered)
             if isinstance(message.get("thinkingLevel"), str):
@@ -153,8 +154,7 @@ def write_settings(agent_dir: Path, spec: AttemptSpec, key_command: str) -> None
     provider: dict[str, Any] = {"apiKey": key_command}
     if account.base_url:  # an endpoint of its own: Pi needs its API and the model
         provider.update(baseUrl=account.base_url, api=account.api or "openai-completions", authHeader=True,
-                        # reasoning: without it Pi lowers any effort to off, and sends no "disabled" for off
-                        models=[{"id": spec.model, **({"reasoning": True} if spec.effort else {})}])
+                        models=[{"id": spec.model, **({"reasoning": True} if spec.effort else {})}])  # else: off
     (agent_dir / "models.json").write_text(json.dumps({"providers": {account.provider: provider}}, indent=1))
 
 
@@ -185,8 +185,9 @@ class PiAdapter:
             return failed("Pi takes no MCP server here")
         if not self.sandboxed:  # its key file exists only inside the view
             return failed("Pi runs only inside the sandbox")
-        if account.base_url and spec.effort in ("xhigh", "max"):  # Pi clamps them to high on a model row of ours
-            return failed(f"Pi runs an endpoint of its own at most at effort high, not {spec.effort}")
+        if account.base_url and spec.effort in ("off", "xhigh", "max"):
+            # On a model row of ours Pi clamps xhigh and max to high, and cannot send an explicit off.
+            return failed(f"Pi runs an endpoint of its own at efforts minimal to high (or none), not {spec.effort}")
         if not spec.model or spec.model == "default" or (spec.effort and spec.effort not in EFFORTS):
             return failed(f"Pi needs a model, and an effort in {EFFORTS}")
         try:

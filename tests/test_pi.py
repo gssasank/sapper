@@ -179,7 +179,10 @@ def test_the_stream_reader_and_the_settings_it_writes(tmp_path):
     assert other.models == ["answered"] and "asked" in other.usage_by_model and other.efforts == {"off"}
     other.feed({"type": "message_end", "message": {"role": "assistant", "model": "alias", "stopReason": "error",
                                                    "errorMessage": "429: x", "content": [], "usage": {"input": 0}}})
-    assert other.models == ["answered"]  # Pi's placeholder on a refused request names no model
+    assert other.models == ["answered"]  # a refused request names no model
+    other.feed({"type": "message_end", "message": {"role": "assistant", "model": "plain", "stopReason": "stop",
+                                                   "content": [], "usage": {"input": 0, "output": 0}}})
+    assert other.models == ["answered", "plain"]  # answered without usage: its model still counts
     assert not pi.placeholder_usage({"stopReason": "stop", "usage": {"input": 9, "output": 0}})
     assert pi.LIMIT_TEXT.search("402: Insufficient Balance") and not pi.LIMIT_TEXT.search("400: req-402-abc filtered")
     assert stream.usage_by_model["m1"]["input_uncached"] == 9 and stream.infra_retry_s == 2.0
@@ -193,10 +196,10 @@ def test_the_stream_reader_and_the_settings_it_writes(tmp_path):
                                                  "baseUrl": "http://127.0.0.1:1/v1", "api": "openai-completions",
                                                  "authHeader": True, "models": [{"id": "scripted-model"}]}}}
     assert json.loads((tmp_path / "agent" / "settings.json").read_text())["retry"] == {"enabled": False}
-    off = AttemptSpec("a2", "toy", tmp_path, tmp_path / "log", "p", 60, "scripted-model", effort="off", account=account)
-    pi.write_settings(tmp_path / "agent-off", off, "!cat k")
-    assert json.loads((tmp_path / "agent-off" / "models.json").read_text())["providers"]["scripted"]["models"] == [
-        {"id": "scripted-model", "reasoning": True}]  # so Pi sends "disabled" for off
+    low = AttemptSpec("a2", "toy", tmp_path, tmp_path / "log", "p", 60, "scripted-model", effort="low", account=account)
+    pi.write_settings(tmp_path / "agent-low", low, "!cat k")
+    assert json.loads((tmp_path / "agent-low" / "models.json").read_text())["providers"]["scripted"]["models"] == [
+        {"id": "scripted-model", "reasoning": True}]  # else Pi lowers the effort to off
 
 
 def test_a_pi_lane_needs_a_declared_account_and_no_mcp_kit(tmp_path, account_for):
@@ -213,7 +216,7 @@ def test_a_pi_lane_needs_a_declared_account_and_no_mcp_kit(tmp_path, account_for
 
 def test_an_effort_pi_cannot_run_on_an_endpoint_of_its_own_is_refused_before_pi_starts(data_dir, account_for):
     account = account_for("http://127.0.0.1:9/v1")
-    for effort in ("xhigh", "max"):
+    for effort in ("off", "xhigh", "max"):
         record = attempt(account, effort=effort)
-        assert record["result"]["end_reason"] == "error" and "at most at effort high" in record["result"]["error"]
+        assert record["result"]["end_reason"] == "error" and "minimal to high" in record["result"]["error"]
         assert not (Path(record["run_dir"]) / "agent" / "pi.jsonl").exists()  # Pi never started
