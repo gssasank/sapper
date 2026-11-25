@@ -55,7 +55,7 @@ ENDPOINT_NAME = re.compile(r"BASE_URL", re.I)  # also lost: an inherited endpoin
 REDACTED = "[key]"
 REDACTED_IN_COMMAND = "REDACTED-KEY"  # in a command: a placeholder the audit's URL parsing still accepts
 MAX_KEY_BYTES = 4096
-OUTSIDE_READ_BYTES = 1 << 20  # the most the search reads of a linked file outside the attempt's folders
+OUTSIDE_READ_BYTES = 256 << 20  # the most the search reads of a linked file outside the attempt's folders (a venv's python, a libc)
 
 
 def builtin(agent: str) -> Account | None:
@@ -281,7 +281,7 @@ def search(key: str, folders: list[Path]) -> bool | None:
     """True when ``key``'s exact bytes appear in a file under ``folders`` (not an encoded or split key); None when the
     search is incomplete (never a clean false). It stays inside the folders: a link to a folder elsewhere is not
     followed and makes the result incomplete; a link to a file is read as a reader after it would read it (a link to
-    the key file is found), at most ``OUTSIDE_READ_BYTES`` of a file outside the folders."""
+    the key file is found), at most ``OUTSIDE_READ_BYTES`` (256 MiB) of a file outside the folders."""
     needle, unread = key.encode(), False
     roots = [os.path.realpath(f) for f in folders]
 
