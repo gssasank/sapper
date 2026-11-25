@@ -78,6 +78,16 @@ def test_an_exchange_is_recorded_with_usage_cost_and_its_conversation(data_dir, 
 
 
 @needs_pi
+def test_the_lanes_effort_is_the_one_pi_runs_at(data_dir, account_for):
+    with ScriptedEndpoint([{"kind": "text", "content": "ok"}], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url), effort="high")
+    lines = [json.loads(l) for l in (Path(record["run_dir"]) / "agent" / "pi.jsonl").read_text().splitlines() if l]
+    levels = {l["message"].get("thinkingLevel") for l in lines if l["type"] == "message_end"
+              and l["message"].get("role") == "assistant"}
+    assert record["result"]["end_reason"] == "finished" and levels == {"high"}
+
+
+@needs_pi
 def test_a_shell_that_prints_its_environment_does_not_print_the_key(data_dir, account_for, monkeypatch):
     monkeypatch.setenv("SCRIPTED_API_KEY", KEY)  # even when the controller's own environment holds it
     with ScriptedEndpoint([tool("env > env.txt; ls -A /var/tmp > vartmp.txt"), {"kind": "text", "content": "done"}],
@@ -163,6 +173,10 @@ def test_the_stream_reader_and_the_settings_it_writes(tmp_path):
     two.feed(answered)
     assert two.usage_known()
     assert pi.placeholder_usage({"stopReason": "stop", "usage": {"input": 0, "output": 0}})  # no usage reported
+    other = pi.PiStream("/w")
+    other.feed({"type": "message_end", "message": {"role": "assistant", "model": "asked", "responseModel": "answered",
+                                                   "thinkingLevel": "off", "content": [], "usage": {"input": 1}}})
+    assert other.models == ["answered"] and "asked" in other.usage_by_model and other.efforts == {"off"}
     assert not pi.placeholder_usage({"stopReason": "stop", "usage": {"input": 9, "output": 0}})
     assert pi.LIMIT_TEXT.search("402: Insufficient Balance") and not pi.LIMIT_TEXT.search("400: req-402-abc filtered")
     assert stream.usage_by_model["m1"]["input_uncached"] == 9 and stream.infra_retry_s == 2.0

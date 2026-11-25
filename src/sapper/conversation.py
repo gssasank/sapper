@@ -403,7 +403,7 @@ def pi(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
             pending = []
             took = message.get("durationMs")
             gen["end"] = began + took / 1000 if began is not None and isinstance(took, (int, float)) else None
-            gen["model"] = message.get("model")
+            gen["model"] = message.get("responseModel") or message.get("model")  # the provider's answer, if it differs
             for block in message.get("content") or []:
                 if not isinstance(block, dict):
                     continue

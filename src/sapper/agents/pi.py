@@ -85,7 +85,8 @@ class PiStream:
         self.cwd = cwd
         self.tools = ToolLog()
         self.usage_by_model: dict[str, dict] = {}
-        self.models: list[str] = []
+        self.models: list[str] = []        # as the provider reported them (responseModel), else as asked
+        self.efforts: set[str] = set()     # the thinking level Pi says it ran each message at
         self.messages = 0
         self.turns = 0                     # turns begun (Pi starts one before it sends the request)
         self.with_usage = 0
@@ -101,9 +102,12 @@ class PiStream:
             message = ev["message"]
             self.last = message
             self.messages += 1
-            model = message.get("model")
-            if isinstance(model, str) and model and model not in self.models:
-                self.models.append(model)
+            model = message.get("model")  # the id asked for: usage and its price row are keyed by it
+            answered = message.get("responseModel") or model  # Pi sets responseModel only when the provider differs
+            if isinstance(answered, str) and answered and answered not in self.models:
+                self.models.append(answered)
+            if isinstance(message.get("thinkingLevel"), str):
+                self.efforts.add(message["thinkingLevel"])
             usage = message.get("usage")
             if placeholder_usage(message):  # Pi's zero-filled counters on a message the provider never answered
                 usage = None
@@ -147,7 +151,8 @@ def write_settings(agent_dir: Path, spec: AttemptSpec, key_command: str) -> None
     provider: dict[str, Any] = {"apiKey": key_command}
     if account.base_url:  # an endpoint of its own: Pi needs its API and the model
         provider.update(baseUrl=account.base_url, api=account.api or "openai-completions", authHeader=True,
-                        models=[{"id": spec.model}])
+                        models=[{"id": spec.model, **({"reasoning": True} if spec.effort and spec.effort != "off"
+                                                      else {})}])  # without it Pi lowers any effort to off
     (agent_dir / "models.json").write_text(json.dumps({"providers": {account.provider: provider}}, indent=1))
 
 
@@ -176,6 +181,8 @@ class PiAdapter:
             return failed("Pi needs a declared account (sapper.accounts)")
         if spec.kit and spec.kit.mcp:
             return failed("Pi takes no MCP server here")
+        if not self.sandboxed:  # its key file exists only inside the view
+            return failed("Pi runs only inside the sandbox")
         if not spec.model or spec.model == "default" or (spec.effort and spec.effort not in EFFORTS):
             return failed(f"Pi needs a model, and an effort in {EFFORTS}")
         try:
@@ -184,29 +191,25 @@ class PiAdapter:
             return failed(str(error))
         spec.log_dir.mkdir(parents=True, exist_ok=True)
         agent_dir = spec.log_dir / "pi-agent"
-        write_settings(agent_dir, spec, f"!cat {KEY_IN_VIEW}" if self.sandboxed else f"!cat {account.key_file}")
+        write_settings(agent_dir, spec, f"!cat {KEY_IN_VIEW}")
         argv = self.build_argv(spec)
         env = {**agent_env(spec), "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1"}
         env.pop(account.key_var or "", None)  # the key reaches Pi only through the file in the view
         notes = {"cli": "pi", "cli_version": installed_version(self.executable) or "unknown",
                  "argv": json.dumps(argv[1:]), "account": account.name}
-        read_end = None
-        launch = argv
-        if self.sandboxed:
-            read_end, write_end = os.pipe()
-            os.write(write_end, key.encode())
-            os.close(write_end)
-            launch = sandbox.wrap(spec, data=((read_end, KEY_IN_VIEW),)) + argv
-            notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
+        read_end, write_end = os.pipe()
+        os.write(write_end, key.encode())
+        os.close(write_end)
+        launch = sandbox.wrap(spec, data=((read_end, KEY_IN_VIEW),)) + argv
+        notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
         stream = PiStream(str(spec.workdir))
         transcript = spec.log_dir / INFO.transcript
         try:
             outcome = run_streaming(launch, stdin_text=spec.prompt, cwd=spec.workdir, env=env, transcript=transcript,
                                     stderr_log=spec.log_dir / "pi.stderr.log", time_limit_s=spec.time_limit_s,
-                                    stop=stop, on_event=stream.feed, pass_fds=(read_end,) if read_end else ())
+                                    stop=stop, on_event=stream.feed, pass_fds=(read_end,))
         finally:
-            if read_end is not None:
-                os.close(read_end)
+            os.close(read_end)
         stream.tools.write(spec.log_dir / INFO.tool_records)
         failure = stream.failure()
         if failure:  # the key out before any cut (the runner replaces it again in the whole result)
@@ -221,6 +224,9 @@ class PiAdapter:
             evidence = suspected_refusal(final.replace(key, accounts.REDACTED) if final else final,
                                          len(stream.tools.calls))
             refused = "suspected" if evidence else None
+        other = sorted(stream.efforts - {spec.effort}) if spec.effort else []
+        if other and not failure:  # the lane's effort not applied: not the setting the lane names
+            failure = f"Pi ran at thinking {', '.join(other)}, not the lane's {spec.effort}"
         complete = outcome.drained and (outcome.reason != "exited" or stream.saw_end)
         usage_complete = complete and stream.usage_known()
         return AttemptResult(
