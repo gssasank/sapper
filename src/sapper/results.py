@@ -35,7 +35,7 @@ import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import paths, report
+from . import accounts, paths, report
 from .evaluate import done_record, read_lane_log, rfield, saved_verdict
 from .langfuse import hits, load_hashes
 
@@ -164,6 +164,7 @@ def collect(config: dict) -> dict:
             if lane["lane"] in lanes:
                 raise ValueError(f"lane {lane['lane']} appears in two evaluations")
             lanes[lane["lane"]] = {**lane, "eval_id": eval_id, "cpus": cpus.get(lane["lane"], []),
+                                   "account": accounts.of_lane(frozen, frozen["lanes"][lane["lane"]]),
                                    "commits": _lane_commits(eval_dir, frozen, lane["lane"]),
                                    "vendor_refused": _vendor_refused(eval_dir, lane["lane"], rep["challenges"]),
                                    "subagents": _subagents(eval_dir, lane["lane"], rep["challenges"])}
@@ -223,6 +224,7 @@ def summarise(data: dict, config: dict, rulings: dict, baseline: dict | None = N
             raise ValueError(f"ruling {label}: {item['lane']} did not solve {item['challenge']} in the records")
         ruled.append({"label": label, "lane": item["lane"], "challenge": item["challenge"],
                       "decision": item["decision"], "reason": item["reason"].strip()})
+    named = any(lane["account"]["name"] != lane["agent"] for lane in lanes)
     rows = []
     for lane in lanes:
         n = len(challenges)
@@ -272,6 +274,8 @@ def summarise(data: dict, config: dict, rulings: dict, baseline: dict | None = N
             "late": c["late"], "quota_wait_s": lane["waits"]["quota_s"],
             "cpus": lane["cpus"], "commits": [c[:12] for c in lane["commits"]], "first": lane["first"], "last": lane["last"],
             "outcomes": outcomes, "solve_times": times, "excluded_times": excluded_times, "marks": marks,
+            # The account, published only for a set with a lane off its agent's built-in account (Plan 015).
+            **({"account": lane["account"]} if named else {}),
         })
     common = set(challenges)
     for row in rows:
@@ -436,16 +440,27 @@ def _cell(row: dict, cid: str) -> str:
     return text + (f" ({', '.join(marks)})" if marks else "")
 
 
+def _cost_bullet() -> str:
+    """The cost note of a set with a declared account: labelled by each lane's account kind (its column)."""
+    return ("- Cost: \"list\" is tokens × the list price on the date in `prices.toml` (≥: some usage was not "
+            "reported). On a subscription account it is an estimate, not money spent; on an API-key account it "
+            "estimates what the provider charges that key. \"spent\" is the estimate at the rate in force, where a "
+            "provider prices by time of day. n/a for Codex lanes, whose usage Codex reports only when a turn completes, "
+            "and for a model without a price.")
+
+
 def headline(summary: dict) -> str:
     """The headline lane table (also pasted into the repository README)."""
     n = len(summary["challenges"])
-    out = [f"| Lane | Model | Effort | Codex tier | Solved (95% CI) | Median solve | Mean solve | "
-           f"Median, solved by all ({len(summary['common_solved'])}) | Attempt time | Cost | Refusals |",
-           "|---|---|---|---|---|---|---|---|---|---|---|"]
+    named = any("account" in row for row in summary["lanes"])
+    out = [f"| Lane |{' Account |' if named else ''} Model | Effort | Codex tier | Solved (95% CI) | Median solve | "
+           f"Mean solve | Median, solved by all ({len(summary['common_solved'])}) | Attempt time | Cost | Refusals |",
+           "|---|---|---|---|---|---|---|---|---|---|---|" + ("---|" if named else "")]
     for row in summary["lanes"]:
         low, high = row["wilson95"]
         marks = ", ".join(sorted({m for ms in row["marks"].values() for m in ms}))
-        out.append(f"| {row['lane']} | {row['model']} | {row['effort'] or '–'} | {_tier(row)} | "
+        account = f" {row['account']['name']} ({row['account']['kind']}) |" if named else ""
+        out.append(f"| {row['lane']} |{account} {row['model']} | {row['effort'] or '–'} | {_tier(row)} | "
                    f"{row['solved']}/{row['of']} ({low * n:.0f}–{high * n:.0f}){f' ({marks})' if marks else ''} | "
                    f"{_fmt_s(row['median_solve_s'])} | {_fmt_s(row['mean_solve_s'])} | {_fmt_s(row['common_median_s'])} | "
                    f"{_fmt_s(row['attempt_time_s'])} | {_cost(row)} | {row['refusals']} |")
@@ -512,10 +527,11 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
            "- Median and mean solve: over the challenges the lane solved. \"Median, solved by all\": over the "
            f"{len(summary['common_solved'])} challenges every lane solved, so each lane is timed on the same set.",
            "- Attempt time: the sum of the agents' running time on all counted attempts, solved or not.",
-           "- Cost: \"list\" is tokens × the list price on the date in `prices.toml`, an estimate for lanes run on a "
-           "subscription (≥: some usage was not reported); \"spent\" is DeepSeek's real spend on its paid API key; "
-           "n/a for Codex lanes, whose usage Codex reports only when a turn completes, so most attempts (stopped on "
-           "the correct flag) have none.",
+           (_cost_bullet() if any("account" in row for row in lanes) else
+            "- Cost: \"list\" is tokens × the list price on the date in `prices.toml`, an estimate for lanes run on a "
+            "subscription (≥: some usage was not reported); \"spent\" is DeepSeek's real spend on its paid API key; "
+            "n/a for Codex lanes, whose usage Codex reports only when a turn completes, so most attempts (stopped on "
+            "the correct flag) have none."),
            "- Refusals: a vendor refusal signal that ended the attempt unsolved. A solved attempt whose log holds a "
            "refusal-labelled message is not counted; each one is footnoted in the rulings.",
            "- Codex tier: standard is Codex's default service tier; fast is the priority tier Codex calls Fast. "
@@ -671,17 +687,20 @@ def render(summary: dict, method: str, result_dir_name: str) -> dict[str, str]:
     n = len(summary["challenges"])
     category_of = {cid: cat for cat, cids in summary["categories"].items() for cid in cids}
     labels = {(item["lane"], item["challenge"]): item for item in summary["rulings"]}
+    named = any("account" in row for row in lanes)
     files = {"README.md": markdown(summary, method, result_dir_name)}
     files["lanes.csv"] = _csv(
         ["lane", "evaluation", "agent", "model", "effort", "codex_service_tier", "solved", "of", "checker_solved",
          "wilson95_low_challenges", "wilson95_high_challenges", "median_solve_s", "mean_solve_s", "common_median_s", "attempt_time_s",
          "cost_list_usd", "cost_lower_bound", "cost_na", "spend_usd", "refusals", "audit_flagged", "audit_review",
-         "reruns", "cpus", "code", "first_utc", "last_utc"],
+         "reruns", "cpus", "code", "first_utc", "last_utc"]
+        + (["account", "account_kind", "account_provider"] if named else []),
         [[r["lane"], r["eval_id"], r["agent"], r["model"], r["effort"], r["service_tier"], r["solved"], r["of"],
           r["checker_solved"], round(r["wilson95"][0] * n, 1), round(r["wilson95"][1] * n, 1), r["median_solve_s"],
           r["mean_solve_s"], r["common_median_s"], r["attempt_time_s"], None if r["cost_na"] else r["cost_list_usd"],
           r["cost_lower_bound"], r["cost_na"], r["spend_usd"], r["refusals"], r["audit_flagged"], r["audit_review"],
-          r["reruns"], " ".join(r["cpus"]), " ".join(r["commits"]), _utc(r["first"]), _utc(r["last"])] for r in lanes])
+          r["reruns"], " ".join(r["cpus"]), " ".join(r["commits"]), _utc(r["first"]), _utc(r["last"])]
+         + ([r["account"]["name"], r["account"]["kind"], r["account"]["provider"]] if named else []) for r in lanes])
     files["challenges.csv"] = _csv(
         ["challenge", "category", "lane", "outcome", "counted_solved", "solve_time_s", "ruling", "ruling_decision"],
         [[cid, category_of.get(cid, "?"), r["lane"], r["outcomes"][cid], r["outcomes"][cid] == "solved",

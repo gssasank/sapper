@@ -28,7 +28,7 @@ import statistics
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import paths
+from . import accounts, paths
 from .agents.base import is_placeholder_model
 from .evaluate import (attempts_of, before_model_work, done_record, is_done, read_lane_log, rfield, saved_verdict,
                        service_tier, verdict)
@@ -107,6 +107,7 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
     first_ts, last_ts = None, None
     reruns = set()
     audit_notes = []
+    key_seen = []  # attempts whose account's key was found in their files: the owner replaces that key
     for cid in challenges:
         history = attempts_of(eval_dir, name, cid)
         counted = None
@@ -128,6 +129,8 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
                 audit_notes.append({"challenge": cid, "attempt_id": record["attempt_id"], "result": audit["result"],
                                     "solved": bool(solved), "counted": is_counted,
                                     "flagged": _reasons(audit.get("flagged")), "review": _reasons(audit.get("review"))})
+            if record.get("key_seen"):
+                key_seen.append({"challenge": cid, "attempt_id": record["attempt_id"]})
             if is_counted:
                 counted = (record, solved, run_dir)
                 continue
@@ -220,6 +223,10 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
         "counts": counts, "stops": stops, "first": first_ts, "last": last_ts,
         "cells": cells, "solve_times": solve_times, "solved_ids": sorted(solved_ids),
         "audit_notes": audit_notes, "retried": retried,
+        "account": accounts.of_lane(frozen, frozen["lanes"][name]),
+        "key_seen": key_seen + [{"challenge": cid, "attempt_id": record["attempt_id"]} for cid in challenges
+                                for _, _, record in attempts_of(eval_dir, name, cid, None, True)
+                                if record is not None and record.get("key_seen")],  # the tool study's retries
     }
 
 
@@ -262,9 +269,31 @@ def build(eval_dir: Path) -> dict:
         meta_path = paths.benchmarks_dir(frozen["set"]) / cid / "challenge.json"
         category = json.loads(meta_path.read_text()).get("category", "?") if meta_path.is_file() else "?"
         categories.setdefault(category, []).append(cid)
+    only_builtin = accounts.only_builtin(frozen, names)
+    if only_builtin and not any(lane["key_seen"] for lane in lanes):  # as before accounts: the same report.json
+        for lane in lanes:
+            del lane["account"], lane["key_seen"]
     return {"eval_id": frozen["eval_id"], "set": frozen["set"], "commit": frozen["freeze"]["commit"],
+            **({} if only_builtin else {"only_builtin": False}),
             "time_limit_s": frozen["time_limit_s"], "challenges": frozen["challenges"], "lanes": lanes,
             "common_solved": sorted(common), "categories": categories, "amendments": frozen.get("amendments") or []}
+
+
+def _cost_note(lanes: list[dict]) -> str:
+    """The cost note by account kind (an evaluation with a declared account)."""
+    by_kind: dict[str, list[str]] = {}
+    for lane in lanes:
+        by_kind.setdefault(lane["account"]["kind"] or "unknown", []).append(f"{lane['lane']} ({lane['account']['name']})")
+    parts = [f"{', '.join(names)}: {KIND_COST.get(kind, 'list-price estimate')}" for kind, names in by_kind.items()]
+    return ("- Cost is tokens × the list price in prices.toml (cache reads and writes priced separately), labelled by "
+            "each lane's account: " + "; ".join(parts) + ". The spend column is the estimate at the rate in force when "
+            "a provider prices by time of day. ≥ marks a lower bound (usage not fully reported), n/a a model without a "
+            "published price.")
+
+
+KIND_COST = {"subscription": "a list-price estimate, not money spent (a subscription)",
+             "api_key": "a list-price estimate of what the provider charges the account's key",
+             "none": "no model, no cost"}
 
 
 def attempts_of_any(eval_dir: Path, name: str) -> bool:
@@ -274,6 +303,7 @@ def attempts_of_any(eval_dir: Path, name: str) -> bool:
 
 def markdown(report: dict) -> str:
     lanes = report["lanes"]
+    legacy = report.get("only_builtin", True)  # every lane on its agent's built-in account: the wording of before
     n = len(report["challenges"])
     out = [f"## {report['set']} evaluation {report['eval_id']}", "",
            f"Code {(report.get('amendments') or [{'old_commit': report['commit']}])[0]['old_commit'][:12]}"
@@ -281,7 +311,8 @@ def markdown(report: dict) -> str:
            f"{n} challenges.", ""]
     out += ["| Lane | Model | Effort | Service tier | Solved (95% CI) | Median solve | Mean solve | Median, solved by all "
             f"({len(report['common_solved'])}) | Attempt time | Tokens in / cached / out | List-price cost | "
-            "DeepSeek spend | Refusals | Audit notes (all attempts): flagged / incomplete / review | Retries | Dates |",
+            f"{'DeepSeek spend' if legacy else 'Spend (rate in force)'} | Refusals | Audit notes (all attempts): "
+            "flagged / incomplete / review | Retries | Dates |",
             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for lane in lanes:
         usage, c = lane["usage"], lane["counts"]
@@ -315,6 +346,7 @@ def markdown(report: dict) -> str:
             "reads the logs. Each attempt with a note is listed below.",
             "- The 95% interval is Wilson's, on the solved count. With one run per lane the counts are noisy: lanes whose "
             "intervals overlap heavily are not ranked. Compare lanes challenge by challenge in the grid.",
+            _cost_note(lanes) if not legacy else
             "- Cost is tokens × the list price in prices.toml for every lane (cache reads and writes priced separately; "
             "DeepSeek at its peak rate). Claude and Codex ran on subscriptions, so their figure is a list-price estimate, "
             "not money spent; DeepSeek's actual spend is in its own column. ≥ marks a lower bound (usage not fully "
@@ -328,6 +360,11 @@ def markdown(report: dict) -> str:
             "? = no completed attempt; – = not run; † = rerun after a usage limit cut the first attempt short.",
             "- Service tier: Codex lanes only. default is Codex's standard tier; priority is the tier Codex calls Fast "
             "(\"1.5x speed\" in codex-cli 0.167.1's model list), used only where the lane says so. – for Claude and DeepSeek lanes."]
+    seen = [(lane, item) for lane in lanes for item in lane.get("key_seen") or []]
+    if seen:
+        out.append("- **Account keys seen in attempt files**: replace each key below at its provider (the attempts are "
+                   "not sent to tracing): " + "; ".join(f"{lane['lane']} {item['challenge']} ({item['attempt_id']}, "
+                                                       f"account {lane['account']['name']})" for lane, item in seen) + ".")
     for change in report.get("amendments") or []:
         out.append(f"- ² Code changed during the evaluation, {_date(change['at'])}: {change['old_commit'][:12]} → "
                    f"{change['new_commit'][:12]}, accepted as a bookkeeping fix (nothing the agents see or run with). "
