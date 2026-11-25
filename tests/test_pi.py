@@ -180,9 +180,12 @@ def test_the_stream_reader_and_the_settings_it_writes(tmp_path):
     other.feed({"type": "message_end", "message": {"role": "assistant", "model": "alias", "stopReason": "error",
                                                    "errorMessage": "429: x", "content": [], "usage": {"input": 0}}})
     assert other.models == ["answered"]  # a refused request names no model
+    other.feed({"type": "message_end", "message": {"role": "assistant", "model": "alias", "stopReason": "error",
+                                                   "responseModel": "served-then-filtered", "content": []}})
+    assert other.models == ["answered", "served-then-filtered"]  # the provider's own report, whatever the stop
     other.feed({"type": "message_end", "message": {"role": "assistant", "model": "plain", "stopReason": "stop",
                                                    "content": [], "usage": {"input": 0, "output": 0}}})
-    assert other.models == ["answered", "plain"]  # answered without usage: its model still counts
+    assert other.models == ["answered", "served-then-filtered", "plain"]  # answered without usage still counts
     assert not pi.placeholder_usage({"stopReason": "stop", "usage": {"input": 9, "output": 0}})
     assert pi.LIMIT_TEXT.search("402: Insufficient Balance") and not pi.LIMIT_TEXT.search("400: req-402-abc filtered")
     assert stream.usage_by_model["m1"]["input_uncached"] == 9 and stream.infra_retry_s == 2.0
@@ -220,3 +223,25 @@ def test_an_effort_pi_cannot_run_on_an_endpoint_of_its_own_is_refused_before_pi_
         record = attempt(account, effort=effort)
         assert record["result"]["end_reason"] == "error" and "minimal to high" in record["result"]["error"]
         assert not (Path(record["run_dir"]) / "agent" / "pi.jsonl").exists()  # Pi never started
+
+
+@needs_pi
+def test_an_effort_pi_does_not_apply_ends_the_attempt_as_an_error(data_dir, account_for, monkeypatch):
+    """The guard for a model row that does not let Pi reason (the route for an account without base_url)."""
+    real = pi.write_settings
+
+    def without_reasoning(agent_dir, spec, key_command):
+        real(agent_dir, spec, key_command)
+        path = agent_dir / "models.json"
+        models = json.loads(path.read_text())
+        for provider in models["providers"].values():
+            for row in provider.get("models", []):
+                row.pop("reasoning", None)
+        path.write_text(json.dumps(models))
+
+    monkeypatch.setattr(pi, "write_settings", without_reasoning)
+    with ScriptedEndpoint([{"kind": "text", "content": "ok"}], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url), effort="high")
+    result = record["result"]
+    assert result["end_reason"] == "error" and result["refused"] is None
+    assert result["error"] == "Pi ran at thinking off, not the lane's high"

@@ -103,8 +103,9 @@ class PiStream:
             self.last = message
             self.messages += 1
             model = message.get("model")  # the id asked for: usage and its price row are keyed by it
-            # The provider's model: responseModel when Pi reports one (only when it differs from the id asked for),
-            # else that id, but only for a message the provider answered (not one that ended in an error).
+            # The provider's model: a reported responseModel counts whatever the stop reason (it comes only from the
+            # provider's own stream, and Pi sets it only when it differs from the id asked for); the id asked for
+            # counts only for a message that did not end in an error or abort (there it would be a guess).
             answered = message.get("responseModel") or (model if message.get("stopReason") not in ("error", "aborted")
                                                         else None)
             if isinstance(answered, str) and answered and answered not in self.models:
