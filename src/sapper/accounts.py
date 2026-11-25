@@ -317,7 +317,7 @@ def search(key: str, folders: list[Path]) -> bool | None:
                         continue
                     limit = None if inside(path) else OUTSIDE_READ_BYTES
                     read = 0
-                    with path.open("rb") as handle:
+                    with path.open("rb", buffering=-1 if limit is None else 0) as handle:  # capped: unbuffered
                         tail = b""
                         while chunk := handle.read(1 << 20 if limit is None else min(1 << 20, limit - read)):
                             if needle in tail + chunk:
