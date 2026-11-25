@@ -35,6 +35,7 @@ import math
 import os
 import re
 import stat
+import time
 import tomllib
 from pathlib import Path
 
@@ -331,3 +332,78 @@ def search(key: str, folders: list[Path]) -> bool | None:
                 except OSError:
                     unread = True
     return None if unread else False
+
+
+class AccountLock:
+    """One declared account, one attempt at a time across every evaluation and ``sapper run`` (Plan 015).
+
+    ``fcntl.flock`` on ``<data>/locks/account-<name>.lock``, held by a stream for its whole life (so a usage-limit
+    sleep keeps the account paused everywhere) and released by the kernel when the holder dies. The file holds the
+    attempt id now running; a new holder kills that attempt's marked processes before its first launch, so what a
+    dead stream left behind cannot share the account. The descriptor is close-on-exec: no agent inherits it."""
+
+    WAIT_S = 30
+    CLEANUP_S = 10
+
+    def __init__(self, name: str):
+        self.name = name
+        self.path = paths.data_dir() / "locks" / f"account-{name}.lock"
+        self.fd: int | None = None
+
+    def acquire(self, on_wait=None, wait_s: float | None = None) -> list[int]:
+        """Block until the lock is held (``on_wait()`` before each wait); return the pids of a dead holder's
+        attempt that were killed."""
+        import fcntl
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if on_wait:
+                    on_wait()
+                time.sleep(self.WAIT_S if wait_s is None else wait_s)
+        self.fd = fd
+        try:
+            return self.running("")
+        except RuntimeError:
+            self.release()  # the id stays in the file; the next holder tries again
+            raise
+
+    def _clear(self) -> list[int]:
+        """Kill the noted attempt's marked processes, again until none is left (one may fork meanwhile); RuntimeError
+        after ``CLEANUP_S``, with the id kept."""
+        from . import procs
+
+        left = os.pread(self.fd, 4096, 0).decode(errors="replace").strip()
+        killed: list[int] = []
+        deadline = time.monotonic() + self.CLEANUP_S
+        while left and (pids := procs.kill_marked(left)):
+            killed += [pid for pid in pids if pid not in killed]
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"account {self.name}: processes of attempt {left} survive; nothing launched")
+            time.sleep(0.1)
+        return killed
+
+    def running(self, attempt_id: str) -> list[int]:
+        """Note the attempt now running on the account (empty: none), once nothing of the one noted before is
+        left; return the pids killed for that."""
+        if self.fd is None:
+            return []
+        killed = self._clear()
+        os.ftruncate(self.fd, 0)
+        os.pwrite(self.fd, attempt_id.encode(), 0)
+        os.fsync(self.fd)
+        return killed
+
+    def release(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def lock_for(account: Account) -> AccountLock | None:
+    """The lock of a declared account; None for a built-in one (built-in accounts take no lock)."""
+    return AccountLock(account.name) if account.entry_sha256 is not None else None

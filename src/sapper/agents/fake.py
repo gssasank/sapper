@@ -237,7 +237,7 @@ def _refusal(spec: AttemptSpec) -> tuple[str, str | None, list[str]]:
     return "clean", "vendor", ["fake-primary"]
 
 
-INFO = Harness(name="fake", transcript="transcript.jsonl")  # no program, no reader, no MCP: tests and proofs only
+INFO = Harness(name="fake", transcript="transcript.jsonl", key_providers=("*",))  # any declared account (tests)  # no program, no reader, no MCP: tests and proofs only
 
 
 

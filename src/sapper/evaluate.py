@@ -12,10 +12,13 @@ Layout of one evaluation, ``/srv/sapper/runs/<ctftiny|dev>/<eval id>/``:
 
 How it runs:
 
-- One subprocess per vendor slot (Claude lanes one after another in one slot; Codex and
-  DeepSeek in their own), each pinned with ``taskset`` to the same 8 CPUs in every wave;
-  the challenge's server containers get the same CPUs. Lanes start at different offsets
-  in one fixed challenge order.
+- One subprocess per stream: one stream per account (Plan 015; a lane without an account uses its agent's
+  built-in one, so today's lanes give one stream per vendor), its lanes one after another. The layout is
+  fixed at the freeze and stored in ``eval.json`` (``streams``): ``size = min(8, cores // streams)`` CPUs
+  each, pinned with ``taskset`` only when ``size`` is at least 4, stream *i* starting at challenge offset
+  ``i*N // streams``; every resume reuses it. The challenge's server containers get the stream's CPUs. An
+  evaluation frozen before streams keeps one slot per vendor on its fixed 8-CPU sets. A declared account's
+  stream holds that account's lock for its whole life (``accounts.AccountLock``).
 - Before every launch the freeze is checked again (code, locks, lanes, prices, CLI
   version, the prepared challenge and its images, checker membership). A mismatch stops
   the lane. So does a CLI version or model that changes during the lane.
@@ -35,9 +38,9 @@ The tool study (Plan 006) is the ``tools`` set, records under ``/srv/sapper/runs
     uv run sapper eval --set tools --lanes sol-medium-fast-K0,sol-medium-fast-K1 --challenges a,b,c
 
 Its lanes (``tools/lanes.toml`` by default) each name a kit (``kit``, ``K0`` for the control) and may
-set ``card_only``. Each vendor slot takes the tasks one by one and runs that task's arms (its lanes
+set ``card_only``. Each stream takes the tasks one by one and runs that task's arms (its lanes
 whose kit matches the task's category; K0 always) back to back in a random order seeded by the
-evaluation id and the task, on the slot's CPU set. The default time limit is 30 minutes. The kits'
+evaluation id and the task, on the stream's CPU set. The default time limit is 30 minutes. The kits'
 folders are frozen with the evaluation. An attempt that contacted a host other than the challenge
 server (``sapper.egress``) is void and rerun once; the rerun counts, void or not. An initial attempt
 that ended in a vendor refusal, unsolved, gets one fresh-session retry (Claude's model fallback
@@ -104,6 +107,7 @@ BOOKKEEPING_FILES = ("README.md", "src/sapper/evaluate.py", "src/sapper/report.p
 PARSER_CLASSES = ("ClaudeStream", "CodexStream", "_Recorder", "ToolLog", "ToolCall")
 STOPPED_EVENTS = ("freeze_mismatch", "lane_finished", "interrupted", "cleanup_failed")  # a lane log ending so: no slot runs it
 LANE_KEYS = ("name", "agent", "model", "effort", "order", "env", "prompt", "kit", "card_only", "account")
+ACCOUNT_LOCK: accounts.AccountLock | None = None  # the stream's account lock (slot_main), held for its whole life
 FOLLOWUP_AGENTS = ("claude", "fake")  # agents whose lanes a refusal follow-up may run (fake: for tests and proofs)
 FALLBACK_ENV = {"SAPPER_CLAUDE_REFUSAL_FALLBACK": "allow"}  # attempt 2 of a follow-up (agents/claude.py reads it)
 
@@ -518,7 +522,7 @@ def arm_order(frozen: dict, lanes: list[dict], cid: str) -> list[dict]:
 
 
 def run_tools_slot(eval_dir: Path, frozen: dict, names: list[str], offset: int, cpuset: str | None) -> str:
-    """One vendor slot of the tool study: task by task, that task's arms back to back in random order."""
+    """One stream of the tool study: task by task, that task's arms back to back in random order."""
     lanes = [frozen["lanes"][name] for name in names]
     for cid in challenge_order(frozen["challenges"], offset):
         arms = arm_order(frozen, lanes, cid)
@@ -607,6 +611,13 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             say(name, f"STOPPED: {error}")
             return f"freeze mismatch: {error}"
         attempt_id = new_attempt_id(cid, name)
+        if ACCOUNT_LOCK is not None:
+            try:  # the previous attempt's leftovers gone first, then this attempt noted
+                ACCOUNT_LOCK.running(attempt_id)
+            except RuntimeError as error:
+                log_event(eval_dir, name, "cleanup_failed", challenge=cid, reason=str(error))
+                say(name, f"STOPPED: {error}")
+                return f"cleanup failed: {error}"
         log_event(eval_dir, name, "launch", challenge=cid, attempt_id=attempt_id, **followup)
         with Progress(name, cid), _account_stops(eval_dir, name, cid) as stopped:
             record = run_attempt(
@@ -700,10 +711,34 @@ def _interrupt_once(*_):
 
 
 def slot_main(eval_dir: Path, lanes: list[str], offset: int, cpuset: str | None) -> int:
-    """Entry point of one slot subprocess: its lanes, one after another."""
+    """Entry point of one stream's subprocess (``sapper eval-slot``): its lanes, one after another, under its
+    account's lock when the account is declared."""
     signal.signal(signal.SIGINT, _interrupt_once)
     signal.signal(signal.SIGTERM, _interrupt_once)
     frozen = json.loads((eval_dir / "eval.json").read_text())
+    global ACCOUNT_LOCK
+    try:
+        ACCOUNT_LOCK = accounts.lock_for(accounts.for_lane(frozen["lanes"][lanes[0]]))
+    except ValueError as error:  # the account cannot be used now: the stream's lanes stop, as on a changed freeze
+        for name in lanes:
+            log_event(eval_dir, name, "freeze_mismatch", reason=f"account: {error}")
+            say(name, f"STOPPED: account: {error}")
+        return 0
+    if ACCOUNT_LOCK is not None:  # a declared account: one attempt at a time on it, everywhere
+        try:
+            killed = ACCOUNT_LOCK.acquire(on_wait=lambda: [log_event(eval_dir, name, "account_wait",
+                                                                     account=ACCOUNT_LOCK.name) for name in lanes])
+        except KeyboardInterrupt:  # stopped while waiting: the lanes can be resumed beside a running evaluation
+            for name in lanes:
+                log_event(eval_dir, name, "interrupted", account=ACCOUNT_LOCK.name)
+            return 130
+        except RuntimeError as error:  # a dead holder's processes survive: nothing launches on the account
+            for name in lanes:
+                log_event(eval_dir, name, "cleanup_failed", reason=str(error))
+            say(",".join(lanes), f"STOPPED: {error}")
+            return 1
+        if killed:
+            log_event(eval_dir, lanes[0], "account_leftovers_killed", account=ACCOUNT_LOCK.name, pids=killed)
     try:
         if frozen["set"] == "tools":
             for name in lanes:
@@ -986,14 +1021,33 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     frozen = {"eval_id": eval_id, "set": set_name, "created_at": time.time(), "time_limit_s": time_limit_s,
               "challenges": challenges, "lanes": lanes, "freeze": freeze,
               "host": {"cpus": os.cpu_count(), "mem_available_mb": (mem_available_bytes() or 0) // 2**20}}
+    frozen["streams"] = plan_streams(frozen, os.cpu_count() or 1)
+    offsets = [s["offset"] for s in frozen["streams"]]
+    if len(set(offsets)) < len(offsets):
+        print(f"fewer challenges than streams: streams share start offsets {offsets}", flush=True)
     if followup:
         frozen["followup"] = followup
     write_json_atomic(eval_dir / "eval.json", frozen)
     return frozen
 
 
+def plan_streams(frozen: dict, cores: int) -> list[dict]:
+    """One stream per account (Plan 015), in the frozen lane order: ``{"account", "lanes", "cpus", "offset"}``.
+    ``size = min(8, cores // streams)``; streams are pinned only when ``size`` is at least 4, stream *i* to CPUs
+    ``i*size`` to ``(i+1)*size - 1`` (the rest stay free for the controller and Docker); stream *i* starts at
+    challenge ``i*N // streams``. Fixed when the evaluation is frozen; every resume reuses it."""
+    grouped: dict[str, list[str]] = {}
+    for name, lane in frozen["lanes"].items():
+        grouped.setdefault(accounts.for_lane(lane).name, []).append(name)
+    count, n = len(grouped), len(frozen["challenges"])
+    size = min(8, cores // count) if count else 0
+    return [{"account": account, "lanes": lanes,
+             "cpus": f"{i * size}-{(i + 1) * size - 1}" if size >= 4 else None, "offset": i * n // count}
+            for i, (account, lanes) in enumerate(grouped.items())]
+
+
 def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
-    """``(agent, lanes)`` per vendor slot, lanes in their frozen order."""
+    """``(agent, lanes)`` per vendor slot, lanes in their frozen order: an evaluation frozen before streams."""
     slots: dict[str, list[str]] = {}
     for name in frozen["lanes"]:
         if name in names:
@@ -1074,11 +1128,19 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
     print("Reminder: turn on PowerToys Awake (keep awake indefinitely) so Windows does not sleep during the run.",
           flush=True)
     sapper = code_dir(eval_dir, frozen) / ".venv" / "bin" / "sapper"
-    pin = (os.cpu_count() or 0) >= 24 and shutil.which("taskset") is not None
+    if "streams" in frozen:  # one stream per account, laid out at the freeze (Plan 015)
+        taskset = shutil.which("taskset") is not None
+        layout = [(s["lanes"], s["cpus"] if taskset else None, s["offset"]) for s in frozen["streams"]]
+    else:  # an evaluation frozen before streams: one slot per vendor, as it was frozen
+        pin = (os.cpu_count() or 0) >= 24 and shutil.which("taskset") is not None
+        layout = [(slot_lanes, SLOT_CPUS.get(agent) if pin else None,
+                   index * len(frozen["challenges"]) // max(len(SLOT_CPUS), 1))
+                  for index, (agent, slot_lanes) in enumerate(slots_for(frozen, names))]
     children = []
-    for index, (agent, slot_lanes) in enumerate(slots_for(frozen, names)):
-        cpuset = SLOT_CPUS.get(agent) if pin else None
-        offset = index * len(frozen["challenges"]) // max(len(SLOT_CPUS), 1)
+    for stream_lanes, cpuset, offset in layout:
+        slot_lanes = [name for name in stream_lanes if name in names]
+        if not slot_lanes:
+            continue
         command = [str(sapper), "eval-slot", "--eval-dir", str(eval_dir), "--lanes", ",".join(slot_lanes),
                    "--offset", str(offset)] + (["--cpuset", cpuset] if cpuset else [])
         if cpuset:

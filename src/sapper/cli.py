@@ -97,7 +97,7 @@ def _watch(args) -> int:
 
 def _run(args) -> int:
     from . import accounts
-    from .runner import run_attempt
+    from .runner import new_attempt_id, run_attempt
 
     if args.set == "ctftiny" and not args.extra:
         raise ValueError("a CTFTiny attempt in 'sapper run' needs --extra (outside every evaluation); "
@@ -140,9 +140,19 @@ def _run(args) -> int:
     if time_limit is None:
         time_limit = 7200 if args.set == "ctftiny" else 1800  # CTFTiny: the evaluations' limit
     study = {"kit": kit, "card_only": card_only} if args.set == "tools" else {}
-    record = run_attempt(challenge=args.challenge, agent=agent, model=model, effort=effort,
-                         time_limit_s=time_limit, set_name=args.set, extra=extra, prompt_note=note, prompt_variant=variant,
-                         runs_root=paths.runs_dir(args.set) / "extra" if args.extra else None, account=account, **study)
+    lock = accounts.lock_for(account) if account is not None else None  # a declared account: one attempt at a time
+    attempt_id = new_attempt_id(args.challenge, agent)
+    if lock is not None:
+        lock.acquire(on_wait=lambda: print(f"account {account.name} is busy; checking again in 30 s", flush=True))
+        lock.running(attempt_id)
+    try:
+        record = run_attempt(challenge=args.challenge, agent=agent, model=model, effort=effort,
+                             time_limit_s=time_limit, set_name=args.set, extra=extra, prompt_note=note,
+                             prompt_variant=variant, runs_root=paths.runs_dir(args.set) / "extra" if args.extra else None,
+                             account=account, attempt_id=attempt_id, **study)
+    finally:
+        if lock is not None:
+            lock.release()
     result = record.get("result") or {}
     print(f"attempt   {record['attempt_id']}" + ("  (extra: outside every evaluation)" if args.extra else ""))
     if record.get("prompt_note"):
@@ -548,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="a refusal follow-up: rerun only what the named Claude lanes refused in EVAL_ID (its own evaluation)")
     p.set_defaults(func=_eval)
 
-    p = sub.add_parser("eval-slot")  # started by 'sapper eval', one per vendor slot
+    p = sub.add_parser("eval-slot")  # started by 'sapper eval', one per stream (one per account)
     p.add_argument("--eval-dir", required=True)
     p.add_argument("--lanes", required=True)
     p.add_argument("--offset", type=int, default=0)
