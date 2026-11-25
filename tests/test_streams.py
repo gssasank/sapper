@@ -182,14 +182,19 @@ def test_the_freeze_stores_the_layout(data_dir, tmp_path, monkeypatch):
 
 def test_sapper_eval_starts_one_stream_per_stored_entry_and_a_resume_keeps_it(data_dir, tmp_path, monkeypatch):
     eval_dir = tmp_path / "ev"
-    (eval_dir / "attempts").mkdir(parents=True)
     lanes = {n: {"name": n, "agent": agent, "model": "clean", "effort": None, "order": 1, "env": {}}
              for n, agent in (("a", "fake"), ("b", "other"))}
     streams = [{"account": "fake", "lanes": ["a"], "cpus": "40-45", "offset": 0},  # not what this machine computes
                {"account": "other", "lanes": ["b"], "cpus": "46-51", "offset": 3}]
     frozen = {"eval_id": "ev-s", "set": "test", "time_limit_s": 60, "challenges": ["toy"], "lanes": lanes,
               "freeze": {"commit": "x" * 40, "cli_versions": {}}, "streams": streams}
-    (eval_dir / "eval.json").write_text(json.dumps(frozen))
+
+    def create(eval_dir, **kwargs):  # the freeze, as it writes eval.json with the layout
+        (eval_dir / "attempts").mkdir(parents=True, exist_ok=True)
+        (eval_dir / "eval.json").write_text(json.dumps(frozen))
+        return json.loads(json.dumps(frozen))
+
+    monkeypatch.setattr(evaluate, "create", create)
     monkeypatch.setattr(evaluate, "eval_dir_for", lambda *a: eval_dir)
     monkeypatch.setattr(evaluate, "git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else "")
     monkeypatch.setattr(evaluate.shutil, "which", lambda name: "/usr/bin/taskset" if name == "taskset" else None)
@@ -197,18 +202,21 @@ def test_sapper_eval_starts_one_stream_per_stored_entry_and_a_resume_keeps_it(da
 
     class Slot:
         def __init__(self, command, env, pass_fds):
-            at = command.index("--lanes")
-            launched.append((command[:3] if command[0] == "taskset" else None, command[at + 1],
-                             command[command.index("--offset") + 1]))
+            launched.append(command)
 
         def wait(self):
             return 0
 
+    def expected(stream):
+        return ["taskset", "-c", stream["cpus"], str(evaluate.code_dir(eval_dir, frozen) / ".venv" / "bin" / "sapper"),
+                "eval-slot", "--eval-dir", str(eval_dir), "--lanes", stream["lanes"][0],
+                "--offset", str(stream["offset"]), "--cpuset", stream["cpus"]]
+
     monkeypatch.setattr(evaluate.subprocess, "Popen", Slot)
-    run = lambda lanes: evaluate.main(set_name="test", lanes=lanes, eval_id="ev-s", challenges=None,  # noqa: E731
-                                      time_limit_s=60, lanes_file=None)
-    assert run("all") == 0
-    assert launched == [(["taskset", "-c", "40-45"], "a", "0"), (["taskset", "-c", "46-51"], "b", "3")]
+    run = lambda lanes, challenges=None: evaluate.main(  # noqa: E731
+        set_name="test", lanes=lanes, eval_id="ev-s", challenges=challenges, time_limit_s=60, lanes_file=None)
+    assert run("all", ["toy"]) == 0  # a fresh start: frozen, then the stored layout
+    assert launched == [expected(streams[0]), expected(streams[1])]
     launched.clear()
     assert run("b") == 0  # a resume of one lane: the stored stream, its CPUs and offset
-    assert launched == [(["taskset", "-c", "46-51"], "b", "3")]
+    assert launched == [expected(streams[1])]
