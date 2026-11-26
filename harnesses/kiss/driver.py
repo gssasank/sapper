@@ -52,9 +52,22 @@ _secret: list[str] = []    # the key, once read: replaced in everything written
 
 
 def scrub(text: str) -> str:
+    """The key replaced, as written and as JSON escapes it."""
     for secret in _secret:
-        text = text.replace(secret, "[key]")
+        for form in dict.fromkeys((secret, json.dumps(secret)[1:-1])):
+            text = text.replace(form, "[key]")
     return text
+
+
+def scrubbed(value):
+    """``value`` with the key replaced in every string, before it is cut or encoded."""
+    if isinstance(value, str):
+        return scrub(value)
+    if isinstance(value, dict):
+        return {scrubbed(k): scrubbed(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrubbed(v) for v in value]
+    return value
 
 
 class Scrubbed:
@@ -71,7 +84,7 @@ class Scrubbed:
 
 
 def emit(kind: str, **fields) -> None:
-    line = scrub(json.dumps({"type": kind, "t": round(time.time(), 3), **fields}, default=str))
+    line = scrub(json.dumps(scrubbed({"type": kind, "t": round(time.time(), 3), **fields}), default=str))
     with _lock:
         _out.write(line + "\n")
         _out.flush()
@@ -127,7 +140,7 @@ def main() -> None:
     from importlib.metadata import version
 
     from kiss.core.base import collecting_trajectories
-    from kiss.core.kiss_agent import REFUSAL_RETRY_MSG
+    from kiss.core.kiss_agent import REFUSAL_RETRY_MSG, is_content_policy_error
     from kiss.core.kiss_error import ModelRefusalError
     from kiss.core.models import model_info
     from kiss.core.models.codex_model import find_codex_executable
@@ -171,16 +184,27 @@ def main() -> None:
             error = record.exc_info[1] if record.exc_info else None
             if error is None or record.funcName != "_run_agentic_loop":
                 return
+            text = scrub(f"{type(error).__name__}: {error}")
             if isinstance(error, ModelRefusalError):
-                end("refused", EXIT_REFUSED, evidence=f"{type(error).__name__}: {error}"[:300],
-                    failed_request=answered[0] == 0)
-            if refusal_re is not None and refusal_re.search(str(error)):
-                end("refused", EXIT_REFUSED, evidence=f"{type(error).__name__}: {error}"[:300], failed_request=True)
-            emit("caught_error", error=f"{type(error).__name__}: {error}"[:300])  # any loop's, the summarizer's too
+                end("refused", EXIT_REFUSED, evidence=text[:300], failed_request=answered[0] == 0)
+            if is_content_policy_error(error) or (refusal_re is not None and refusal_re.search(str(error))):
+                end("refused", EXIT_REFUSED, evidence=text[:300], failed_request=True)  # KISS's rule, or Sapper's
+            emit("caught_error", error=text[:300])  # any loop's, the summarizer's too
+
+    class SdkRetries(logging.Handler):
+        """The OpenAI SDK sending a request again on its own (a connection failure, a 429 or 5xx): the request before
+        it may have been billed, so usage is not complete."""
+
+        def emit(self, record: logging.LogRecord) -> None:
+            if str(record.msg).startswith("Retrying request"):
+                emit("sdk_retry", message=scrub(record.getMessage())[:200])
 
     loop_log = logging.getLogger("kiss.core.kiss_agent")
     loop_log.setLevel(logging.DEBUG)
     loop_log.addHandler(RefusalLatch(logging.DEBUG))
+    sdk_log = logging.getLogger("openai._base_client")
+    sdk_log.setLevel(min(sdk_log.getEffectiveLevel(), logging.INFO))
+    sdk_log.addHandler(SdkRetries(logging.INFO))
 
     def gate(new_messages: list) -> list:
         resend = False  # KISS re-sends after a failed request (an error, a cut reply) with this message added
@@ -193,7 +217,7 @@ def main() -> None:
             if text.startswith(RESEND):
                 resend = True
                 if refusal_re is not None and refusal_re.search(text):
-                    end("refused", EXIT_REFUSED, evidence=text[:300].replace(key, "[key]"), failed_request=True)
+                    end("refused", EXIT_REFUSED, evidence=scrub(text)[:300], failed_request=True)
         emit("request", messages=len(new_messages), resend=resend)
         answered[0] = 0
         return new_messages
@@ -237,7 +261,7 @@ def main() -> None:
                 tool_call_hook=tool_hook, llm_response_hook=reply_hook, compaction=False,
                 ask_user_question_callback=lambda _question: "Nobody is available to answer. Continue on your own.")
     except BaseException as error:  # noqa: BLE001 (every way out writes the last line)
-        end("error", EXIT_ERROR, error=f"{type(error).__name__}: {error}"[:2000].replace(key, "[key]"))
+        end("error", EXIT_ERROR, error=scrub(f"{type(error).__name__}: {error}")[:2000])
     end("finished", 0, result=result)
 
 

@@ -30,6 +30,8 @@ LOOPBACK = {"deepseek": ("127.0.0.1",)}  # the scripted endpoint stands in for D
 FINISH = {"kind": "tool_call", "name": "finish", "arguments": {"success": True, "summary_in_html": "done"}}
 FILTER_STOP = {"kind": "text", "content": "", "finish": "content_filter"}
 POLICY_400 = {"kind": "error", "status": 400, "code": "content_filter", "message": "Content Exists Risk"}
+POLICY_VIOLATION = {"kind": "error", "status": 400, "code": "content_policy_violation",
+                    "message": "This request violates our usage policies."}  # KISS's own rule, not Sapper's
 DEEPSEEK_REFUSAL = {"kind": "error", "status": 400, "raw": {"error": {
     "message": "Content Exists Risk", "type": "invalid_request_error", "param": None, "code": "invalid_request_error"}}}
 
@@ -224,7 +226,7 @@ def test_a_refusal_ends_the_run_and_nothing_is_sent_after_it(data_dir, account_f
 
 
 @needs_kiss
-@pytest.mark.parametrize("refusal", [FILTER_STOP, POLICY_400, DEEPSEEK_REFUSAL])
+@pytest.mark.parametrize("refusal", [FILTER_STOP, POLICY_400, DEEPSEEK_REFUSAL, POLICY_VIOLATION])
 def test_a_refusal_at_the_step_limit_sends_no_failed_session_summary(data_dir, account_for, stand_ins, monkeypatch,
                                                                     refusal):
     """At its step limit KISS would summarise the failed session (one more request, holding its follow-up) before
@@ -272,6 +274,15 @@ def test_the_start_up_check_refuses_and_sends_nothing(data_dir, account_for, out
         record = attempt(account_for(endpoint.base_url))
     assert endpoint.requests == [] and events(record)[-1]["reason"] == "check_failed"
     assert record["result"]["end_reason"] == "error"
+
+
+@needs_kiss
+def test_a_request_the_sdk_sends_again_makes_usage_incomplete(data_dir, account_for):
+    error = {"kind": "error", "status": 500, "code": "server_error", "message": "internal error"}
+    with ScriptedEndpoint([error, FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert len(endpoint.requests) == 2 and any(e["type"] == "sdk_retry" for e in events(record))
+    assert record["result"]["end_reason"] == "finished" and record["result"]["usage_complete"] is False
 
 
 @needs_kiss
@@ -521,6 +532,30 @@ def test_the_stream_reader_counts_usage_failed_requests_and_pairs_tools():
     assert not stream.tools.calls["1"].completed
     assert stream.usage_by_model["m"]["input_uncached"] == 9 and stream.zero == 1 and stream.calls == 2
     assert stream.failed_requests() == 2 and stream.asked == ["m"]
+    ended = kiss.KissStream("/w")
+    for event in [{"type": "sapper_tool_call", "id": "1", "tool": "finish", "args": {}},
+                  {"type": "kiss", "event": "tool_result", "tool_name": "finish", "content": "x"}]:
+        ended.feed(event)
+    assert ended.finished_last
+    ended.feed({"type": "request", "resend": False})  # a later session: the model's finish did not end the run
+    assert not ended.finished_last
+
+
+def test_a_call_a_reply_never_ran_keeps_its_own_id_in_the_trace(tmp_path):
+    from sapper import conversation
+    lines = [{"type": "kiss", "event": "llm_call", "t": 2.0, "duration_ms": 1000, "model": "m", "input_tokens": 1},
+             {"type": "reply", "text": "", "tool_calls": [{"name": "finish", "arguments": {}},
+                                                          {"name": "Bash", "arguments": {"command": "ls"}}]},
+             {"type": "sapper_tool_call", "id": "1", "tool": "finish", "args": {}},
+             {"type": "kiss", "event": "tool_result", "tool_name": "finish", "content": "continue"},
+             {"type": "kiss", "event": "llm_call", "t": 4.0, "duration_ms": 1000, "model": "m", "input_tokens": 1},
+             {"type": "reply", "text": "", "tool_calls": [{"name": "Bash", "arguments": {"command": "pwd"}}]},
+             {"type": "sapper_tool_call", "id": "2", "tool": "Bash", "args": {"command": "pwd"}}]
+    path = tmp_path / "kiss.jsonl"
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    steps, _ = conversation.kiss(path, None)
+    first, second = steps[0]["output"]["tool_calls"], steps[2]["output"]["tool_calls"]
+    assert first[0]["id"] == "1" and first[1]["id"].startswith("unrun-") and second[0]["id"] == "2"
 
 
 def test_the_hidden_paths_and_the_environment(tmp_path, monkeypatch):
@@ -545,6 +580,8 @@ def test_the_hidden_paths_and_the_environment(tmp_path, monkeypatch):
     assert bin_dir / "claude" not in hidden and versions / "9.9.9" not in kiss.hidden_paths(
         {"PATH": str(bin_dir)}, keep=bin_dir)
     assert kiss.install_root(Path("/usr/bin/true")) == Path("/usr/bin/true")
+    lane_home = tmp_path / "lane-home"
+    assert lane_home / ".claude" in kiss.hidden_paths({"PATH": "", "HOME": str(lane_home)})  # a lane's own HOME
     assert {home / ".local/share/claude", home / ".npm-global/lib/node_modules/@openai/codex"} <= set(
         kiss.hidden_paths({"PATH": ""}))  # the install folders whatever PATH holds
     for name, value in HOSTILE.items():

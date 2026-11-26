@@ -478,6 +478,9 @@ def kiss(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
             last["usage"] = gen_usage
             steps.append(last)
         elif kind == "reply" and last is not None:
+            for entry in asked:  # an earlier reply's call that never ran: it keeps its own id, nothing takes it
+                entry["id"] = f"unrun-{len(steps)}-{asked.index(entry)}"
+            asked = []
             if line.get("text"):
                 last["text"].append(str(line["text"]))
             for call in line.get("tool_calls") or []:

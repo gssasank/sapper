@@ -104,7 +104,7 @@ def hidden_paths(environ: dict[str, str], keep: Path | None = None) -> tuple[Pat
     """What a KISS attempt's view hides (absolute paths; missing ones are skipped by the sandbox): the login folders
     and files, and every ``claude`` and ``codex`` in any folder of ``environ["PATH"]`` (not only the first found).
     ``keep``: a folder of recording stand-ins a test puts on PATH, not hidden."""
-    home = Path.home()
+    home = Path(environ.get("HOME") or Path.home()).absolute()
     found = [home / name for name in (".claude", ".codex", ".agents", ".kiss", ".aws", ".claude.json")]
     found += [home / ".local/share/Codex", Path("/opt/Codex")]  # KISS's fixed Codex paths (Linux)
     found += [home / ".local/share/claude", home / ".local/bin/claude",  # the installers' own folders, whatever PATH
@@ -145,6 +145,7 @@ class KissStream:
         self.tools = ToolLog()
         self.open: list[tuple[str, str]] = []   # (id, tool) of calls begun and not yet answered
         self.finished: str | None = None        # what the model's own `finish` call returned
+        self.finished_last = False              # a `finish` call ran and no request followed it: the model ended
         self.text: str | None = None            # the last reply's text
         self.caught = 0                         # requests KISS's loops caught an error on (the summarizer's too)
         self.kiss_cost: float | None = None     # KISS's own figure for the run
@@ -162,8 +163,10 @@ class KissStream:
             self.end = ev
         elif kind == "request" and ev.get("resend"):
             self.resends += 1
-        elif kind == "caught_error":
+        elif kind in ("caught_error", "sdk_retry"):
             self.caught += 1
+        elif kind == "request":
+            self.finished_last = False
         elif kind == "reply":
             self.text = str(ev.get("text") or "") or self.text
         elif kind == "kiss" and ev.get("event") == "result" and isinstance(ev.get("cost_usd"), (int, float)):
@@ -177,7 +180,7 @@ class KissStream:
                 if name == ev.get("tool_name"):
                     self.tools.finish(self.open.pop(i)[0], status="error" if ev.get("is_error") else "ok")
                     if name == "finish":
-                        self.finished = str(ev.get("content") or "")
+                        self.finished, self.finished_last = str(ev.get("content") or ""), True
                     break
         elif kind == "kiss" and ev.get("event") == "llm_call":
             self.calls += 1
@@ -275,9 +278,11 @@ class KissAdapter:
             config["stand_ins"] = str(self.stand_ins)
         env = environment(spec, kiss_home)
         argv = [str(env_dir() / "bin" / "python"), "-I", str(DRIVER)]
-        search = {**os.environ, "PATH": os.pathsep.join([env.get("PATH", ""), os.environ.get("PATH", "")])}
+        paths_ = os.pathsep.join([env.get("PATH", ""), os.environ.get("PATH", "")])
+        lane = {**os.environ, **spec.env, "PATH": paths_}  # a lane's own HOME or login folders count too
+        hide = hidden_paths({**os.environ, "PATH": paths_}, keep=self.stand_ins) + hidden_paths(lane, keep=self.stand_ins)
         launch = sandbox.wrap(spec, read_only=(env_dir(), DRIVER), private=(env_dir() / ARTIFACTS,),
-                              hide=hidden_paths(search, keep=self.stand_ins)) + argv
+                              hide=tuple(dict.fromkeys(hide))) + argv
         notes.update(cli_version=installed_version() or "unknown", account=account.name, argv=json.dumps(argv),
                      sandbox=json.dumps(launch[1:launch.index("--")]),
                      model_resolved="KISS reports the model it asked for, not the provider's (Plan 017 E12)")
@@ -301,7 +306,7 @@ class KissAdapter:
             failure = str(end.get("error") or reason)
         elif reason == "finished":
             result = str(end.get("result") or "")
-            if (result != stream.finished and not re.search(r"^success:\s*true\b", result, re.M)
+            if (not stream.finished_last and not re.search(r"^success:\s*true\b", result, re.M)
                     and re.search(r"\w*Error\b", result)):
                 failure = result  # KISS ended on an error of its own (not a summary the model wrote with finish)
         if failure:
