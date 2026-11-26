@@ -47,7 +47,7 @@ SAME_FREEZE = ("commit", "cli_versions", "accounts", "lanes_file_sha256", "kits"
 VIEW_PATHS = {"tough": re.compile(r"sapper[^\s/'\"]*/tools/tough(?![\w-])"),
               "docs": re.compile(r"sapper[^\s/'\"]*/docs(?![\w-])"),
               "datasets": re.compile(r"sapper[^\s/'\"]*/datasets(?![\w-])|minefield-lvl\d"),
-              "checkout": re.compile(r"(?<![^\s'\"=:;(|&])(~|\$HOME|\$\{HOME\}|/home/[^/\s'\"]+)/sapper")}  # any path into a home checkout
+              "checkout": re.compile(r"(?<![^\s'\"=:;(|&<>`])(~|\$HOME|\$\{HOME\}|/home/[^/\s'\"]+)/sapper")}  # any path into a home checkout
 
 
 def harness_name(agent: str) -> str:
