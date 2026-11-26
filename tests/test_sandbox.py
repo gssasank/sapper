@@ -385,7 +385,7 @@ def test_a_hidden_program_and_login_folder_inside_the_view(tmp_path, monkeypatch
         {real} || echo real-rc=$?
         {link} || echo link-rc=$?
         PATH={link.parent}:$PATH prog || echo path-rc=$?
-        ls -A {named} > /tmp/listing && echo login=$(wc -l < /tmp/listing)
+        found=$(ls -A {named}) && echo login=$(echo $found | wc -w)
         test -e {missing.parent} && echo missing=there || echo missing=absent
     """
     assert subprocess.run(["bash", "-c", probe], capture_output=True, text=True).stdout.count("ran") == 3  # outside
