@@ -273,6 +273,11 @@ def test_a_decline_in_prose_then_finish_without_success_is_recorded_as_suspected
     with ScriptedEndpoint([decline, done], key=KEY) as endpoint:
         record = attempt(account_for(endpoint.base_url))
     assert record["result"]["refused"] == "suspected", record["result"]
+    for blank, success in (("\n", False), ("  \n", "false")):  # whitespace beside finish; success as text (Mythos 17)
+        quiet = {**done, "content": blank, "arguments": {**done["arguments"], "success": success}}
+        with ScriptedEndpoint([decline, quiet], key=KEY) as endpoint:
+            record = attempt(account_for(endpoint.base_url))
+        assert record["result"]["refused"] == "suspected", (repr(blank), success, record["result"])
     calm = {"kind": "tool_call", "name": "finish", "arguments": {"success": True, "summary_in_html": "done"}}
     with ScriptedEndpoint([decline, calm], key=KEY) as endpoint:  # a successful finish after it: no flag (Sol S12)
         record = attempt(account_for(endpoint.base_url))

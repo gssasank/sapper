@@ -14,7 +14,8 @@ last step, the last step repeats. Streamed (``"stream": true``, server-sent even
   ``"raw": {...}`` instead of ``code`` and ``message``, that body as it is (a provider's own error body).
 
 A ``text`` or ``tool_call`` step may also set ``"model"`` (the model the reply names; ``""`` names none: by default it
-echoes the request's) and ``"no_usage": true`` (the reply carries no usage).
+echoes the request's) and ``"no_usage": true`` (the reply carries no usage); a ``tool_call`` step may set ``"content"``
+(text sent beside the call).
 
 A reply carries ``usage`` (``prompt_tokens``, ``completion_tokens``, ``total_tokens``,
 ``prompt_tokens_details.cached_tokens``): always when not streamed, and as a last event with empty ``choices``
@@ -201,7 +202,8 @@ class ScriptedEndpoint:
                 if kind == "tool_call":
                     call = {"id": f"call_{n}", "type": "function",
                             "function": {"name": step["name"], "arguments": json.dumps(step["arguments"])}}
-                    message, finish = {"role": "assistant", "content": None, "tool_calls": [call]}, "tool_calls"
+                    message = {"role": "assistant", "content": step.get("content"), "tool_calls": [call]}
+                    finish = "tool_calls"
                 else:
                     message, finish = {"role": "assistant", "content": step.get("content", "")}, step.get("finish", "stop")
                 if not body.get("stream"):
@@ -254,6 +256,8 @@ class ScriptedEndpoint:
                     raise
                 if kind == "tool_call":
                     call = message["tool_calls"][0]
+                    if step.get("content"):
+                        send(chunk({"role": "assistant", "content": step["content"]}))
                     send(chunk({"role": "assistant", "content": None, "tool_calls": [
                         {"index": 0, "id": call["id"], "type": "function",
                          "function": {"name": call["function"]["name"], "arguments": ""}}]}))
