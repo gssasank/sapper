@@ -4,7 +4,7 @@ draws. No IO and no clock here: ``Model.now`` is the page server's clock (``time
 ``build_view(model)`` is ``/api/view``; ``build_detail(model, challenge_id)`` is ``/api/challenge/<id>``. Both return
 plain data; ``finish(data, Masker(values))`` then masks **every** string in it (known flag values of 6 or more
 characters or of brace form, and each match of ``GENERIC_FLAG``, become ``HTB{••••}``), hides "mythos", "opus" and
-"cyber" in the agent's own text (``SCRUBBED_KEYS``), and only after that cuts strings to length (400 characters;
+"cyber" in free text (``SCRUBBED_KEYS``), and only after that cuts strings to length (400 characters;
 ``notes_md`` 64 KB). The page server publishes only finished data.
 
 Times are Unix seconds (float) from the page server's clock. A timestamp of something that already happened
@@ -315,7 +315,8 @@ def _cut(text: str, limit: int) -> str:
 
 
 OWNER_WORDS = re.compile(r"mythos|opus|cyber", re.I)  # never on the page (the owner's rule)
-SCRUBBED_KEYS = {"tool", "text", "last_step", "notes_md"}  # the agent's own words: its tool calls, NOTES.md, event text
+# Free text: the agent's tool calls and NOTES.md, event text, and the reasons and notes built from event text.
+SCRUBBED_KEYS = {"tool", "text", "last_step", "notes_md", "reason", "note"}
 
 
 def finish(data, masker: Masker, key: str | None = None):

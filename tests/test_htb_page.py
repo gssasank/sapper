@@ -1255,6 +1255,17 @@ def test_the_page_shows_display_names_never_lane_ids(event_root):
     assert view.build_row(view._Ctx(view.Model(now=now, state=bare)), web)["lane"] is None
 
 
+def test_event_text_in_reasons_and_notes_is_scrubbed():
+    """Event text reaches the QUEUE IDLE tile and a row's LIMIT or BLOCKED reason; a row's note too."""
+    events = [ev("queue_idle", text="idle after a Mythos refusal", seq=1),
+              ev("rate_limited", challenge="rev-1", text="opus usage limit", seq=2)]
+    st = state([row(state="idle", turns=1, last_note="tried CyberChef"), running("rev-1")], queue={"state": "idle"})
+    v = view.finish(build(st, events), view.Masker())
+    assert {t["key"]: t["reason"] for t in v["strip"]}["queue_idle"] == "idle after a ••• refusal"
+    assert the_row(v, "rev-1")["reason"] == "••• usage limit" and the_row(v)["note"] == "tried •••Chef"
+    assert not OWNER_WORDS.search(json.dumps(v))
+
+
 DEMO_RUN = """
 const demo = require(process.argv[1]);
 (async () => {
