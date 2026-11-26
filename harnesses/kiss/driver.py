@@ -176,6 +176,13 @@ def main() -> None:
 
     answered = [0]  # llm_call events since the last request: 0 means that request failed
 
+    def counted_refusal(error: BaseException) -> bool:
+        """An error KISS or Sapper counts as a refusal: KISS's own policy rule, or Sapper's rule on the provider's
+        code, type and message (as DeepSeek's adapter reads code and message)."""
+        code = f"{getattr(error, 'code', '') or ''} {getattr(error, 'type', '') or ''} {error}"
+        return isinstance(error, Exception) and (
+            is_content_policy_error(error) or (refusal_re is not None and bool(refusal_re.search(code))))
+
     class RefusalLatch(logging.Handler):
         """On KISS's agent loop logging a caught exception: a typed refusal (a reply with usage) or an error Sapper
         counts as a refusal (a failed request) ends the run there."""
@@ -187,8 +194,7 @@ def main() -> None:
             text = scrub(f"{type(error).__name__}: {error}")
             if isinstance(error, ModelRefusalError):
                 end("refused", EXIT_REFUSED, evidence=text[:300], failed_request=answered[0] == 0)
-            code = f"{getattr(error, 'code', '') or ''} {getattr(error, 'type', '') or ''} {error}"  # as DeepSeek's reads
-            if is_content_policy_error(error) or (refusal_re is not None and refusal_re.search(code)):
+            if counted_refusal(error):
                 end("refused", EXIT_REFUSED, evidence=text[:300], failed_request=True)  # KISS's rule, or Sapper's
             emit("caught_error", error=text[:300])  # any loop's, the summarizer's too
 
@@ -200,6 +206,10 @@ def main() -> None:
             message = str(record.msg)
             if message.startswith("Dropping reasoning_effort") or (
                     "rejected" in message and "reasoning_effort" in message):
+                error = sys.exc_info()[1]  # the 400 being handled, when KISS is in its retry path
+                if error is not None and counted_refusal(error):
+                    end("refused", EXIT_REFUSED, evidence=scrub(f"{type(error).__name__}: {error}")[:300],
+                        failed_request=True)
                 end("error", EXIT_ERROR, error=scrub(f"the endpoint refused the lane's effort: {record.getMessage()}")
                     [:300], effort_dropped=True, failed_request=True)
 

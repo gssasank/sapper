@@ -305,14 +305,16 @@ def test_a_refusal_named_by_its_code_alone_ends_the_run(data_dir, account_for, r
 
 
 @needs_kiss
-def test_an_effort_the_endpoint_refuses_ends_the_run_before_kiss_drops_it(data_dir, account_for):
-    refused = {"kind": "error", "status": 400, "code": "invalid_request_error",
-               "message": "Unsupported value: 'reasoning_effort' does not support 'max' with this model."}
-    with ScriptedEndpoint([refused, FINISH], key=KEY) as endpoint:
+@pytest.mark.parametrize("code, refused", [("invalid_request_error", None), ("content_filter", "vendor")])
+def test_an_effort_the_endpoint_refuses_ends_the_run_before_kiss_drops_it(data_dir, account_for, code, refused):
+    error = {"kind": "error", "status": 400, "code": code,
+             "message": "Unsupported value: 'reasoning_effort' does not support 'max' with this model."}
+    with ScriptedEndpoint([error, FINISH], key=KEY) as endpoint:
         record = attempt(account_for(endpoint.base_url), effort="max")
     result = record["result"]
     assert [r["effort"] for r in endpoint.requests] == ["max"]  # never sent again without it
-    assert result["end_reason"] == "error" and "effort" in result["error"] and result["usage_complete"] is False
+    assert result["end_reason"] == "error" and result["usage_complete"] is False
+    assert result["refused"] == refused and (refused or "effort" in result["error"])  # a refusal stays a refusal
 
 
 @needs_kiss
