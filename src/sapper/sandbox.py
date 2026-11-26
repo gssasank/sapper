@@ -8,7 +8,8 @@ the toolkit, the network), except:
 - the data folder (``/srv/sapper``) shows only the attempt's work folder and its run
   folder (``sapper-submit``, the transcript); other attempts, other evaluations and the
   prepared benchmarks (with their server env files) are not there;
-- the Docker socket is replaced by ``/dev/null``;
+- the Docker socket is replaced by ``/dev/null``, and so is ``/dev/kvm`` when the host has it (its mode can be
+  0666 under WSL, and a view shows the host's ``/dev``), so no attempt opens the KVM device;
 - a private process list (``--unshare-pid``), so another attempt's working folder is not
   reachable through ``/proc/<pid>/cwd``;
 - ``masks``, before the work, run and read-only binds, so that those stay visible however the
@@ -45,6 +46,7 @@ from .agents.base import AttemptSpec
 
 BWRAP = "/usr/bin/bwrap"
 DOCKER_SOCKETS = ("/run/docker.sock", "/var/run/docker.sock")  # usually one file: /var/run -> /run
+KVM = "/dev/kvm"
 
 
 def bwrap_path() -> str | None:
@@ -119,6 +121,8 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
         argv += ["--tmpfs", str(path)]
     for socket in sorted({str(Path(s).resolve()) for s in DOCKER_SOCKETS if Path(s).exists()}):
         argv += ["--ro-bind", "/dev/null", socket]
+    if os.path.exists(KVM):
+        argv += ["--ro-bind", "/dev/null", KVM]
     for fd, dest in data:  # a file made inside the view only, from a descriptor the caller passes (Pi's key)
         argv += ["--ro-bind-data", str(fd), dest]
     folder = paths.accounts_dir().resolve()
