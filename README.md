@@ -87,6 +87,7 @@ uv run sapper kits check --kit toy --concurrency 8   # acceptance per harness x 
 uv run sapper doctor --kits                          # one forced kit call per harness x kit
 uv run sapper eval --set tools --lanes sol-medium-fast-K0,sol-medium-fast-K1 --challenges <ids>
 uv run sapper results build results/tools-<name>     # paired kit-vs-K0 tables (config.toml: kind = "tools")
+uv run sapper results build results/compare-<name>   # harnesses on one model, paired per task (kind = "compare")
 ```
 
 Run data goes to `/srv/sapper` (set `SAPPER_DATA_DIR` to change it): `work/<attempt>/` is the agent's folder,

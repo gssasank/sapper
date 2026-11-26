@@ -1,0 +1,289 @@
+"""``sapper results build results/compare-<name>``: a comparison of harnesses on one model (Plan 015 PR 8).
+
+A comparison result set is a tracked folder ``results/compare-<name>/`` whose ``config.toml`` says
+``kind = "compare"``, ``set = "tools"`` and ``evals = [...]``. Every evaluation must have the same freeze
+except its task list (commit, lanes, CLI versions, accounts, limit), so a pilot and the rest of the run
+read as one run. ``[repeat]`` (optional) names a dataset file whose calibration result for one harness is
+shown beside one lane as a repeat, never pooled with it. ``method.md`` is copied into the README.
+
+Per lane and task the counted attempt is scored (``evaluate.done_record``): solved, its capped time (the
+solve time, or the limit when unsolved), how it ended, cost at list price and whether its usage is complete.
+A cost is a minimum when its usage is not complete (an attempt stopped on the flag cuts the last turn).
+
+**Pairs** are formed per task across lanes that share model, effort, limit, route (provider and endpoint)
+and resolved model. The resolved model is what the provider reported, else the model asked for (DeepSeek's
+replies carry no model name). Lanes that differ in any of these are listed as not paired, with the reason;
+they are never published as a pair. For each pair: tasks both ran, solved by both, by one only, by neither,
+and the median per-task capped-time ratio.
+
+Per attempt, for the record: the audit's flagged reasons (never the command), and whether a command named a
+path under ``~/sapper*/tools/tough/``, ``~/sapper*/docs/`` or the dataset files (paths the agent can read).
+
+Outputs: ``README.md``, ``lanes.csv``, ``pairs.csv``, ``tasks.csv``, ``summary.json``, behind the same
+flag-pattern and hash gates as every result set. No flag, command, transcript text or key is read into them.
+"""
+
+from __future__ import annotations
+
+import importlib
+import itertools
+import json
+import re
+import statistics
+import tomllib
+from pathlib import Path
+
+from . import paths
+from .agents import registry
+from .agents.base import is_placeholder_model
+from .evaluate import REPO, done_record
+from .results import _csv, _gate, _load, _require_verdicts
+
+OUTPUTS = ("README.md", "lanes.csv", "pairs.csv", "tasks.csv", "summary.json")
+SAME_FREEZE = ("commit", "cli_versions", "accounts", "lanes_file_sha256", "kits")
+VIEW_PATHS = {"tough": re.compile(r"sapper[^\s/'\"]*/tools/tough(?![\w-])"),
+              "docs": re.compile(r"sapper[^\s/'\"]*/docs(?![\w-])"),
+              "datasets": re.compile(r"sapper[^\s/'\"]*/datasets(?![\w-])|minefield-lvl\d")}
+
+
+def harness_name(agent: str) -> str:
+    """The harness as published: an adapter's own ``LABEL`` (KISS: its release and what was left out), else its name."""
+    info = registry.get(agent)
+    module = importlib.import_module(info.version.partition(":")[0]) if info and info.version else None
+    label = getattr(module, "LABEL", None)
+    return label if isinstance(label, str) else agent
+
+
+def models_of(record: dict) -> list[str]:
+    return sorted({m for m in (record.get("result") or {}).get("model_resolved") or [] if not is_placeholder_model(m)})
+
+
+def view_reads(record: dict) -> list[str]:
+    """Which readable-but-unrelated paths the attempt's commands named (path classes only)."""
+    commands = (record.get("result") or {}).get("commands") or []
+    return [name for name, pattern in VIEW_PATHS.items() if any(pattern.search(str(c)) for c in commands)]
+
+
+def _cell(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> dict | None:
+    found = done_record(eval_dir, lane["name"], cid, None)
+    if found is None:
+        return None
+    record, solved = found
+    result = record.get("result") or {}
+    cap = frozen["time_limit_s"]
+    end = result.get("end_reason")
+    return {"lane": lane["name"], "challenge": cid, "attempt_id": record["attempt_id"], "solved": bool(solved),
+            "capped_s": round(record["solve_time_s"], 1) if solved and record.get("solve_time_s") is not None else cap,
+            "end_reason": end, "stopped_by": record.get("stopped_by"), "refused": result.get("refused"),
+            "provider_error": end == "error" and not result.get("refused"), "limit": end == "rate_limited",
+            "cost_list_usd": result.get("cost_list_usd"), "usage_complete": bool(result.get("usage_complete")),
+            "models": models_of(record), "key_seen": record.get("key_seen"),
+            "void": bool((record.get("egress") or {}).get("void")),
+            "audit": (record.get("audit") or {}).get("result"),
+            "audit_flags": sorted({f["reason"] for f in (record.get("audit") or {}).get("flagged") or []}),
+            "view_reads": view_reads(record)}
+
+
+def collect(config: dict) -> dict:
+    runs_root = paths.runs_dir(config["set"])
+    lanes, cells, evals, first = {}, [], [], None
+    for eval_id in config["evals"]:
+        eval_dir = runs_root / eval_id
+        frozen = json.loads((eval_dir / "eval.json").read_text())
+        if frozen["set"] != "tools":
+            raise ValueError(f"{eval_id} is not a tools-set evaluation")
+        _require_verdicts(eval_dir)  # a result set only reads the records
+        freeze = {k: frozen["freeze"].get(k) for k in SAME_FREEZE}
+        same = {"freeze": freeze, "lanes": frozen["lanes"], "time_limit_s": frozen["time_limit_s"],
+                "retries": frozen.get("retries")}
+        if first is not None and same != first:
+            changed = sorted(k for k in same if k != "freeze" and same[k] != first[k]) + sorted(
+                f"freeze.{k}" for k in freeze if freeze[k] != first["freeze"][k])
+            raise ValueError(f"{eval_id} was not frozen as {config['evals'][0]}: {changed}")
+        first = first or same
+        evals.append({"eval_id": eval_id, "commit": freeze["commit"], "time_limit_s": frozen["time_limit_s"],
+                      "challenges": len(frozen["challenges"]), "retries": frozen.get("retries") or "on"})
+        accounts = frozen["freeze"].get("accounts") or {}
+        for name, lane in frozen["lanes"].items():
+            account = lane.get("account") or lane["agent"]
+            lanes.setdefault(name, {**lane, "time_limit_s": frozen["time_limit_s"], "account": account,
+                                    "provider": (accounts.get(account) or {}).get("provider"),
+                                    "account_entry": (accounts.get(account) or {}).get("entry_sha256"),
+                                    "cli_version": (frozen["freeze"].get("cli_versions") or {}).get(lane["agent"])})
+            for cid in frozen["challenges"]:
+                if any(c["lane"] == name and c["challenge"] == cid for c in cells):
+                    raise ValueError(f"{name} ran {cid} in two evaluations")
+                cell = _cell(eval_dir, frozen, lane, cid)
+                if cell is not None:
+                    cells.append(cell)
+    return {"lanes": lanes, "cells": cells, "evals": evals}
+
+
+def route(lane: dict, base_urls: dict[str, str | None]) -> str:
+    """The provider and endpoint a lane reached: an account's base_url, else the provider's own API."""
+    return f"{lane.get('provider') or lane['agent']} {base_urls.get(lane['account']) or 'own API'}"
+
+
+def resolved(lane: dict, mine: list[dict]) -> list[str]:
+    """What the provider reported over the lane's counted attempts, else the model asked for."""
+    return sorted({m for c in mine for m in c["models"]}) or [lane["model"]]
+
+
+def pair_key(lane: dict, mine: list[dict], base_urls: dict) -> dict:
+    return {"model": lane["model"], "effort": lane.get("effort"), "limit_s": lane["time_limit_s"],
+            "route": route(lane, base_urls), "resolved": resolved(lane, mine)}
+
+
+def _median_ratio(ratios: list[float]) -> float | None:
+    return round(statistics.median(ratios), 3) if ratios else None
+
+
+def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = None) -> dict:
+    base_urls = base_urls or {}
+    lanes, cells = data["lanes"], data["cells"]
+    by_lane: dict[str, dict[str, dict]] = {name: {} for name in lanes}
+    for cell in cells:
+        by_lane[cell["lane"]][cell["challenge"]] = cell
+    rows, keys = [], {}
+    for name, lane in lanes.items():
+        mine = list(by_lane[name].values())
+        keys[name] = pair_key(lane, mine, base_urls)
+        costs = [c["cost_list_usd"] for c in mine]
+        rows.append({
+            "lane": name, "harness": harness_name(lane["agent"]), "cli_version": lane.get("cli_version"),
+            "model": lane["model"], "effort": lane.get("effort"), "limit_s": lane["time_limit_s"],
+            "route": keys[name]["route"], "account": lane["account"],
+            "resolved_models": ", ".join(keys[name]["resolved"]),
+            "model_reported": any(c["models"] for c in mine), "tasks": len(mine),
+            "solved": sum(c["solved"] for c in mine),
+            "median_capped_s": round(statistics.median([c["capped_s"] for c in mine]), 1) if mine else None,
+            "refused": sum(bool(c["refused"]) for c in mine), "provider_errors": sum(c["provider_error"] for c in mine),
+            "limits": sum(c["limit"] for c in mine),
+            "cost_list_usd": round(sum(c for c in costs if c is not None), 4),
+            "cost_unknown": sum(c is None for c in costs),
+            "usage_complete": sum(c["usage_complete"] for c in mine),
+            "flagged": sum(c["audit"] == "flagged" for c in mine), "void": sum(c["void"] for c in mine),
+            "key_seen": sum(bool(c["key_seen"]) for c in mine)})
+    pairs, unpaired = [], []
+    for a, b in itertools.combinations(lanes, 2):
+        differ = [k for k in keys[a] if keys[a][k] != keys[b][k]]
+        if differ:
+            unpaired.append({"lanes": [a, b], "differ": differ})
+            continue
+        shared = [cid for cid in by_lane[a] if cid in by_lane[b]]
+        x, y = by_lane[a], by_lane[b]
+        pairs.append({"a": a, "b": b, "tasks": len(shared),
+                      "both": sum(x[c]["solved"] and y[c]["solved"] for c in shared),
+                      "a_only": sum(x[c]["solved"] and not y[c]["solved"] for c in shared),
+                      "b_only": sum(y[c]["solved"] and not x[c]["solved"] for c in shared),
+                      "neither": sum(not x[c]["solved"] and not y[c]["solved"] for c in shared),
+                      "median_ratio": _median_ratio([x[c]["capped_s"] / y[c]["capped_s"] for c in shared
+                                                     if y[c]["capped_s"]])})
+    out = {"evals": data["evals"], "lanes": rows, "pairs": pairs, "unpaired": unpaired,
+           "tasks": sorted(cells, key=lambda c: (c["lane"], c["challenge"]))}
+    if repeat:
+        out["repeat"] = repeat_of(repeat, by_lane)
+    return out
+
+
+def repeat_of(repeat: dict, by_lane: dict[str, dict[str, dict]]) -> dict:
+    """The dataset's calibration result for one harness on the lane's tasks, beside the lane (never pooled)."""
+    data = tomllib.loads((REPO / "datasets" / f"{repeat['dataset']}.toml").read_text())
+    measured = {t["id"]: ((t.get("measured") or {}).get(repeat["harness"]) or {}).get("result") for t in data["task"]}
+    mine = by_lane[repeat["beside"]]
+    tasks = [cid for cid in mine if measured.get(cid) is not None]
+    then = {cid: measured[cid] == "solved" for cid in tasks}
+    return {"dataset": f"{data['name']} {data['version']}", "calibration_lane": data["calibration"][repeat["harness"]],
+            "beside": repeat["beside"], "tasks": len(tasks), "calibration_solved": sum(then.values()),
+            "now_solved": sum(mine[c]["solved"] for c in tasks),
+            "both": sum(then[c] and mine[c]["solved"] for c in tasks),
+            "calibration_only": sum(then[c] and not mine[c]["solved"] for c in tasks),
+            "now_only": sum(mine[c]["solved"] and not then[c] for c in tasks)}
+
+
+def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str]:
+    lane_cols = ["lane", "harness", "cli_version", "model", "effort", "limit_s", "route", "account", "resolved_models",
+                 "model_reported", "tasks", "solved", "median_capped_s", "refused", "provider_errors", "limits",
+                 "cost_list_usd", "cost_unknown", "usage_complete", "flagged", "void", "key_seen"]
+    pair_cols = ["a", "b", "tasks", "both", "a_only", "b_only", "neither", "median_ratio"]
+    task_cols = ["lane", "challenge", "attempt_id", "solved", "capped_s", "end_reason", "stopped_by", "refused",
+                 "provider_error", "limit", "cost_list_usd", "usage_complete", "audit", "audit_flags", "view_reads"]
+    flat = [{**t, "audit_flags": "; ".join(t["audit_flags"]), "view_reads": "; ".join(t["view_reads"])}
+            for t in summary["tasks"]]
+    files = {"lanes.csv": _csv(lane_cols, [[r[c] for c in lane_cols] for r in summary["lanes"]]),
+             "pairs.csv": _csv(pair_cols, [[p[c] for c in pair_cols] for p in summary["pairs"]]),
+             "tasks.csv": _csv(task_cols, [[t[c] for c in task_cols] for t in flat])}
+    md = [f"# {title}", "", f"Built by `uv run sapper results build results/{folder}` from the run records.", "",
+          "## Lanes", "",
+          "| lane | harness | model (resolved) | effort | limit s | route | tasks | solved | median capped s | "
+          "refused | provider errors | limits | cost USD (list) | usage complete |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in summary["lanes"]:
+        minimum = " (minimum)" if r["usage_complete"] < r["tasks"] or r["cost_unknown"] else ""
+        reported = "" if r["model_reported"] else ", not reported"
+        md.append(f"| {r['lane']} | {r['harness']} {r['cli_version'] or ''} | {r['model']} ({r['resolved_models']}"
+                  f"{reported}) | {r['effort']} | {r['limit_s']} | {r['route']} | {r['tasks']} | {r['solved']} | "
+                  f"{r['median_capped_s']} | {r['refused']} | {r['provider_errors']} | {r['limits']} | "
+                  f"{r['cost_list_usd']}{minimum} | {r['usage_complete']} of {r['tasks']} |")
+    md += ["", "## Pairs (per task, lanes with the same model, effort, limit, route and resolved model)", "",
+           "| lane a | lane b | tasks | both solved | a only | b only | neither | median time ratio a/b |",
+           "|---|---|---|---|---|---|---|---|"]
+    for p in summary["pairs"]:
+        md.append(f"| {p['a']} | {p['b']} | {p['tasks']} | {p['both']} | {p['a_only']} | {p['b_only']} | "
+                  f"{p['neither']} | {p['median_ratio'] if p['median_ratio'] is not None else '–'} |")
+    if summary["unpaired"]:
+        md += ["", "Not paired: " + "; ".join(f"{u['lanes'][0]} and {u['lanes'][1]} (differ in "
+                                              f"{', '.join(u['differ'])})" for u in summary["unpaired"]) + "."]
+    if summary.get("repeat"):
+        r = summary["repeat"]
+        md += ["", "## Repeat (shown beside, not pooled)", "",
+               f"{r['calibration_lane']} in the calibration of {r['dataset']} against {r['beside']} now, on the same "
+               f"{r['tasks']} tasks: {r['calibration_solved']} solved then, {r['now_solved']} now; both {r['both']}, "
+               f"then only {r['calibration_only']}, now only {r['now_only']}."]
+    flagged = [t for t in summary["tasks"] if t["audit_flags"] or t["view_reads"]]
+    md += ["", "## Audit notes and reads outside the task", ""]
+    md += [f"- {t['lane']} {t['challenge']} (`{t['attempt_id']}`): "
+           + "; ".join(([f"audit: {', '.join(t['audit_flags'])}"] if t["audit_flags"] else [])
+                       + ([f"named paths under: {', '.join(t['view_reads'])}"] if t["view_reads"] else []))
+           for t in flagged] or ["None."]
+    md += ["", "## Evaluations", ""]
+    md += [f"- `{e['eval_id']}` at `{e['commit'][:12]}`: {e['challenges']} tasks, limit {e['time_limit_s']} s, "
+           f"retries {e['retries']}" for e in summary["evals"]]
+    md += ["", "## Method", "", method.strip(), ""]
+    files["README.md"] = "\n".join(md) + "\n"
+    files["summary.json"] = json.dumps({**summary, "generated_by": f"uv run sapper results build results/{folder}"},
+                                       indent=1, ensure_ascii=False) + "\n"
+    return files
+
+
+def build(result_dir: Path, base_urls: dict | None = None) -> dict[str, str]:
+    """``base_urls``: each declared account's endpoint (None: the provider's own API). When not given, read from the
+    accounts file (only the endpoint, never a key), and only from an entry unchanged since the freeze."""
+    if not result_dir.resolve().name.startswith("compare-"):
+        raise ValueError("a comparison result set lives in results/compare-<name>/")
+    config, _, method = _load(result_dir)
+    if config.get("set") != "tools":
+        raise ValueError("a comparison reads the tools set (set = \"tools\")")
+    data = collect(config)
+    if base_urls is None:
+        from . import accounts
+
+        declared, base_urls = accounts.declared(), {}
+        for lane in data["lanes"].values():
+            entry = declared.get(lane["account"])
+            if lane.get("account_entry") and (entry is None or entry.entry_sha256 != lane["account_entry"]):
+                raise ValueError(f"account {lane['account']} changed since the freeze: its endpoint is unknown")
+            base_urls[lane["account"]] = entry.base_url if entry else None
+    files = render(summarise(data, base_urls, config.get("repeat")), method, config.get("title", result_dir.name),
+                   result_dir.resolve().name)
+    inputs = {name: (result_dir / name).read_text() for name in ("config.toml", "method.md")
+              if (result_dir / name).is_file()}
+    _gate({**files, **inputs}, "tools")
+    for name, text in files.items():
+        (result_dir / name).write_text(text)
+    return files
+
+
+def headline(summary: dict) -> str:
+    return "".join(f"{r['lane']}: {r['solved']}/{r['tasks']} solved, {r['cost_list_usd']} USD\n"
+                   for r in summary["lanes"])
