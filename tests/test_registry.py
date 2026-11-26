@@ -18,14 +18,15 @@ from sapper.runner import run_attempt
 
 def test_registry_gives_the_lists_it_replaced():
     by_name = {h.name: h for h in registry.harnesses()}
-    assert list(by_name) == ["claude", "codex", "deepseek", "fake"]
+    assert list(by_name) == ["claude", "codex", "deepseek", "fake", "pi"]  # Pi: Plan 015 PR 6
     assert {n: h.program for n, h in by_name.items()} == {"claude": "claude", "codex": "codex", "deepseek": "dsh",
-                                                           "fake": None}
+                                                           "fake": None, "pi": "pi"}
     assert {"bwrap", *(p for h in by_name.values() for p in h.process_names)} == {
-        "claude", "codex", "node", "dsh", "bwrap", "deepseek-harnes", "MainThread"}
+        "claude", "codex", "node", "dsh", "bwrap", "deepseek-harnes", "MainThread", "pi"}
     assert {n: conversation_reader for n, h in by_name.items()
             if (conversation_reader := h.conversation and registry.resolve(h.conversation))} == {
-        "claude": conversation.claude, "codex": conversation.codex, "deepseek": conversation.deepseek}
+        "claude": conversation.claude, "codex": conversation.codex, "deepseek": conversation.deepseek,
+        "pi": conversation.pi}
     assert set(uptake.MCP_NAMES) == {"claude", "codex", "deepseek"}
     assert [t.agent for t in kitcheck.targets_for(None, None, None, None)] == ["claude", "codex", "deepseek"]
     pattern = audit.FLAG_PATTERNS["credentials or checker files"]
@@ -172,8 +173,17 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
     work.mkdir()
     logs.mkdir(parents=True)
     from sapper.agents.base import AttemptSpec
+    account = None
+    if registry.get(name).account is None:  # a harness that takes declared accounts only (Pi)
+        from sapper.agents.base import Account
+        key_file = tmp_path / "dummy.key"
+        key_file.write_text("dummy-key-for-the-sandbox-test")
+        key_file.chmod(0o600)
+        account = Account("t", "api_key", "scripted", key_file=key_file, entry_sha256="0" * 64, key_var="K_KEY",
+                          base_url="http://127.0.0.1:9/v1")
     spec = AttemptSpec(attempt_id=f"20261124T000000Z-toy-{name}-abcd", challenge="toy", workdir=work, log_dir=logs,
-                       prompt="p", time_limit_s=20, model="default", env={"PATH": "/usr/bin:/bin"})
+                       prompt="p", time_limit_s=20, model="default" if account is None else "m",
+                       env={"PATH": "/usr/bin:/bin"}, account=account)
     stop = threading.Event()
     timer = threading.Timer(15, stop.set)
     timer.start()

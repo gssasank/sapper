@@ -224,7 +224,8 @@ def _kill_tree(proc: subprocess.Popen, marker_value: str) -> None:
 
 def run_streaming(argv: list[str], *, stdin_text: str, cwd: Path, env: dict[str, str],
                   transcript: Path, stderr_log: Path, time_limit_s: int,
-                  stop: threading.Event, on_event: Callable[[dict], None]) -> StreamOutcome:
+                  stop: threading.Event, on_event: Callable[[dict], None], pass_fds: tuple[int, ...] = ()
+                  ) -> StreamOutcome:
     """Run argv, feed it stdin_text, write stdout to `transcript` line by line (flushed),
     call on_event for each JSON line, and kill the group on stop, timeout or exit."""
     transcript.parent.mkdir(parents=True, exist_ok=True)
@@ -232,7 +233,7 @@ def run_streaming(argv: list[str], *, stdin_text: str, cwd: Path, env: dict[str,
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                start_new_session=True)
+                                start_new_session=True, pass_fds=pass_fds)
     except OSError as e:
         return StreamOutcome("exited", None, started, time.time(), True,
                              f"could not start {argv[0]}: {e}")

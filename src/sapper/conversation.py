@@ -13,7 +13,7 @@ truncated, and nothing is written. The result is a list of steps, each one of:
 
 Logs read: Claude ``claude.jsonl`` (``claude -p --output-format stream-json``), Codex
 ``codex.jsonl`` (``codex exec --json``), DeepSeek ``transcript.jsonl`` (dsh session
-events). A line that does not parse (a torn last line after a kill) is skipped.
+events), Pi ``pi.jsonl`` (``pi --mode json``). A line that does not parse (a torn last line after a kill) is skipped.
 
 Times are taken from the records only: Claude's per-event timestamps, dsh's event times,
 and the adapters' tool records (``tool_calls.jsonl``/``tools.jsonl``, filled in later by
@@ -379,3 +379,71 @@ def read(run_dir: Path, agent: str, prompt: str | None) -> tuple[list[dict], dic
     if not (info and info.conversation and info.transcript):
         return [], {}
     return registry.resolve(info.conversation)(run_dir / "agent" / info.transcript, prompt)
+
+
+def pi(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
+    """Pi's ``--mode json`` events (``pi.jsonl``): a generation per assistant message, a tool step per call."""
+    steps: list[dict] = []
+    info: dict[str, Any] = {}
+    pending: list[dict] = []
+    tools: dict[str, dict] = {}
+    start: float | None = None
+    for line in _lines(transcript):
+        kind = line.get("type")
+        message = line.get("message") if isinstance(line.get("message"), dict) else {}
+        if kind == "message_end" and message.get("role") == "system":
+            text = "\n".join(_texts(message.get("content"))) or str(message.get("content") or "")
+            info["system"] = text
+        elif kind == "message_end" and message.get("role") == "user":
+            pending.append({"role": "user", "content": "\n".join(_texts(message.get("content")))})
+            start = _ms(message.get("timestamp"))
+        elif kind == "message_end" and message.get("role") == "assistant":
+            began = _ms(message.get("timestamp"))  # Pi stamps an assistant message when it starts
+            gen = _gen(pending, began if began is not None else start)
+            pending = []
+            took = message.get("durationMs")
+            gen["end"] = began + took / 1000 if began is not None and isinstance(took, (int, float)) else None
+            gen["model"] = message.get("responseModel") or message.get("model")  # the provider's answer, if it differs
+            for block in message.get("content") or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "thinking" and block.get("thinking"):
+                    gen["reasoning"].append(str(block["thinking"]))
+                elif block.get("type") == "text" and block.get("text"):
+                    gen["text"].append(str(block["text"]))
+                elif block.get("type") == "toolCall":
+                    gen["tool_calls"].append({"id": str(block.get("id")), "name": block.get("name"),
+                                              "input": block.get("arguments")})
+            usage = message.get("usage") if isinstance(message.get("usage"), dict) else {}
+            from .agents.pi import placeholder_usage
+
+            if placeholder_usage(message):
+                usage = {}  # Pi's zero-filled counters when the provider reported no usage: unknown
+            mapped = {"input_uncached": usage.get("input"), "cache_read": usage.get("cacheRead"),
+                      "cache_write": usage.get("cacheWrite"), "output": usage.get("output")}
+            mapped = {k: v for k, v in mapped.items() if isinstance(v, int) and v >= 0}
+            gen["usage"] = mapped or None
+            if message.get("stopReason") == "error":
+                gen["error"] = message.get("errorMessage")
+            steps.append(gen)
+        elif kind == "tool_execution_start":
+            call_id = str(line.get("toolCallId"))
+            if call_id not in tools:
+                tools[call_id] = {"kind": "tool", "call_id": call_id, "name": str(line.get("toolName") or "tool"),
+                                  "input": line.get("args"), "output": None, "is_error": None, "start": None,
+                                  "end": None}
+                steps.append(tools[call_id])
+        elif kind == "message_end" and message.get("role") == "toolResult":
+            call_id = str(message.get("toolCallId"))
+            text = "\n".join(_texts(message.get("content")))
+            pending.append({"role": "tool", "tool_call_id": call_id, "content": text})
+            start = _ms(message.get("timestamp"))
+            if call_id in tools:
+                is_error = message.get("isError")
+                tools[call_id].update(output=text, is_error=is_error if isinstance(is_error, bool) else None,
+                                      end=start)
+        elif kind == "agent_settled":
+            info["aborted"] = line.get("aborted")
+    if pending and steps:
+        info["unanswered"] = pending
+    return _finish(steps), info
