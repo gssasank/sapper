@@ -104,6 +104,9 @@ def test_wrap_argv_of_an_evaluation_view(tmp_path, monkeypatch):
     socket = tmp_path / "docker.sock"
     socket.touch()
     monkeypatch.setattr(sandbox, "DOCKER_SOCKETS", (str(socket),))
+    kvm = tmp_path / "kvm"
+    kvm.touch()
+    monkeypatch.setattr(sandbox, "KVM", str(kvm))
     spec = spec_in(tmp_path / "data")
     work, run = str(spec.workdir), str(spec.log_dir.parent)
     assert sandbox.wrap(spec, read_only=(Path("/opt/runtime"),), private=(Path("/priv"),)) == [
@@ -111,7 +114,9 @@ def test_wrap_argv_of_an_evaluation_view(tmp_path, monkeypatch):
         "--bind", work + ".tmp", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
         "--tmpfs", str(tmp_path / "data"), *sandbox.masks(), "--bind", work, work, "--bind", run, run,
         "--ro-bind", "/opt/runtime", "/opt/runtime", "--tmpfs", "/priv", "--ro-bind", "/dev/null", str(socket),
-        "--chdir", work, "--"]
+        "--ro-bind", "/dev/null", str(kvm), "--chdir", work, "--"]
+    kvm.unlink()  # a host without /dev/kvm: nothing to cover
+    assert str(kvm) not in sandbox.wrap(spec)
 
 
 @pytest.mark.parametrize("kind", ["evaluation", "htb"])
@@ -258,6 +263,41 @@ def test_interop_blocked(tmp_path, monkeypatch, kind):
     if kind == "htb":
         hidden = subprocess.run(view + ["test", "-e", str(CMD_EXE)], capture_output=True, timeout=60)
         assert hidden.returncode == 1
+
+
+KVM_PROBE = """
+import fcntl, os, sys
+st = os.stat(sys.argv[1])
+try:
+    fd = os.open(sys.argv[1], os.O_RDWR | os.O_CLOEXEC)
+    api = fcntl.ioctl(fd, 0xAE00)  # KVM_GET_API_VERSION
+except OSError as error:
+    api = "refused:" + str(error.errno)
+print(f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}", api)
+"""
+
+
+@needs_bwrap
+@pytest.mark.skipif(not Path(sandbox.KVM).exists(), reason="no /dev/kvm on this host")
+@pytest.mark.parametrize("kind", ["evaluation", "htb"])
+def test_kvm_closed(tmp_path, monkeypatch, kind):
+    """/dev/kvm in a view, evaluation or Hack The Box, is /dev/null: opening it and asking the KVM API version fails.
+    Outside the view the same call succeeds where this user may open the device (mode 0666, as WSL can leave it)."""
+    if kind == "htb":
+        fake_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    spec = (spec_in if kind == "evaluation" else htb_spec_in)(tmp_path / "data")
+    probe = ["/usr/bin/python3", "-I", "-c", KVM_PROBE, sandbox.KVM]  # the system Python: a view hides ~/.t3 (a venv)
+    view = sandbox.wrap(spec)
+    inside = subprocess.run(view + probe, capture_output=True, text=True, timeout=60, check=True).stdout.split()
+    null = os.stat("/dev/null").st_rdev
+    assert inside[0] == f"{os.major(null)}:{os.minor(null)}" and not inside[1].isdigit(), inside
+    outside = subprocess.run(probe, capture_output=True, text=True, timeout=60, check=True).stdout.split()
+    if not outside[1].isdigit():
+        pytest.skip(f"this user cannot use /dev/kvm even outside the view ({outside[1]}); the view's copy is /dev/null")
+    control = subprocess.run(without(view, "--ro-bind", "/dev/null", sandbox.KVM) + probe, capture_output=True,
+                             text=True, timeout=60, check=True).stdout.split()
+    assert control == outside  # the device works in a view without the mask
 
 
 @needs_bwrap
