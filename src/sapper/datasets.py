@@ -251,7 +251,7 @@ def read_attempt(path: Path) -> dict:
         "challenge": record.get("challenge"), "lane": record.get("lane"), "solved": record.get("solved"),
         "solve_time_s": record.get("solve_time_s"), "active_s": _get(record, "phase_times", "active"),
         "interrupted": record.get("interrupted"), "egress_rerun": record.get("egress_rerun"),
-        "refusal_retry": record.get("refusal_retry"),
+        "refusal_retry": record.get("refusal_retry"), "retries": record.get("retries"),
         "runner_error": record.get("runner_error"), "docker_error": record.get("docker_error"),
         "egress": {"void": _get(record, "egress", "void")},
         "result": {"refused": _get(record, "result", "refused"), "end_reason": _get(record, "result", "end_reason"),

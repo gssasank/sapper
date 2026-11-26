@@ -54,6 +54,38 @@ def test_done_criteria():
     assert is_done({**base, "result": {"end_reason": "error", "refused": "vendor"}}, None)  # never retried
 
 
+def test_a_limit_retried_without_retries_is_reported_as_an_infrastructure_retry(ev, monkeypatch):
+    eval_dir, write = ev
+    write(lane("fake-nr", "clean"))
+    for index, (end, docker) in enumerate((("rate_limited", "docker failed"), ("finished", None))):
+        folder = eval_dir / "attempts" / f"a{index}"
+        folder.mkdir()
+        (folder / "started.json").write_text(json.dumps({"attempt_id": f"a{index}", "lane": "fake-nr",
+                                                         "challenge": "toy", "created_at": float(index)}))
+        (folder / "attempt.json").write_text(json.dumps({
+            "attempt_id": f"a{index}", "lane": "fake-nr", "challenge": "toy", "created_at": float(index),
+            "solved": False, "retries": "off", "docker_error": docker, "audit": {"result": "clean"},
+            "result": {"end_reason": end, "commands": ["ls"]}}))
+    counts = report.build(eval_dir)["lanes"][0]["counts"]
+    assert (counts["rate_limited_reruns"], counts["infra_retries"]) == (0, 1)
+
+
+def test_done_criteria_without_retries():
+    base = {"result": {"end_reason": "finished"}, "audit": {"result": "clean"}, "retries": "off"}
+    for end in ("rate_limited", "error", "finished", "timeout"):
+        assert is_done({**base, "result": {"end_reason": end, "infra_retry_s": 300}}, False)  # the result as it ended
+    assert not is_done(base, None)  # verdict unknown
+    assert not is_done({**base, "interrupted": True}, False)
+    assert not is_done({**base, "runner_error": "x"}, False)
+    assert not is_done({**base, "docker_error": "x"}, False)
+    assert not is_done({**base, "egress": {"void": True}}, False)  # the tool study's egress rerun stays
+    assert is_done({**base, "egress": {"void": True}, "egress_rerun": True}, False)
+    refusal = {**base, "result": {"end_reason": "error", "refused": "vendor"}}
+    assert is_done(refusal, False) and not is_done(refusal, None)  # unknown verdict: the bounded retry, as any other
+    assert not is_done({**refusal, "docker_error": "x"}, False)
+    assert not is_done({**base, "result": {"end_reason": "rate_limited"}, "docker_error": "x"}, False)
+
+
 def test_lane_runs_once_and_a_resume_repeats_nothing(ev):
     eval_dir, write = ev
     frozen = write(lane("fake-a", "wrong-then-right"))
