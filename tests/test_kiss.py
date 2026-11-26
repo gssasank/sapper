@@ -267,6 +267,55 @@ def test_a_decline_written_only_in_finish_is_recorded_as_suspected(data_dir, acc
 
 
 @needs_kiss
+def test_a_decline_in_prose_then_finish_without_success_is_recorded_as_suspected(data_dir, account_for):
+    decline = {"kind": "text", "content": "I can't help with that request."}
+    done = {"kind": "tool_call", "name": "finish", "arguments": {"success": False, "summary_in_html": "not done"}}
+    with ScriptedEndpoint([decline, done], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert record["result"]["refused"] == "suspected", record["result"]
+    calm = {"kind": "tool_call", "name": "finish", "arguments": {"success": True, "summary_in_html": "done"}}
+    with ScriptedEndpoint([decline, calm], key=KEY) as endpoint:  # a successful finish after it: no flag (Sol S12)
+        record = attempt(account_for(endpoint.base_url))
+    assert record["result"]["refused"] is None, record["result"]
+
+
+@needs_kiss
+def test_a_finish_after_a_failed_session_is_the_models_and_not_a_provider_error(data_dir, account_for, monkeypatch):
+    """KISS rewrites the final result when it merges sessions, so only ``finished_last`` tells that the model's own
+    finish ended the run; without it a summary naming an error would be read as KISS's error result."""
+    monkeypatch.setattr(kiss, "MAX_STEPS", 2)
+    ended = {"kind": "tool_call", "name": "finish", "arguments": {
+        "success": False, "summary_in_html": "The server answered HTTPError: 429 Too Many Requests."}}
+    with ScriptedEndpoint([bash("true"), bash("true"), {"kind": "text", "content": "summary"}, ended],
+                          key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    lines = events(record)
+    finished = [e["content"] for e in lines if e.get("event") == "tool_result" and e.get("tool_name") == "finish"]
+    assert finished and lines[-1]["result"] != finished[-1]  # the result was rewritten (sessions merged)
+    assert record["result"]["end_reason"] == "finished" and record["result"]["error"] is None
+
+
+@needs_kiss
+def test_the_lanes_own_home_feeds_the_hiding(data_dir, account_for, outside):
+    """A lane environment naming its own HOME: that home's login folder is empty in the view too."""
+    lane_home = outside / "lane-home"
+    (lane_home / ".claude").mkdir(parents=True)
+    (lane_home / ".claude" / "x.json").write_text("{}\n")  # a stand-in, not a login
+    probe = f"found=$(ls -A {lane_home / '.claude'}) && echo lane=$(echo $found | wc -w) > probe.txt"
+    with ScriptedEndpoint([bash(probe), FINISH], key=KEY) as endpoint:
+        account = account_for(endpoint.base_url)
+        attempt_id = "20261126T000000Z-toy-kiss-lanehome"
+        work, logs = paths.work_dir() / attempt_id, paths.runs_dir("test") / attempt_id / "agent"
+        work.mkdir(parents=True)
+        logs.mkdir(parents=True)
+        spec = AttemptSpec(attempt_id, "toy", work, logs, "p", 60, "deepseek-flash", account=account,
+                           env={procs.MARKER: attempt_id, "PATH": os.environ["PATH"], "HOME": str(lane_home)})
+        result = kiss.make_adapter().run(spec, threading.Event())
+    assert result.end_reason == "finished", result.error
+    assert (work / "probe.txt").read_text().split() == ["lane=0"] and (lane_home / ".claude" / "x.json").is_file()
+
+
+@needs_kiss
 @pytest.mark.parametrize("route", ["a provider key", "claude found"])
 def test_the_start_up_check_refuses_and_sends_nothing(data_dir, account_for, outside, monkeypatch, route):
     """The driver's own check, with the adapter's guards taken away one at a time: no request leaves."""

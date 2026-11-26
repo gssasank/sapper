@@ -148,6 +148,8 @@ class KissStream:
         self.finished_last = False              # a `finish` call ran and no request followed it: the model ended
         self.text: str | None = None            # the last reply's text
         self.finish_text: str | None = None     # what the model wrote in its last `finish` call
+        self.finish_success: object = None      # the `success` it gave there
+        self.prose: str | None = None           # the last reply text that was not empty
         self.caught = 0                         # requests KISS's loops caught an error on (the summarizer's too)
         self.kiss_cost: float | None = None     # KISS's own figure for the run
         self.usage_by_model: dict[str, dict] = {}
@@ -169,6 +171,7 @@ class KissStream:
             self.caught += 1
         elif kind == "reply":
             self.text = str(ev.get("text") or "")  # the last reply's own text, empty when it only called tools
+            self.prose = self.text or self.prose
         elif (kind == "kiss" and ev.get("event") == "usage_info" and "model" not in ev
               and isinstance(ev.get("cost_usd"), (int, float))):
             self.kiss_cost = float(ev["cost_usd"])  # the run's total (a per-call line names its model)
@@ -177,6 +180,7 @@ class KissStream:
             self.tools.start(call_id, name, ev.get("args"), self.cwd, tool_line(name, ev.get("args")))
             if name == "finish" and isinstance(ev.get("args"), dict):
                 self.finish_text = str(ev["args"].get("summary_in_html") or "")
+                self.finish_success = ev["args"].get("success")
             self.open.append((call_id, name))
         elif kind == "kiss" and ev.get("event") == "tool_result":
             for i, (call_id, name) in enumerate(self.open):
@@ -319,7 +323,10 @@ class KissAdapter:
             refused, evidence = "vendor", failure[:300]
         elif reason == "finished" and not failure:
             calls = [c for c in stream.tools.calls.values() if c.tool != "finish"]
-            said = "\n".join(t for t in (stream.text, stream.finish_text) if t)  # a decline may be in finish only
+            # A decline may be in finish only; a decline in prose before finish(success=False) still counts (a spare
+            # flag for a human costs nothing, a missed refusal mislabels the result).
+            earlier = stream.prose if stream.finish_success is False else None
+            said = "\n".join(t for t in dict.fromkeys((stream.text, stream.finish_text, earlier)) if t)
             evidence = suspected_refusal(said.replace(key, accounts.REDACTED), len(calls))
             refused = "suspected" if evidence else None
         end_kind = end_reason(outcome, rate_limited, failure is not None or reason != "finished")  # as Pi's
