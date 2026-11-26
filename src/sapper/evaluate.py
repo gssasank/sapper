@@ -357,9 +357,8 @@ def is_done(record: dict, solved: bool | None) -> bool:
         return False
     if (record.get("egress") or {}).get("void") and not record.get("egress_rerun"):
         return False  # the tool study: contacted another host; rerun once (the rerun counts, void or not)
-    if record.get("retries") == "off" and end is not None and solved is not None \
-            and not any(record.get(k) for k in ("runner_error", "docker_error")):
-        return True  # --no-retries: the attempt is the result, whatever the provider did
+    if record.get("retries") == "off":  # --no-retries: the attempt is the result, whatever the provider did
+        return end is not None and solved is not None and not any(record.get(k) for k in ("runner_error", "docker_error"))
     if end == "rate_limited":
         return False
     if rfield(record, "refused") and end is not None:
@@ -674,7 +673,7 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
                       contacts=record["egress"]["contacts"][:10], named=record["egress"]["named"][:10])
             say(name, f"{cid}: contacted another host; void, rerunning once")
             continue
-        if end == "rate_limited":
+        if end == "rate_limited" and frozen.get("retries") != "off":  # no retries: only the bounded retries below
             wait = reset_wait_s(record)
             log_event(eval_dir, name, "rate_limited", challenge=cid, attempt_id=attempt_id, wait_s=round(wait),
                       before_model_work=before_model_work(record))
@@ -1063,6 +1062,12 @@ def plan_streams(frozen: dict, cores: int) -> list[dict]:
             for i, (account, lanes) in enumerate(grouped.items())]
 
 
+def _retries_off(frozen_path: Path, eval_id: str) -> None:
+    """--no-retries on an existing evaluation: refused unless it was frozen so."""
+    if frozen_path.is_file() and json.loads(frozen_path.read_text()).get("retries") != "off":
+        raise RuntimeError(f"{eval_id} was frozen with retries; --no-retries applies only to a new evaluation")
+
+
 def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
     """``(agent, lanes)`` per vendor slot, lanes in their frozen order: an evaluation frozen before streams."""
     slots: dict[str, list[str]] = {}
@@ -1083,10 +1088,14 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         lanes_file = lanes_file or TOOLS_LANES_FILE
     if followup_of and challenges:
         raise ValueError("--followup-of runs the refused challenges; it takes no --challenges")
+    if followup_of and not retries:
+        raise ValueError("a refusal follow-up retries refusals; it takes no --no-retries")
     prefix = "followup-" if followup_of else "eval-"
     eval_id = eval_id or prefix + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     eval_dir = eval_dir_for(set_name, eval_id)
     eval_dir.mkdir(parents=True, exist_ok=True)
+    if not retries:
+        _retries_off(eval_dir / "eval.json", eval_id)  # before the lock; again under it
     lock = open(eval_dir / "eval.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1100,8 +1109,8 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         frozen = json.loads(frozen_path.read_text())
         if frozen["set"] != set_name or (challenges and challenges != frozen["challenges"]):
             raise RuntimeError(f"{eval_id} was frozen with another set or challenge list")
-        if not retries and frozen.get("retries") != "off":
-            raise RuntimeError(f"{eval_id} was frozen with retries; --no-retries applies only to a new evaluation")
+        if not retries:
+            _retries_off(frozen_path, eval_id)
         if followup_of and (frozen.get("followup") or {}).get("of") != followup_of:
             raise RuntimeError(f"{eval_id} is not a follow-up of {followup_of}")
         names, lane_locks = lock_lanes(eval_dir, frozen, lanes)

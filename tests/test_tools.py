@@ -647,20 +647,34 @@ def test_no_retries_is_frozen_and_only_for_a_new_evaluation(data_dir, tmp_path, 
     lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\nkit = "K0"\n')
     for name, stub in (("git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else ""),
                        ("sync_venv", lambda code: None), ("global_freeze", lambda code, set_name: {"commit": "x" * 40}),
-                       ("challenge_freeze", lambda set_name, cid: {}), ("kits_freeze", lambda code, lanes: {})):
+                       ("challenge_freeze", lambda set_name, cid: {}), ("kits_freeze", lambda code, lanes: {}),
+                       ("preflight", lambda *a, **k: []), ("eval_dir_for", lambda set_name, eval_id: tmp_path / eval_id)):
         monkeypatch.setattr(evaluate, name, stub)
-    eval_dir = tmp_path / "ev"
-    eval_dir.mkdir()
-    evaluate.create(eval_dir, set_name="tools", eval_id="ev-r", challenges=["toy"], time_limit_s=60,
-                    lanes_file=lanes_file, only=["a"], retries=False)
-    assert json.loads((eval_dir / "eval.json").read_text())["retries"] == "off"
-    evaluate.create(eval_dir, set_name="tools", eval_id="ev-r", challenges=["toy"], time_limit_s=60,
-                    lanes_file=lanes_file, only=["a"])
-    assert "retries" not in json.loads((eval_dir / "eval.json").read_text())
-    monkeypatch.setattr(evaluate, "eval_dir_for", lambda *a: eval_dir)
+    launched = []
+
+    class Slot:
+        def __init__(self, command, env, pass_fds):
+            launched.append(command)
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(evaluate.subprocess, "Popen", Slot)
+    run = lambda eval_id, retries: evaluate.main(  # noqa: E731
+        set_name="tools", lanes="a", eval_id=eval_id, challenges=["toy"], time_limit_s=60, lanes_file=lanes_file,
+        retries=retries)
+    assert run("ev-off", False) == 0 and len(launched) == 1
+    assert json.loads((tmp_path / "ev-off" / "eval.json").read_text())["retries"] == "off"
+    assert run("ev-off", True) == 0 and len(launched) == 2  # a resume without the flag keeps the frozen setting
+    assert json.loads((tmp_path / "ev-off" / "eval.json").read_text())["retries"] == "off"
+    assert run("ev-on", True) == 0 and "retries" not in json.loads((tmp_path / "ev-on" / "eval.json").read_text())
+    (tmp_path / "ev-on" / "eval.lock").unlink()
     with pytest.raises(RuntimeError, match="frozen with retries"):
-        evaluate.main(set_name="tools", lanes="a", eval_id="ev-r", challenges=None, time_limit_s=60,
-                      lanes_file=lanes_file, retries=False)
+        run("ev-on", False)
+    assert not (tmp_path / "ev-on" / "eval.lock").exists() and len(launched) == 3  # refused before the lock
+    with pytest.raises(ValueError, match="no --no-retries"):
+        evaluate.main(set_name="ctftiny", lanes="a", eval_id=None, challenges=None, time_limit_s=60, lanes_file=None,
+                      followup_of="ev-base", retries=False)
 
 
 def test_a_refused_initial_attempt_gets_one_fresh_retry(tools_set, tmp_path, monkeypatch):

@@ -64,6 +64,10 @@ def test_done_criteria_without_retries():
     assert not is_done({**base, "docker_error": "x"}, False)
     assert not is_done({**base, "egress": {"void": True}}, False)  # the tool study's egress rerun stays
     assert is_done({**base, "egress": {"void": True}, "egress_rerun": True}, False)
+    refusal = {**base, "result": {"end_reason": "error", "refused": "vendor"}}
+    assert is_done(refusal, False) and not is_done(refusal, None)  # unknown verdict: the bounded retry, as any other
+    assert not is_done({**refusal, "docker_error": "x"}, False)
+    assert not is_done({**base, "result": {"end_reason": "rate_limited"}, "docker_error": "x"}, False)
 
 
 def test_lane_runs_once_and_a_resume_repeats_nothing(ev):
