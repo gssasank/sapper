@@ -83,7 +83,8 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     lanes = {r["lane"]: r for r in summary["lanes"]}
     assert (lanes["dsh"]["solved"], lanes["dsh"]["errors"], lanes["dsh"]["refused"]) == (1, 1, 1)
     assert lanes["dsh"]["cost_unknown"] == 1 and lanes["dsh"]["cost_list_usd"] == 0.02 and lanes["dsh"]["cost_minimum"]
-    assert lanes["kiss"]["cli_version"] == "2026.11.18"  # the release only
+    assert lanes["kiss"]["cli_version"] == "2026.11.18 (without composio, srt)"  # no lock hash
+    assert (lanes["pi"]["spend_usd"], lanes["pi"]["spend_unknown"]) == (0, 3)
     assert lanes["kiss"]["limits"] == 1 and lanes["kiss"]["harness"].startswith("KISS Sorcar")
     assert lanes["pi"]["resolved_models"] == "deepseek-flash"
     assert {r["route"] for r in summary["lanes"]} == {"deepseek own API"}
@@ -106,13 +107,13 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     (folder / "method.md").write_text("Toy method.\n")
     files = results_compare.build(folder, {"eval-x": None})
     assert set(files) == set(results_compare.OUTPUTS)
-    assert "| 0.02 (minimum) | 1 of 3 |" in files["README.md"]  # one cost unknown, usage incomplete
+    assert "| 0.02 (minimum) | – | 1 of 3 |" in files["README.md"]  # one cost unknown, usage incomplete, no spend
     assert "not published" not in "".join(files.values()) and "README.md" not in files["tasks.csv"]
     assert "kiss c1 (`20261126T000000Z-c1-kiss`): audit: home folder, web address; named paths under: tough" \
         in files["README.md"]
     assert "secret-host" not in "".join(files.values()) and "35d49487ca38" not in "".join(files.values())
     assert "e" * 64 not in "".join(files.values())  # the account entry hash stays private
-    assert ",0.02,True," in files["lanes.csv"] and '"cost_minimum": true' in files["summary.json"]
+    assert ",0.02,True,1,0,3," in files["lanes.csv"] and '"cost_minimum": true' in files["summary.json"]
     with pytest.raises(ValueError, match="compare-"):
         results_compare.build(tmp_path / "repo", {})
     (folder / "method.md").write_text("Toy method with " + "flag" + "{not-a-real-one}.\n")  # the gates still run
@@ -183,7 +184,7 @@ def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_withou
     dsh = next(r for r in summary["lanes"] if r["lane"] == "dsh")
     assert (dsh["median_capped_s"], dsh["untimed_solves"]) == (30.0, 1)
     assert summary["pairs"][0]["median_ratio"] == 0.5  # c2 only
-    assert dsh["route"] == "deepseek https://proxy.example:8443/v1"
+    assert dsh["route"] == "deepseek https://proxy.example:8443"  # the origin only
 
 
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):

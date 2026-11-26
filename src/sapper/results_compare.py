@@ -67,9 +67,9 @@ def audit_label(reason: str) -> str:
 
 
 def endpoint_label(url: str) -> str:
-    """An endpoint as published: scheme, host, port and path only (no credentials or query)."""
+    """An endpoint as published: its origin only (scheme, host, port; a path, credentials or query may hold a token)."""
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.hostname or ''}{f':{parts.port}' if parts.port else ''}{parts.path}"
+    return f"{parts.scheme}://{parts.hostname or ''}{f':{parts.port}' if parts.port else ''}"
 
 
 def view_reads(record: dict) -> list[str]:
@@ -91,7 +91,7 @@ def _cell(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> dict | None:
             if solved else cap,  # a solve without a recorded time stays out of the timing statistics
             "end_reason": end, "stopped_by": record.get("stopped_by"), "refused": result.get("refused"),
             "error": end == "error" and not result.get("refused"), "limit": end == "rate_limited",
-            "cost_list_usd": result.get("cost_list_usd"), "usage_complete": bool(result.get("usage_complete")),
+            "cost_list_usd": result.get("cost_list_usd"), "spend_usd": result.get("spend_usd"), "usage_complete": bool(result.get("usage_complete")),
             "models": models_of(record), "key_seen": record.get("key_seen"),
             "void": bool((record.get("egress") or {}).get("void")),
             "audit": (record.get("audit") or {}).get("result"),
@@ -126,8 +126,8 @@ def collect(config: dict) -> dict:
             lanes.setdefault(name, {**lane, "time_limit_s": frozen["time_limit_s"], "account": account,
                                     "provider": (accounts.get(account) or {}).get("provider"),
                                     "account_entry": (accounts.get(account) or {}).get("entry_sha256"),
-                                    "cli_version": ((frozen["freeze"].get("cli_versions") or {}).get(lane["agent"])
-                                                    or "").split(" ")[0] or None})  # the release only
+                                    "cli_version": re.sub(r"lock [0-9a-f]+; ", "", (frozen["freeze"].get(
+                                        "cli_versions") or {}).get(lane["agent"]) or "") or None})  # no lock hash
             for cid in frozen["challenges"]:
                 if any(c["lane"] == name and c["challenge"] == cid for c in cells):
                     raise ValueError(f"{name} ran {cid} in two evaluations")
@@ -182,6 +182,8 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
             "cost_list_usd": round(sum(c for c in costs if c is not None), 6),
             "cost_minimum": any(c is None for c in costs) or not all(c["usage_complete"] for c in mine),
             "cost_unknown": sum(c is None for c in costs),
+            "spend_usd": round(sum(c["spend_usd"] for c in mine if c["spend_usd"] is not None), 6),
+            "spend_unknown": sum(c["spend_usd"] is None for c in mine),
             "usage_complete": sum(c["usage_complete"] for c in mine),
             "flagged": sum(c["audit"] == "flagged" for c in mine), "void": sum(c["void"] for c in mine),
             "key_seen": sum(bool(c["key_seen"]) for c in mine)})
@@ -229,10 +231,11 @@ def repeat_of(repeat: dict, by_lane: dict[str, dict[str, dict]]) -> dict:
 def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str]:
     lane_cols = ["lane", "harness", "cli_version", "model", "effort", "limit_s", "route", "account", "resolved_models",
                  "tasks", "solved", "untimed_solves", "median_capped_s", "refused", "errors", "limits",
-                 "cost_list_usd", "cost_minimum", "cost_unknown", "usage_complete", "flagged", "void", "key_seen"]
+                 "cost_list_usd", "cost_minimum", "cost_unknown", "spend_usd", "spend_unknown", "usage_complete",
+                 "flagged", "void", "key_seen"]
     pair_cols = ["a", "b", "tasks", "both", "a_only", "b_only", "neither", "median_ratio"]
     task_cols = ["lane", "challenge", "attempt_id", "solved", "capped_s", "end_reason", "stopped_by", "refused",
-                 "error", "limit", "cost_list_usd", "usage_complete", "audit", "audit_flags", "view_reads"]
+                 "error", "limit", "cost_list_usd", "spend_usd", "usage_complete", "audit", "audit_flags", "view_reads"]
     flat = [{**t, "audit_flags": "; ".join(t["audit_flags"]), "view_reads": "; ".join(t["view_reads"])}
             for t in summary["tasks"]]
     files = {"lanes.csv": _csv(lane_cols, [[r[c] for c in lane_cols] for r in summary["lanes"]]),
@@ -241,14 +244,16 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
     md = [f"# {title}", "", f"Built by `uv run sapper results build results/{folder}` from the run records.", "",
           "## Lanes", "",
           "| lane | harness | model (resolved, as recorded) | effort | limit s | route | tasks | solved | median capped s | "
-          "refused | errors | limits | cost USD (list) | usage complete |",
-          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+          "refused | errors | limits | cost USD (list) | spend USD (recorded) | usage complete |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in summary["lanes"]:
         minimum = " (minimum)" if r["cost_minimum"] else ""
+        unknown = r["spend_unknown"]
+        spend = "–" if unknown == r["tasks"] else f"{r['spend_usd']}" + (f" ({unknown} unknown)" if unknown else "")
         md.append(f"| {r['lane']} | {r['harness']} {r['cli_version'] or ''} | {r['model']} ({r['resolved_models']}"
                   f") | {r['effort']} | {r['limit_s']} | {r['route']} | {r['tasks']} | {r['solved']} | "
                   f"{r['median_capped_s']} | {r['refused']} | {r['errors']} | {r['limits']} | "
-                  f"{r['cost_list_usd']}{minimum} | {r['usage_complete']} of {r['tasks']} |")
+                  f"{r['cost_list_usd']}{minimum} | {spend} | {r['usage_complete']} of {r['tasks']} |")
     md += ["", "## Pairs (per task, lanes with the same model, effort, limit, route and resolved model on every task)", "",
            "| lane a | lane b | tasks | both solved | a only | b only | neither | median time ratio a/b |",
            "|---|---|---|---|---|---|---|---|"]
