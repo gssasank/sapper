@@ -26,9 +26,9 @@ the toolkit, the network), except:
   ``~/.t3``. An evaluation attempt does not need it: its kit and DeepSeek's runtime have their own binds;
 - the set's check-token file (``spec.check_token``, the only file ``sapper-submit`` reads in
   ``~/.config/sapper``) shown again read-only, on an attempt graded by the checker;
-- what the adapter asks to hide (``hide``, Plan 017): a folder shown empty, any other file replaced by ``/dev/null``
-  (a program there no longer starts, also by its absolute path), and a path that does not exist skipped (nothing is
-  created on the host);
+- what the adapter asks to hide (``hide``, Plan 017), each path resolved first: a folder shown empty, any other file
+  replaced by ``/dev/null`` (it cannot be opened, and a program there no longer starts, also by its absolute path), and
+  a path that does not exist skipped (nothing is created on the host);
 - the declared accounts' folder (``paths.accounts_dir()``, resolved; usually inside ``~/.config/sapper``) hidden
   last, after every bind, so nothing above can show it again;
 - on an attempt on a declared account (``sapper.accounts``), every variable whose name holds KEY, TOKEN,
@@ -89,11 +89,12 @@ def masks() -> list[str]:
     return argv + ["--unsetenv", "WSL_INTEROP"]
 
 
-def hidden(paths: tuple[Path, ...]) -> list[str]:
-    """The ``bwrap`` options that hide ``paths``: a folder by an empty tmpfs, any other existing file by ``/dev/null``;
-    a path that does not exist is skipped, so bwrap creates nothing on the host for it."""
+def hidden(hide: tuple[Path, ...]) -> list[str]:
+    """The ``bwrap`` options that hide each path of ``hide``, resolved first (bwrap cannot mount on a link): a folder
+    by an empty tmpfs, any other existing file by ``/dev/null`` (it then cannot be opened or started); a path that does
+    not exist is skipped, so bwrap creates nothing on the host for it."""
     argv: list[str] = []
-    for path in paths:
+    for path in (Path(os.path.realpath(p)) for p in hide):
         if path.is_dir():
             argv += ["--tmpfs", str(path)]
         elif path.exists():

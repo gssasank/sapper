@@ -344,7 +344,7 @@ def test_hide_argv_and_its_place(tmp_path, monkeypatch):
     at = index_of(argv, "--tmpfs", str(folder))
     assert index_of(argv, "--unsetenv", "WSL_INTEROP") < at < index_of(argv, "--ro-bind", "/dev/null", str(program)) \
         < index_of(argv, "--bind", work, work) < index_of(argv, "--ro-bind", "/opt/runtime", "/opt/runtime")
-    assert str(missing) not in argv and not missing.parent.exists()  # skipped: nothing created on the host
+    assert str(missing) not in argv
     unhidden = without(without(argv, "--tmpfs", str(folder)), "--ro-bind", "/dev/null", str(program))
     assert sandbox.wrap(spec, read_only=(Path("/opt/runtime"),)) == unhidden  # nothing else changes
 
@@ -354,11 +354,11 @@ class HidingAdapter:
     a probe in its view."""
     name = "hider"
 
-    def __init__(self, program: Path, probe: str):
-        self.program, self.probe = program, probe
+    def __init__(self, program: Path, probe: str, missing: Path):
+        self.program, self.probe, self.missing = program, probe, missing
 
     def run(self, spec: AttemptSpec, stop) -> subprocess.CompletedProcess:
-        hide = (Path(os.environ["CODEX_HOME"]), Path(os.path.realpath(self.program)), Path("/no/such/login"))
+        hide = (Path(os.environ["CODEX_HOME"]), self.program, self.missing)
         return subprocess.run(sandbox.wrap(spec, hide=hide) + ["bash", "-c", self.probe], capture_output=True,
                               text=True, timeout=60)
 
@@ -377,19 +377,23 @@ def test_a_hidden_program_and_login_folder_inside_the_view(tmp_path, monkeypatch
     login = outside_tmp / "elsewhere-codex"
     login.mkdir()
     (login / "auth.json").write_text("{}\n")  # a stand-in, not a login
-    monkeypatch.setenv("CODEX_HOME", str(login))
+    named = outside_tmp / "codex-home-link"  # CODEX_HOME names a link to the folder: hidden all the same
+    named.symlink_to(login)
+    monkeypatch.setenv("CODEX_HOME", str(named))
+    missing = outside_tmp / "absent" / "login"
     probe = f"""
         {real} || echo real-rc=$?
         {link} || echo link-rc=$?
         PATH={link.parent}:$PATH prog || echo path-rc=$?
-        echo login=$(ls -A {login} | wc -l)
-        test -e /no/such/login && echo missing=there || echo missing=absent
+        ls -A {named} > /tmp/listing && echo login=$(wc -l < /tmp/listing)
+        test -e {missing.parent} && echo missing=there || echo missing=absent
     """
     assert subprocess.run(["bash", "-c", probe], capture_output=True, text=True).stdout.count("ran") == 3  # outside
-    out = HidingAdapter(link, probe).run(spec_in(tmp_path / "data"), None)
+    out = HidingAdapter(link, probe, missing).run(spec_in(tmp_path / "data"), None)
     assert out.returncode == 0, out.stderr
     assert "ran" not in out.stdout
     got = dict(line.split("=", 1) for line in out.stdout.split())
     assert got["real-rc"] == got["link-rc"] == got["path-rc"] == "126"  # /dev/null: found but cannot start
     assert got["login"] == "0" and got["missing"] == "absent"
-    assert (login / "auth.json").is_file() and real.read_text().startswith("#!") and not Path("/no/such").exists()
+    assert (login / "auth.json").is_file() and real.read_text().startswith("#!")
+    assert not missing.parent.exists()  # skipped: nothing created on the host
