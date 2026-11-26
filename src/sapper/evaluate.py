@@ -1009,6 +1009,8 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     code = eval_dir / "code"
     if not code.exists():
         git(REPO, "worktree", "add", "--detach", str(code), commit)
+    elif git(code, "rev-parse", "HEAD") != commit:  # left by a failed setup at another commit
+        raise RuntimeError(f"{code} is at another commit than {commit[:12]}; remove it or use a new eval id")
     sync_venv(code)
     if lanes_file.is_relative_to(REPO):
         lanes_file = code / lanes_file.relative_to(REPO)  # read from the frozen worktree

@@ -672,6 +672,12 @@ def test_no_retries_is_frozen_and_only_for_a_new_evaluation(data_dir, tmp_path, 
     with pytest.raises(RuntimeError, match="frozen with retries"):
         run("ev-on", False)
     assert not (tmp_path / "ev-on" / "eval.lock").exists() and len(launched) == 3  # refused before the lock
+    (tmp_path / "ev-stale" / "code").mkdir(parents=True)  # a failed setup's worktree at another commit
+    monkeypatch.setattr(evaluate, "git", lambda repo, *args: ("y" if repo != evaluate.REPO else "x") * 40
+                        if args[0] == "rev-parse" else "")
+    with pytest.raises(RuntimeError, match="at another commit"):
+        run("ev-stale", False)
+    assert not (tmp_path / "ev-stale" / "eval.json").exists() and len(launched) == 3
     with pytest.raises(ValueError, match="no --no-retries"):
         evaluate.main(set_name="ctftiny", lanes="a", eval_id=None, challenges=None, time_limit_s=60, lanes_file=None,
                       followup_of="ev-base", retries=False)
