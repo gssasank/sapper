@@ -1,0 +1,18 @@
+# KISS Sorcar's own locked environment (Plan 017). Not part of the controller's project: the controller never
+# imports it. Synced with no builds into a folder under the data folder, shown read-only in a KISS attempt's view:
+#   UV_PROJECT_ENVIRONMENT=/srv/sapper/harnesses/kiss-2026.11.18 uv sync --project harnesses/kiss --frozen --no-build
+#   mkdir /srv/sapper/harnesses/kiss-2026.11.18/lib/python3.13/.kiss.artifacts   (a mount point; see sapper.agents.kiss)
+[project]
+name = "sapper-kiss-env"
+version = "0"
+requires-python = "==3.13.*"
+dependencies = ["kiss-agent-framework==2026.11.18"]
+
+[tool.uv]
+package = false
+no-build = true
+# composio (needs pysher) and srt (needed by vosk) exist on PyPI only as source archives; with no builds they cannot be
+# installed, so both are left out. KISS imports them only inside its Google workspace agents and speech code, which the
+# driver never reaches (docs/tools/kiss-spike.md).
+override-dependencies = ["srt ; sys_platform == 'never'", "composio ; sys_platform == 'never'"]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

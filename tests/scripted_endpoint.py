@@ -10,13 +10,19 @@ last step, the last step repeats. Streamed (``"stream": true``, server-sent even
 - ``{"kind": "hang"}``: one chunk, then nothing but keep-alive comments until the client goes away (a cancel),
   at most ``HANG_MAX_S`` or until the endpoint closes. A client that goes away leaves ``cancelled: true`` in
   the request's record. ``cut`` and ``hang`` answer a request that is not streamed with a 400.
-- ``{"kind": "error", "status": 429, "code": "...", "message": "...", "retry_after": 1}``: an HTTP error.
+- ``{"kind": "error", "status": 429, "code": "...", "message": "...", "retry_after": 1}``: an HTTP error; with
+  ``"raw": {...}`` instead of ``code`` and ``message``, that body as it is (a provider's own error body).
+
+A ``text`` or ``tool_call`` step may also set ``"model"`` (the model the reply names; ``""`` names none: by default it
+echoes the request's) and ``"no_usage": true`` (the reply carries no usage); a ``tool_call`` step may set ``"content"``
+(text sent beside the call).
 
 A reply carries ``usage`` (``prompt_tokens``, ``completion_tokens``, ``total_tokens``,
 ``prompt_tokens_details.cached_tokens``): always when not streamed, and as a last event with empty ``choices``
 when the request asks for it (``stream_options.include_usage``); a step may set its own ``usage``. With ``key``
 set, a request without ``Authorization: Bearer <key>`` gets 401 and does not use up a step. Each request is
-recorded (path, model, whether the key matched, the messages, the tool names, ``stream``), with the endpoint's key
+recorded (path, model, whether the key matched, the messages, the tool names, ``stream``, ``reasoning_effort`` as
+``effort``), a request to another path or a GET too (``other_path``), with the endpoint's key
 and any key sent replaced by ``[key]`` wherever they appear (a tool result that echoes the key, for example).
 
 From the shell: ``uv run python tests/scripted_endpoint.py --script exchange [--key K] [--log requests.jsonl]``
@@ -136,6 +142,15 @@ class ScriptedEndpoint:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _other(self, model=None):
+                endpoint._save(endpoint._store({"path": self.path, "method": self.command, "model": model,
+                                                "key_ok": None, "other_path": True, "messages": None, "tools": None},
+                                               set()))
+                return self._json(404, {"error": {"message": "not found", "type": "invalid_request_error"}})
+
+            def do_GET(self):
+                self._other()
+
             def do_POST(self):
                 done = threading.Event()
                 endpoint._open.append(done)
@@ -154,12 +169,13 @@ class ScriptedEndpoint:
                                       {"Connection": "close"})
                 body = json.loads(raw or b"{}")
                 if self.path.rstrip("/") not in ("/v1/chat/completions", "/chat/completions"):
-                    return self._json(404, {"error": {"message": "not found", "type": "invalid_request_error"}})
+                    return self._other(body.get("model"))
                 sent = self.headers.get("Authorization") or ""
                 key_ok = endpoint.key is None or sent == f"Bearer {endpoint.key}"
                 secrets = {s for s in (endpoint.key, sent.removeprefix("Bearer "), sent) if s}
                 entry = endpoint._store({"path": self.path, "model": body.get("model"), "key_ok": key_ok,
                                          "stream": bool(body.get("stream")), "messages": body.get("messages"),
+                                         "effort": body.get("reasoning_effort"),
                                          "tools": [t.get("function", {}).get("name") for t in body.get("tools") or []]},
                                         secrets)
                 try:
@@ -172,7 +188,9 @@ class ScriptedEndpoint:
                     endpoint._save(entry)
 
             def _answer(self, n: int, step: dict, body: dict, entry: dict) -> None:
-                kind, model = step["kind"], body.get("model") or MODEL
+                kind, model = step["kind"], step.get("model", body.get("model") or MODEL)
+                if kind == "error" and "raw" in step:
+                    return self._json(step["status"], step["raw"])
                 if kind == "error":
                     headers = {"Retry-After": str(step["retry_after"])} if "retry_after" in step else {}
                     return self._json(step["status"], {"error": {"message": step["message"], "type": step["code"],
@@ -180,15 +198,16 @@ class ScriptedEndpoint:
                 if kind in ("cut", "hang") and not body.get("stream"):
                     return self._json(400, {"error": {"message": f"the scripted step {kind!r} needs a streamed request",
                                                       "type": "invalid_request_error", "code": "stream_required"}})
-                base = {"id": f"chatcmpl-scripted-{n}", "created": int(time.time()), "model": model}
+                base = {"id": f"chatcmpl-scripted-{n}", "created": int(time.time()), **({"model": model} if model else {})}
                 if kind == "tool_call":
                     call = {"id": f"call_{n}", "type": "function",
                             "function": {"name": step["name"], "arguments": json.dumps(step["arguments"])}}
-                    message, finish = {"role": "assistant", "content": None, "tool_calls": [call]}, "tool_calls"
+                    message = {"role": "assistant", "content": step.get("content"), "tool_calls": [call]}
+                    finish = "tool_calls"
                 else:
                     message, finish = {"role": "assistant", "content": step.get("content", "")}, step.get("finish", "stop")
                 if not body.get("stream"):
-                    return self._json(200, {**base, "object": "chat.completion", "usage": _usage(step),
+                    return self._json(200, {**base, "object": "chat.completion", **({} if step.get("no_usage") else {"usage": _usage(step)}),
                                             "choices": [{"index": 0, "message": message, "finish_reason": finish}]})
                 usage = bool((body.get("stream_options") or {}).get("include_usage"))
                 self.close_connection = True
@@ -237,6 +256,8 @@ class ScriptedEndpoint:
                     raise
                 if kind == "tool_call":
                     call = message["tool_calls"][0]
+                    if step.get("content"):
+                        send(chunk({"role": "assistant", "content": step["content"]}))
                     send(chunk({"role": "assistant", "content": None, "tool_calls": [
                         {"index": 0, "id": call["id"], "type": "function",
                          "function": {"name": call["function"]["name"], "arguments": ""}}]}))
@@ -244,7 +265,7 @@ class ScriptedEndpoint:
                 else:
                     send(chunk({"role": "assistant", "content": message["content"]}))
                 send(chunk({}, finish))
-                if usage:
+                if usage and not step.get("no_usage"):
                     send(event({**base, "object": "chat.completion.chunk", "choices": [], "usage": _usage(step)}))
                 send(b"data: [DONE]\n\n")
 
