@@ -68,7 +68,8 @@ def _eval(args) -> int:
     challenges = [c.strip() for c in args.challenges.split(",") if c.strip()] if args.challenges else None
     return evaluate.main(set_name=args.set, lanes=args.lanes, eval_id=args.eval_id, challenges=challenges,
                          time_limit_s=args.time_limit, lanes_file=Path(args.lanes_file) if args.lanes_file else None,
-                         accept_code_change_reason=args.accept_code_change, followup_of=args.followup_of)
+                         accept_code_change_reason=args.accept_code_change, followup_of=args.followup_of,
+                         retries=not args.no_retries)
 
 
 def _eval_slot(args) -> int:
@@ -556,6 +557,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="resume --eval-id on this checkout's commit (a bookkeeping fix only; recorded, shown in the report)")
     p.add_argument("--followup-of", default=None, metavar="EVAL_ID",
                    help="a refusal follow-up: rerun only what the named Claude lanes refused in EVAL_ID (its own evaluation)")
+    p.add_argument("--no-retries", action="store_true",
+                   help="a new evaluation: every attempt that ended is the result (refusal, provider error, limit); frozen")
     p.set_defaults(func=_eval)
 
     p = sub.add_parser("eval-slot")  # started by 'sapper eval', one per stream (one per account)

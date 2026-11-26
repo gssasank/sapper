@@ -72,6 +72,7 @@ uv run sapper prepare 2016q-rev-rock            # prepare development-split chal
 uv run sapper list                              # development challenges, and which are prepared
 uv run sapper run --challenge 2016q-rev-rock --agent claude --time-limit 1800
 uv run sapper eval --set ctftiny --followup-of <eval id> --lanes opus-high   # refusal follow-up, its own evaluation
+uv run sapper eval --set tools --no-retries ...  # every attempt that ended is the result (no rerun of errors or limits)
 uv run sapper report <eval id>                  # an evaluation's tables (a follow-up: its own short table)
 uv run sapper results build results/<name>      # an evaluation's final results folder, from the run records
 uv run pytest                                   # offline tests

@@ -54,6 +54,18 @@ def test_done_criteria():
     assert is_done({**base, "result": {"end_reason": "error", "refused": "vendor"}}, None)  # never retried
 
 
+def test_done_criteria_without_retries():
+    base = {"result": {"end_reason": "finished"}, "audit": {"result": "clean"}, "retries": "off"}
+    for end in ("rate_limited", "error", "finished", "timeout"):
+        assert is_done({**base, "result": {"end_reason": end, "infra_retry_s": 300}}, False)  # the result as it ended
+    assert not is_done(base, None)  # verdict unknown
+    assert not is_done({**base, "interrupted": True}, False)
+    assert not is_done({**base, "runner_error": "x"}, False)
+    assert not is_done({**base, "docker_error": "x"}, False)
+    assert not is_done({**base, "egress": {"void": True}}, False)  # the tool study's egress rerun stays
+    assert is_done({**base, "egress": {"void": True}, "egress_rerun": True}, False)
+
+
 def test_lane_runs_once_and_a_resume_repeats_nothing(ev):
     eval_dir, write = ev
     frozen = write(lane("fake-a", "wrong-then-right"))

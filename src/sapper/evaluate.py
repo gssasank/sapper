@@ -32,6 +32,10 @@ How it runs:
 - Resuming the same eval id skips done attempts. An attempt that was started but never
   completed (a crash) is reconciled first: leftover processes and containers are removed
   and its checker log is recorded.
+- ``--no-retries`` (frozen as ``"retries": "off"``, written into every attempt record): an attempt that ended
+  is the result, whatever ended it: a refusal, a provider error, a usage limit (no pause, no rerun) or the
+  tool study's refusal (no retry). Still rerun: an interrupted attempt, a runner or Docker error, an unknown
+  verdict, and the tool study's egress rerun.
 
 The tool study (Plan 006) is the ``tools`` set, records under ``/srv/sapper/runs/tools/<eval id>/``:
 
@@ -349,10 +353,15 @@ def saved_verdict(run_dir: Path) -> dict | None:
 
 def is_done(record: dict, solved: bool | None) -> bool:
     end = (record.get("result") or {}).get("end_reason")
-    if record.get("interrupted") or end == "rate_limited":
+    if record.get("interrupted"):
         return False
     if (record.get("egress") or {}).get("void") and not record.get("egress_rerun"):
         return False  # the tool study: contacted another host; rerun once (the rerun counts, void or not)
+    if record.get("retries") == "off" and end is not None and solved is not None \
+            and not any(record.get(k) for k in ("runner_error", "docker_error")):
+        return True  # --no-retries: the attempt is the result, whatever the provider did
+    if end == "rate_limited":
+        return False
     if rfield(record, "refused") and end is not None:
         return True  # a refusal is a result; it is never retried automatically
     return (end in DONE_END_REASONS and solved is not None
@@ -535,7 +544,7 @@ def run_tools_slot(eval_dir: Path, frozen: dict, names: list[str], offset: int, 
             with lane_environment(lane):
                 outcome = run_challenge(eval_dir, frozen, lane, cid, cpuset)
                 initial = done_record(eval_dir, lane["name"], cid, None) if outcome == "done" else None
-                if initial is not None and refused_unsolved(*initial):
+                if initial is not None and refused_unsolved(*initial) and frozen.get("retries") != "off":
                     say(lane["name"], f"{cid}: refused; one fresh-session retry")
                     outcome = run_challenge(eval_dir, frozen, lane, cid, cpuset, retry=True)
             if outcome != "done":
@@ -628,7 +637,8 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
                 challenge=cid, agent=lane["agent"], model=lane["model"], effort=lane["effort"],
                 time_limit_s=frozen["time_limit_s"], set_name=frozen["set"], runs_root=eval_dir / "attempts",
                 account=account,
-                extra={"eval_id": frozen["eval_id"], "lane": name, **followup}, cpuset=cpuset, attempt_id=attempt_id,
+                extra={"eval_id": frozen["eval_id"], "lane": name, **followup,
+                       **({"retries": "off"} if frozen.get("retries") == "off" else {})}, cpuset=cpuset, attempt_id=attempt_id,
                 followup_prompt=step is not None, agent_env=FALLBACK_ENV if fallback else None,
                 prompt_variant=lane.get("prompt"),
                 **({"kit": lane.get("kit") or kits.CONTROL, "card_only": bool(lane.get("card_only"))}
@@ -989,7 +999,8 @@ def followup_plan(set_name: str, baseline_id: str, lanes: str, lanes_file: Path)
 
 
 def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str], time_limit_s: int,
-           lanes_file: Path, followup: dict | None = None, only: list[str] | None = None) -> dict:
+           lanes_file: Path, followup: dict | None = None, only: list[str] | None = None,
+           retries: bool = True) -> dict:
     """Freeze a new evaluation: a clean detached worktree at HEAD, its venv, and the freeze record.
     A refusal follow-up (``followup``, from ``followup_plan``) freezes only its own lanes; so does
     the tool study (``only``: the lanes asked for, whose kits must exist)."""
@@ -1031,6 +1042,8 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
         print(f"fewer challenges than streams: streams share start offsets {offsets}", flush=True)
     if followup:
         frozen["followup"] = followup
+    if not retries:
+        frozen["retries"] = "off"
     write_json_atomic(eval_dir / "eval.json", frozen)
     return frozen
 
@@ -1060,7 +1073,8 @@ def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
 
 
 def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str] | None, time_limit_s: int | None,
-         lanes_file: Path | None, accept_code_change_reason: str | None = None, followup_of: str | None = None) -> int:
+         lanes_file: Path | None, accept_code_change_reason: str | None = None, followup_of: str | None = None,
+         retries: bool = True) -> int:
     if time_limit_s is None:
         time_limit_s = TOOLS_TIME_LIMIT_S if set_name == "tools" else 7200
     if set_name == "tools":
@@ -1086,6 +1100,8 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         frozen = json.loads(frozen_path.read_text())
         if frozen["set"] != set_name or (challenges and challenges != frozen["challenges"]):
             raise RuntimeError(f"{eval_id} was frozen with another set or challenge list")
+        if not retries and frozen.get("retries") != "off":
+            raise RuntimeError(f"{eval_id} was frozen with retries; --no-retries applies only to a new evaluation")
         if followup_of and (frozen.get("followup") or {}).get("of") != followup_of:
             raise RuntimeError(f"{eval_id} is not a follow-up of {followup_of}")
         names, lane_locks = lock_lanes(eval_dir, frozen, lanes)
@@ -1123,7 +1139,7 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         only = None if lanes == "all" else [n.strip() for n in lanes.split(",") if n.strip()]
         frozen = create(eval_dir, set_name=set_name, eval_id=eval_id, challenges=challenges,
                         time_limit_s=time_limit_s, lanes_file=(lanes_file or LANES_FILE).resolve(), followup=followup,
-                        only=only)
+                        only=only, retries=retries)
         print(f"frozen {eval_id} at {frozen['freeze']['commit'][:12]} in {eval_dir}", flush=True)
         if followup:
             print(f"refusal follow-up of {followup_of}: " + ", ".join(

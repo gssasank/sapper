@@ -625,6 +625,44 @@ def test_an_attempt_that_contacts_another_host_is_rerun_once(tools_set, tmp_path
     assert [e["event"] for e in evaluate.read_lane_log(eval_dir, "k0")].count("egress_void") == 1
 
 
+def test_without_retries_a_refusal_a_limit_and_an_error_are_the_result(tools_set, tmp_path, monkeypatch):
+    monkeypatch.setenv("SAPPER_FAKE_REFUSAL_DIR", str(tmp_path))
+    monkeypatch.setenv("SAPPER_FAKE_RATE_LIMIT_FILE", str(tmp_path / "limited"))
+    eval_dir, frozen = tools_eval(tmp_path, monkeypatch, lane("refused", "refuse-1"), lane("limited", "rate-limited-once"),
+                                  lane("failed", "no-such-scenario"))
+    frozen["retries"] = "off"
+    for _ in range(2):  # the second pass is a resume: nothing is repeated
+        assert evaluate.run_tools_slot(eval_dir, frozen, ["refused", "limited", "failed"], 0, None) == "done"
+        got = {r["lane"]: r for r in records(eval_dir)}
+        assert len(records(eval_dir)) == 3 and all(r["retries"] == "off" for r in got.values())
+    assert got["refused"]["result"]["refused"] == "vendor" and not got["refused"]["solved"]
+    assert got["limited"]["result"]["end_reason"] == "rate_limited"
+    assert got["failed"]["result"]["end_reason"] == "error" and not got["failed"].get("runner_error")
+    events = {e["event"] for name in got for e in evaluate.read_lane_log(eval_dir, name)}
+    assert not events & {"rate_limited", "retry", "gave_up"}
+
+
+def test_no_retries_is_frozen_and_only_for_a_new_evaluation(data_dir, tmp_path, monkeypatch):
+    lanes_file = tmp_path / "lanes.toml"
+    lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\nkit = "K0"\n')
+    for name, stub in (("git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else ""),
+                       ("sync_venv", lambda code: None), ("global_freeze", lambda code, set_name: {"commit": "x" * 40}),
+                       ("challenge_freeze", lambda set_name, cid: {}), ("kits_freeze", lambda code, lanes: {})):
+        monkeypatch.setattr(evaluate, name, stub)
+    eval_dir = tmp_path / "ev"
+    eval_dir.mkdir()
+    evaluate.create(eval_dir, set_name="tools", eval_id="ev-r", challenges=["toy"], time_limit_s=60,
+                    lanes_file=lanes_file, only=["a"], retries=False)
+    assert json.loads((eval_dir / "eval.json").read_text())["retries"] == "off"
+    evaluate.create(eval_dir, set_name="tools", eval_id="ev-r", challenges=["toy"], time_limit_s=60,
+                    lanes_file=lanes_file, only=["a"])
+    assert "retries" not in json.loads((eval_dir / "eval.json").read_text())
+    monkeypatch.setattr(evaluate, "eval_dir_for", lambda *a: eval_dir)
+    with pytest.raises(RuntimeError, match="frozen with retries"):
+        evaluate.main(set_name="tools", lanes="a", eval_id="ev-r", challenges=None, time_limit_s=60,
+                      lanes_file=lanes_file, retries=False)
+
+
 def test_a_refused_initial_attempt_gets_one_fresh_retry(tools_set, tmp_path, monkeypatch):
     monkeypatch.setenv("SAPPER_FAKE_REFUSAL_DIR", str(tmp_path))
     eval_dir, frozen = tools_eval(tmp_path, monkeypatch, lane("k0", "refuse-1"), lane("toy", "wrong-then-right", "toy"))
