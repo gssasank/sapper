@@ -187,9 +187,21 @@ def main() -> None:
             text = scrub(f"{type(error).__name__}: {error}")
             if isinstance(error, ModelRefusalError):
                 end("refused", EXIT_REFUSED, evidence=text[:300], failed_request=answered[0] == 0)
-            if is_content_policy_error(error) or (refusal_re is not None and refusal_re.search(str(error))):
+            code = f"{getattr(error, 'code', '') or ''} {getattr(error, 'type', '') or ''} {error}"  # as DeepSeek's reads
+            if is_content_policy_error(error) or (refusal_re is not None and refusal_re.search(code)):
                 end("refused", EXIT_REFUSED, evidence=text[:300], failed_request=True)  # KISS's rule, or Sapper's
             emit("caught_error", error=text[:300])  # any loop's, the summarizer's too
+
+    class EffortDropped(logging.Handler):
+        """KISS about to send a request again without the lane's reasoning effort, or without it from the start, once
+        an endpoint has refused it: not the lane's setting, so the run ends there as an error (before that request)."""
+
+        def emit(self, record: logging.LogRecord) -> None:
+            message = str(record.msg)
+            if message.startswith("Dropping reasoning_effort") or (
+                    "rejected" in message and "reasoning_effort" in message):
+                end("error", EXIT_ERROR, error=scrub(f"the endpoint refused the lane's effort: {record.getMessage()}")
+                    [:300], effort_dropped=True, failed_request=True)
 
     class SdkRetries(logging.Handler):
         """The OpenAI SDK sending a request again on its own (a connection failure, a 429 or 5xx): the request before
@@ -202,6 +214,9 @@ def main() -> None:
     loop_log = logging.getLogger("kiss.core.kiss_agent")
     loop_log.setLevel(logging.DEBUG)
     loop_log.addHandler(RefusalLatch(logging.DEBUG))
+    effort_log = logging.getLogger("kiss.core.models.openai_compatible_model")
+    effort_log.setLevel(logging.DEBUG)
+    effort_log.addHandler(EffortDropped(logging.DEBUG))
     sdk_log = logging.getLogger("openai._base_client")
     sdk_log.setLevel(min(sdk_log.getEffectiveLevel(), logging.INFO))
     sdk_log.addHandler(SdkRetries(logging.INFO))

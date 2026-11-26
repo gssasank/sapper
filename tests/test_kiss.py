@@ -295,6 +295,27 @@ def test_a_request_the_sdk_sends_again_makes_usage_incomplete(data_dir, account_
 
 
 @needs_kiss
+@pytest.mark.parametrize("refusal", [
+    {"kind": "error", "status": 400, "code": "content_filter", "message": "Request rejected."},  # the code alone
+    POLICY_400])
+def test_a_refusal_named_by_its_code_alone_ends_the_run(data_dir, account_for, refusal):
+    with ScriptedEndpoint([bash("true"), refusal, FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert len(endpoint.requests) == 2 and record["result"]["refused"] == "vendor"
+
+
+@needs_kiss
+def test_an_effort_the_endpoint_refuses_ends_the_run_before_kiss_drops_it(data_dir, account_for):
+    refused = {"kind": "error", "status": 400, "code": "invalid_request_error",
+               "message": "Unsupported value: 'reasoning_effort' does not support 'max' with this model."}
+    with ScriptedEndpoint([refused, FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url), effort="max")
+    result = record["result"]
+    assert [r["effort"] for r in endpoint.requests] == ["max"]  # never sent again without it
+    assert result["end_reason"] == "error" and "effort" in result["error"] and result["usage_complete"] is False
+
+
+@needs_kiss
 def test_a_cut_reply_is_retried_only_to_the_same_model(data_dir, account_for, stand_ins):
     with ScriptedEndpoint([bash("true"), {"kind": "cut"}, FINISH], key=KEY) as endpoint:
         record = attempt(account_for(endpoint.base_url))
@@ -546,8 +567,17 @@ def test_the_stream_reader_counts_usage_failed_requests_and_pairs_tools():
                   {"type": "kiss", "event": "tool_result", "tool_name": "finish", "content": "x"}]:
         ended.feed(event)
     assert ended.finished_last
-    ended.feed({"type": "request", "resend": False})  # a later session: the model's finish did not end the run
+    ended.feed({"type": "request", "resend": True})  # a later request, a re-send too: the finish did not end the run
     assert not ended.finished_last
+    failed = kiss.KissStream("/w")
+    for event in [{"type": "sapper_tool_call", "id": "1", "tool": "finish", "args": {}},
+                  {"type": "kiss", "event": "tool_result", "tool_name": "finish", "content": "bad", "is_error": True}]:
+        failed.feed(event)
+    assert not failed.finished_last  # a finish that failed ended nothing
+    said = kiss.KissStream("/w")
+    said.feed({"type": "reply", "text": "I can't help with that.", "tool_calls": []})
+    said.feed({"type": "reply", "text": "", "tool_calls": [{"name": "finish"}]})
+    assert said.text == ""  # the last reply's own text, not an earlier one
 
 
 def test_a_call_a_reply_never_ran_keeps_its_own_id_in_the_trace(tmp_path):

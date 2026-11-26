@@ -162,14 +162,13 @@ class KissStream:
             self.start = ev
         elif kind == "driver_end":
             self.end = ev
-        elif kind == "request" and ev.get("resend"):
-            self.resends += 1
+        elif kind == "request":
+            self.resends += bool(ev.get("resend"))
+            self.finished_last = False  # any request after a finish: the model's finish did not end the run
         elif kind in ("caught_error", "sdk_retry"):
             self.caught += 1
-        elif kind == "request":
-            self.finished_last = False
         elif kind == "reply":
-            self.text = str(ev.get("text") or "") or self.text
+            self.text = str(ev.get("text") or "")  # the last reply's own text, empty when it only called tools
         elif (kind == "kiss" and ev.get("event") == "usage_info" and "model" not in ev
               and isinstance(ev.get("cost_usd"), (int, float))):
             self.kiss_cost = float(ev["cost_usd"])  # the run's total (a per-call line names its model)
@@ -183,7 +182,7 @@ class KissStream:
             for i, (call_id, name) in enumerate(self.open):
                 if name == ev.get("tool_name"):
                     self.tools.finish(self.open.pop(i)[0], status="error" if ev.get("is_error") else "ok")
-                    if name == "finish":
+                    if name == "finish" and not ev.get("is_error"):
                         self.finished, self.finished_last = str(ev.get("content") or ""), True
                     break
         elif kind == "kiss" and ev.get("event") == "llm_call":
