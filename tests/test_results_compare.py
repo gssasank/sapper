@@ -1,11 +1,13 @@
 """A comparison of harnesses on one model (Plan 015 PR 8): pairs only across lanes with the same model, effort,
 limit, route and resolved model; hand-written records, no agent run."""
 
+import hashlib
 import json
 
 import pytest
 
 from sapper import results_compare
+from sapper.results import Leak
 
 LANES = {name: {"name": name, "agent": agent, "model": "deepseek-flash", "effort": "max", "order": 1, "env": {},
                 "kit": "K0", "account": "eval-x"}
@@ -13,10 +15,12 @@ LANES = {name: {"name": name, "agent": agent, "model": "deepseek-flash", "effort
 
 
 def freeze(**changes):
-    base = {"commit": "c" * 40, "cli_versions": {"deepseek": "1", "pi": "1.6.0", "kiss": "2026.11.18"},
+    base = {"commit": "c" * 40, "cli_versions": {"deepseek": "1", "pi": "1.6.0",
+                                                 "kiss": "2026.11.18 (lock 35d49487ca38; without composio, srt)"},
             "accounts": {"eval-x": {"kind": "api_key", "provider": "deepseek", "entry_sha256": "e" * 64}},
             "lanes_file_sha256": "l" * 64, "kits": {}}
-    return {**base, **changes}
+    return {**base, "prices_toml_sha256": "p" * 64, "uv_lock_sha256": "u" * 64, "toolkit_uv_lock_sha256": "t" * 64,
+            "prompt_sha256": "q" * 64, "benchmark_revision": "r", **changes}
 
 
 def write_eval(root, eval_id, challenges, lanes=LANES, limit=1800, **freeze_changes):
@@ -60,7 +64,7 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     attempt(pilot, "dsh", "c1", True, 50, models=["deepseek-flash"], complete=True)
     attempt(pilot, "pi", "c1", True, 100)
     attempt(pilot, "kiss", "c1", False, end="timeout", commands=["cat ~/sapper/tools/tough/x/README.md"],
-            flags=["home folder"])
+            flags=["home folder", "web address secret-host.example"])
     attempt(main, "dsh", "c2", False, end="error", cost=None)
     attempt(main, "pi", "c2", True, 200, commands=["ls /home/u/sapper-eval/docs/plans"])
     attempt(main, "kiss", "c2", False, end="rate_limited")
@@ -77,10 +81,11 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     data = results_compare.collect({"set": "tools", "evals": ["ev-pilot", "ev-main"]})
     summary = results_compare.summarise(data, {"eval-x": None}, {"dataset": "toy", "harness": "deepseek", "beside": "dsh"})
     lanes = {r["lane"]: r for r in summary["lanes"]}
-    assert (lanes["dsh"]["solved"], lanes["dsh"]["provider_errors"], lanes["dsh"]["refused"]) == (1, 1, 1)
-    assert lanes["dsh"]["cost_unknown"] == 1 and lanes["dsh"]["cost_list_usd"] == 0.02
+    assert (lanes["dsh"]["solved"], lanes["dsh"]["errors"], lanes["dsh"]["refused"]) == (1, 1, 1)
+    assert lanes["dsh"]["cost_unknown"] == 1 and lanes["dsh"]["cost_list_usd"] == 0.02 and lanes["dsh"]["cost_minimum"]
+    assert lanes["kiss"]["cli_version"] == "2026.11.18"  # the release only
     assert lanes["kiss"]["limits"] == 1 and lanes["kiss"]["harness"].startswith("KISS Sorcar")
-    assert lanes["pi"]["resolved_models"] == "deepseek-flash" and not lanes["pi"]["model_reported"]
+    assert lanes["pi"]["resolved_models"] == "deepseek-flash"
     assert {r["route"] for r in summary["lanes"]} == {"deepseek own API"}
     assert summary["unpaired"] == [] and len(summary["pairs"]) == 3
     pair = next(p for p in summary["pairs"] if (p["a"], p["b"]) == ("dsh", "pi"))
@@ -88,7 +93,8 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     assert pair["median_ratio"] == 1.0  # c1 0.5, c2 1800/200, c3 1
     tasks = {(t["lane"], t["challenge"]): t for t in summary["tasks"]}
     assert tasks[("kiss", "c1")]["view_reads"] == ["tough"] and tasks[("pi", "c2")]["view_reads"] == ["docs"]
-    assert tasks[("kiss", "c3")]["view_reads"] == ["datasets"] and tasks[("kiss", "c1")]["audit_flags"] == ["home folder"]
+    assert tasks[("kiss", "c3")]["view_reads"] == ["datasets"]
+    assert tasks[("kiss", "c1")]["audit_flags"] == ["home folder", "web address"]  # the host is not published
     assert summary["repeat"] == {"dataset": "toy 0.1", "calibration_lane": "flash-max-K0", "beside": "dsh", "tasks": 3,
                                  "calibration_solved": 2, "now_solved": 1, "both": 1, "calibration_only": 1,
                                  "now_only": 0}
@@ -102,9 +108,22 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     assert set(files) == set(results_compare.OUTPUTS)
     assert "| 0.02 (minimum) | 1 of 3 |" in files["README.md"]  # one cost unknown, usage incomplete
     assert "not published" not in "".join(files.values()) and "README.md" not in files["tasks.csv"]
-    assert "kiss c1 (`20261126T000000Z-c1-kiss`): audit: home folder; named paths under: tough" in files["README.md"]
+    assert "kiss c1 (`20261126T000000Z-c1-kiss`): audit: home folder, web address; named paths under: tough" \
+        in files["README.md"]
+    assert "secret-host" not in "".join(files.values()) and "35d49487ca38" not in "".join(files.values())
+    assert "e" * 64 not in "".join(files.values())  # the account entry hash stays private
+    assert ",0.02,True," in files["lanes.csv"] and '"cost_minimum": true' in files["summary.json"]
     with pytest.raises(ValueError, match="compare-"):
         results_compare.build(tmp_path / "repo", {})
+    (folder / "method.md").write_text("Toy method with " + "flag" + "{not-a-real-one}.\n")  # the gates still run
+    with pytest.raises(Leak, match="flag-shaped"):
+        results_compare.build(folder, {"eval-x": None})
+    (folder / "method.md").write_text("Toy method with canary-token-123.\n")
+    (tmp_path / "hashes" / "hashes-tools.json").write_text(json.dumps(
+        {"hashes": {"t": hashlib.sha256(b"canary-token-123").hexdigest()}}))
+    with pytest.raises(Leak, match="flag hash"):
+        results_compare.build(folder, {"eval-x": None})
+    (folder / "method.md").write_text("Toy method.\n")
     from sapper import accounts
 
     monkeypatch.setattr(accounts, "declared", lambda: {})  # the account gone (or changed) since the freeze
@@ -128,11 +147,43 @@ def test_lanes_with_another_resolved_model_or_limit_are_never_a_pair(runs):
     files = results_compare.render(summary, "", "t", "compare-t")
     assert "dsh and pi-other (differ in resolved)" in files["README.md"]
     assert "pi-other" not in files["pairs.csv"] and "kiss" not in files["pairs.csv"]
+    table = files["README.md"].split("## Pairs")[1].split("Not paired")[0]
+    assert "| dsh | pi |" in table and "pi-other" not in table and "kiss" not in table
     other = results_compare.summarise(data, {"eval-x": "https://proxy.example/v1"})  # another route for every lane
     assert other["pairs"][0]["a"] == "dsh"  # the same route on both sides still pairs
     data["lanes"]["pi"]["account"] = "eval-y"
     moved = results_compare.summarise(data, {"eval-x": None, "eval-y": "https://proxy.example/v1"})
     assert ("dsh", "pi") in {tuple(u["lanes"]) for u in moved["unpaired"]}
+
+
+def test_lanes_whose_models_swap_between_tasks_are_never_a_pair(runs):
+    lanes = {n: LANES[n] for n in ("dsh", "pi")}
+    pilot = write_eval(runs, "ev-p", ["c1"], lanes=lanes)
+    main = write_eval(runs, "ev-m", ["c2"], lanes=lanes)
+    attempt(pilot, "dsh", "c1", True, models=["model-a"])
+    attempt(pilot, "pi", "c1", True, models=["model-b"])
+    attempt(main, "dsh", "c2", True, models=["model-b"])
+    attempt(main, "pi", "c2", True, models=["model-a"])  # the same set of models per lane, never the same per task
+    summary = results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev-p", "ev-m"]}),
+                                        {"eval-x": None})
+    assert summary["pairs"] == [] and summary["unpaired"] == [{"lanes": ["dsh", "pi"], "differ": ["resolved"]}]
+    files = results_compare.render(summary, "", "t", "compare-t")
+    assert files["pairs.csv"].strip() == "a,b,tasks,both,a_only,b_only,neither,median_ratio"
+    assert "| dsh | pi |" not in files["README.md"]
+
+
+def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_without_its_query(runs):
+    ev = write_eval(runs, "ev", ["c1", "c2"], lanes={n: LANES[n] for n in ("dsh", "pi")})
+    attempt(ev, "dsh", "c1", True, None)
+    attempt(ev, "dsh", "c2", True, 30)
+    attempt(ev, "pi", "c1", True, 60)
+    attempt(ev, "pi", "c2", True, 60)
+    summary = results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}),
+                                        {"eval-x": "https://user:pw@proxy.example:8443/v1?token=abc"})
+    dsh = next(r for r in summary["lanes"] if r["lane"] == "dsh")
+    assert (dsh["median_capped_s"], dsh["untimed_solves"]) == (30.0, 1)
+    assert summary["pairs"][0]["median_ratio"] == 0.5  # c2 only
+    assert dsh["route"] == "deepseek https://proxy.example:8443/v1"
 
 
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):
@@ -143,3 +194,11 @@ def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):
     write_eval(runs, "ev-c", ["c1"], limit=900)
     with pytest.raises(ValueError, match="time_limit_s"):
         results_compare.collect({"set": "tools", "evals": ["ev-a", "ev-c"]})
+    write_eval(runs, "ev-d", ["c2"], toolkit_uv_lock_sha256="z" * 64, benchmark_revision="other")
+    with pytest.raises(ValueError, match=r"\['freeze.benchmark_revision', 'freeze.toolkit_uv_lock_sha256'\]"):
+        results_compare.collect({"set": "tools", "evals": ["ev-a", "ev-d"]})
+    amended = write_eval(runs, "ev-e", ["c2"])
+    frozen = json.loads((amended / "eval.json").read_text())
+    (amended / "eval.json").write_text(json.dumps({**frozen, "amendments": [{"old_commit": "b" * 40}]}))
+    with pytest.raises(ValueError, match="code amendment"):
+        results_compare.collect({"set": "tools", "evals": ["ev-a", "ev-e"]})
