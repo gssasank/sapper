@@ -263,6 +263,8 @@ def parse_claude(output: bytes) -> dict:
         scope = row.get("scope") if isinstance(row.get("scope"), dict) else {}
         model = scope.get("model") if isinstance(scope.get("model"), dict) else {}
         label = "all" if row["kind"] == "weekly_all" else str(model.get("display_name") or "scoped").lower()[:24]
+        if any(word in label for word in ("mythos", "opus", "cyber")):  # never on the page (the owner's rule)
+            label = "scoped"
         windows.append({"label": label, "kind": row["kind"], "left": left, "resets_at": _ts(row.get("resets_at"))})
     if not windows:
         raise ProbeError("the usage report has no weekly rows")

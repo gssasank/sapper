@@ -138,7 +138,7 @@ KNOWN_ROW_KEYS = {
     "id", "name", "category", "state", "lane", "attempt_id", "attempt_n", "instance_n", "wrong_flags", "held_flags",
     "resumes", "time_limit_s", "attempt_started_at", "attempt_deadline_at", "last_activity_at", "solved_at",
     "retry_after", "target", "auto_submit", "hold_reason", "turns", "solves", "points", "eligible", "skip_reason",
-    "target_ok", "target_checked_at", "last_note", "last_end", "solved_by", "kind", "kind_source"}
+    "target_ok", "target_checked_at", "last_note", "last_end", "solved_by", "kind", "kind_source", "lane_display"}
 ALARM_SKIPS = {"max_turns": "turn limit reached", "no_files": "no files: the download failed or is not possible",
                "no_target": "no target: the container cannot be started", "owner_stopped":
                "stopped by the owner: start or pin it to run it again", "held": "held by the owner: unhold it to run it"}

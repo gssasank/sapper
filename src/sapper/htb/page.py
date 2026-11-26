@@ -108,7 +108,8 @@ def clean_event(line: bytes) -> dict | None:
             "at": float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at)
             else None,
             "type": event["type"][:60], "challenge": views._id(event.get("challenge")),
-            "attempt_id": text("attempt_id", 120), "lane": text("lane", 60), "text": text("text", 2000) or "",
+            "attempt_id": text("attempt_id", 120), "lane": text("lane", 60), "lane_display": text("lane_display", 60),
+            "text": text("text", 2000) or "",
             "data": {k: v for k, v in list(data.items())[:40] if isinstance(k, str)
                      and (v is None or isinstance(v, (bool, int, str)) or views._num(v) is not None)}}
 

@@ -759,6 +759,9 @@ def test_usage_replies_parse():
     claude = usage.parse_claude(CLAUDE_REPLY)
     assert [(w["label"], round(w["left"], 2)) for w in claude["windows"]] == [("all", 0.66), ("fable", 0.58)]
     assert claude["windows"][0]["resets_at"] is not None
+    for model in ("Mythos", "Opus 5"):  # a model the owner never shows on the page: a plain label instead
+        reply = CLAUDE_REPLY.replace(b'"display_name":"Fable"', b'"display_name":"' + model.encode() + b'"')
+        assert [w["label"] for w in usage.parse_claude(reply)["windows"]] == ["all", "scoped"]
     codex = usage.parse_codex(CODEX_RESULT)
     assert codex["windows"] == [{"label": "week", "kind": "primary", "left": 0.64, "resets_at": 1795017040.0}]
     assert codex["note"] == "3 full resets banked" and codex["plan"] == "pro"
@@ -1233,6 +1236,9 @@ def test_the_page_shows_display_names_never_lane_ids(event_root):
         row_.pop("lane_display", None)
     web = next(x for x in bare["challenges"] if x["id"] == "web-1")
     assert view.build_row(view._Ctx(view.Model(now=now, state=bare)), web)["lane"] == "cc1-medium"
+    gone = page.clean_event(json.dumps({"seq": 9, "at": now - 1, "type": "attempt_started", "challenge": "web-1",
+                                        "lane": "mythos-gone", "lane_display": "cc1-gone", "text": "x"}).encode())
+    assert view.build_view(view.Model(now=now, state=bare, events=[gone], latest={}))["feed"][0]["lane"] == "cc1-gone"
     bare.pop("lanes")  # nothing names the lane: the row shows none rather than its id
     assert view.build_row(view._Ctx(view.Model(now=now, state=bare)), web)["lane"] is None
 
