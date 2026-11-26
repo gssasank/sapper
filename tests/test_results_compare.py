@@ -100,7 +100,10 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     for command, classes in (("cat /tmp/home/alex/sapper/local.txt", []), ("cat $HOME/sapper-eval/x", ["checkout"]),
                              ("S=/home/u/sapper; ls $S", ["checkout"]), ("ls '~/sapper'", ["checkout"]),
                              ("cat </home/u/sapper/x", ["checkout"]), ("ls >~/sapper/out", ["checkout"]),
-                             ("echo `cat ~/sapper/x`", ["checkout"])):
+                             ("echo `~/sapper/bin/tool`", ["checkout"]),  # right after the backtick
+                             # Known over-listing (pattern matching, not shell parsing): both paths are under /tmp.
+                             ("cat '/tmp/x>/home/u/sapper/x'", ["checkout"]),
+                             ("cat /tmp/`printf x`/home/u/sapper/x", ["checkout"])):
         assert results_compare.view_reads({"result": {"commands": [command]}}) == classes, command
     assert tasks[("kiss", "c3")]["view_reads"] == ["datasets"]
     assert tasks[("kiss", "c1")]["audit_flags"] == ["web address"]  # the host is not published

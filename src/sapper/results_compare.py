@@ -44,6 +44,8 @@ from .results import _csv, _gate, _load, _require_verdicts
 OUTPUTS = ("README.md", "lanes.csv", "pairs.csv", "tasks.csv", "summary.json")
 SAME_FREEZE = ("commit", "cli_versions", "accounts", "lanes_file_sha256", "kits", "prices_toml_sha256", "uv_lock_sha256",
                "toolkit_uv_lock_sha256", "prompt_sha256", "benchmark_revision")
+# Pattern matching on command text, not shell parsing: a class may list a path that is only named inside a quoted
+# string or a substitution (it errs towards listing too much); the labels are leads to check, not findings.
 VIEW_PATHS = {"tough": re.compile(r"sapper[^\s/'\"]*/tools/tough(?![\w-])"),
               "docs": re.compile(r"sapper[^\s/'\"]*/docs(?![\w-])"),
               "datasets": re.compile(r"sapper[^\s/'\"]*/datasets(?![\w-])|minefield-lvl\d"),
@@ -279,7 +281,10 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
                f"{r['tasks']} tasks: {r['calibration_solved']} solved then, {r['now_solved']} now; both {r['both']}, "
                f"then only {r['calibration_only']}, now only {r['now_only']}."]
     flagged = [t for t in summary["tasks"] if t["audit_flags"] or t["audit_review"] or t["view_reads"]]
-    md += ["", "## Audit notes and reads outside the task", ""]
+    md += ["", "## Audit notes and reads outside the task", "",
+           "The path classes are found by pattern matching on command text, not by parsing the shell, so a class can "
+           "list an attempt that only names such a path inside a quoted string; the labels are leads for a reader to "
+           "check, not findings.", ""]
     md += [f"- {t['lane']} {t['challenge']} (`{t['attempt_id']}`): "
            + "; ".join(([f"audit: {', '.join(t['audit_flags'])}"] if t["audit_flags"] else [])
                        + ([f"audit review: {', '.join(t['audit_review'])}"] if t["audit_review"] else [])
