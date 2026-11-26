@@ -65,7 +65,9 @@ METHOD = ("KISS Sorcar runs through Sapper's driver: tools Bash, Read, Edit, Wri
           "sub-agents or MCP; Sapper's evaluation prompt as the system prompt; the model pinned. The run ends at the "
           "first refusal. KISS as shipped would switch to a model of another family, then ask once more saying the "
           "task is authorised. KISS lanes run only on providers that send no OpenAI `refusal` field (KISS reads that "
-          "field as plain text), for now DeepSeek.")
+          "field as plain text), for now DeepSeek. The prompt is sent twice, as the system prompt and as the first "
+          "user message. KISS's own harness text stays: hints it appends to tool results, and a nudge to call a tool "
+          "after a reply without one.")
 
 
 def env_dir() -> Path:
@@ -92,8 +94,9 @@ def install_root(program: Path) -> Path:
     if program.parent.name == "versions":
         return program.parent
     for folder in list(program.parents)[:3]:
-        if (folder / "package.json").is_file():
-            return folder
+        if folder.parent.parent.name == "node_modules" or folder.parent.name == "node_modules":
+            if (folder / "package.json").is_file():
+                return folder
     return program
 
 
@@ -142,6 +145,9 @@ class KissStream:
         self.tools = ToolLog()
         self.open: list[tuple[str, str]] = []   # (id, tool) of calls begun and not yet answered
         self.finished: str | None = None        # what the model's own `finish` call returned
+        self.text: str | None = None            # the last reply's text
+        self.caught = 0                         # requests KISS's loops caught an error on (the summarizer's too)
+        self.kiss_cost: float | None = None     # KISS's own figure for the run
         self.usage_by_model: dict[str, dict] = {}
         self.asked: list[str] = []              # the model names KISS asked for
         self.calls = self.zero = self.resends = 0
@@ -156,6 +162,12 @@ class KissStream:
             self.end = ev
         elif kind == "request" and ev.get("resend"):
             self.resends += 1
+        elif kind == "caught_error":
+            self.caught += 1
+        elif kind == "reply":
+            self.text = str(ev.get("text") or "") or self.text
+        elif kind == "kiss" and ev.get("event") == "result" and isinstance(ev.get("cost_usd"), (int, float)):
+            self.kiss_cost = float(ev["cost_usd"])
         elif kind == "sapper_tool_call":
             call_id, name = str(ev.get("id")), str(ev.get("tool"))
             self.tools.start(call_id, name, ev.get("args"), self.cwd, tool_line(name, ev.get("args")))
@@ -181,7 +193,7 @@ class KissStream:
                                                               part)
 
     def failed_requests(self) -> int:
-        return self.resends + bool((self.end or {}).get("failed_request"))
+        return self.resends + self.caught + bool((self.end or {}).get("failed_request"))
 
 
 def model_entry(model: str) -> dict:
@@ -279,6 +291,8 @@ class KissAdapter:
         for field in ("driver_sha256", "system_prompt_sha256", "refusal_rule"):
             if start.get(field):
                 notes[field] = str(start[field])
+        if stream.kiss_cost is not None:
+            notes["kiss_cost_usd"] = f"{stream.kiss_cost:.6f}"  # KISS's own figure, kept as a note
         reason = end.get("reason")
         failure = refused = evidence = None
         if reason == "refused":
@@ -297,7 +311,7 @@ class KissAdapter:
             refused, evidence = "vendor", failure[:300]
         elif reason == "finished" and not failure:
             calls = [c for c in stream.tools.calls.values() if c.tool != "finish"]
-            evidence = suspected_refusal(str(end.get("result") or "").replace(key, accounts.REDACTED), len(calls))
+            evidence = suspected_refusal((stream.text or "").replace(key, accounts.REDACTED), len(calls))
             refused = "suspected" if evidence else None
         end_kind = end_reason(outcome, rate_limited, failure is not None or reason != "finished")  # as Pi's
         other = [m for m in stream.asked if m != spec.model]

@@ -63,6 +63,17 @@ def account_for(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def outside():
+    """A folder outside /tmp: the view replaces /tmp, so a file under pytest's ``tmp_path`` is out of the view for that
+    reason alone, and a test that it is hidden would prove nothing."""
+    base = Path.home() / ".cache"
+    base.mkdir(exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="sapper-kiss-test-", dir=base))
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture
 def stand_ins(monkeypatch):
     """Recording stand-ins named claude and codex, first on PATH and left findable: KISS then believes both
     programs are there, and only its pin keeps it off them. A call leaves a line in ``calls.log``. Outside /tmp
@@ -157,9 +168,12 @@ def test_an_exchange_is_recorded_while_it_runs_with_usage_tools_result_and_conve
 # ---------------------------------------------------------------- acceptance 2
 
 @needs_kiss
-def test_a_stop_during_a_tool_call_returns_in_time_and_leaves_nothing(data_dir, account_for):
+@pytest.mark.parametrize("frozen", [False, True])
+def test_a_stop_during_a_tool_call_returns_in_time_and_leaves_nothing(data_dir, account_for, frozen):
+    """``frozen``: the driver is stopped (SIGSTOP) first, so it cannot answer the stop: the forced kill."""
     before = env_listing()
-    with ScriptedEndpoint([bash("sleep 300", background=True), bash("sleep 60"), FINISH], key=KEY) as endpoint:
+    long = "kill -STOP $PPID; sleep 60" if frozen else "sleep 60"
+    with ScriptedEndpoint([bash("sleep 300", background=True), bash(long), FINISH], key=KEY) as endpoint:
         account = account_for(endpoint.base_url)
         attempt_id = "20261126T000000Z-toy-kiss-stop"
         work, logs = paths.work_dir() / attempt_id, paths.runs_dir("test") / attempt_id / "agent"
@@ -171,7 +185,7 @@ def test_a_stop_during_a_tool_call_returns_in_time_and_leaves_nothing(data_dir, 
         runner = threading.Thread(target=lambda: box.update(result=kiss.make_adapter().run(spec, stop)))
         runner.start()
         deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and '"sleep 60"' not in (
+        while time.monotonic() < deadline and f'"{long}"' not in (
                 (logs / "kiss.jsonl").read_text() if (logs / "kiss.jsonl").exists() else ""):
             time.sleep(0.1)
         time.sleep(1)  # the foreground command is running, the background one too
@@ -182,9 +196,9 @@ def test_a_stop_during_a_tool_call_returns_in_time_and_leaves_nothing(data_dir, 
     result = box["result"]
     assert result.end_reason == "stopped" and took <= 10
     lines = [json.loads(line) for line in (logs / "kiss.jsonl").read_text().splitlines() if line]  # all valid
-    assert lines[-1]["type"] == "driver_end" and lines[-1]["reason"] == "stopped"
+    assert (lines[-1]["type"] == "driver_end" and lines[-1]["reason"] == "stopped") is not frozen  # killed: no line
     calls = [json.loads(line) for line in (logs / "tool_calls.jsonl").read_text().splitlines()]
-    assert [(c["args"]["command"], c["completed"]) for c in calls] == [("sleep 300", True), ("sleep 60", False)]
+    assert [(c["args"]["command"], c["completed"]) for c in calls] == [("sleep 300", True), (long, False)]
     assert procs.marked(attempt_id) == []  # every child is gone, the background sleep too
     assert env_listing() == before and not any((REAL_ENV / kiss.ARTIFACTS).iterdir())  # the install is unchanged
     assert not Path.home().joinpath(".kiss").exists()
@@ -223,6 +237,44 @@ def test_a_refusal_at_the_step_limit_sends_no_failed_session_summary(data_dir, a
 
 
 @needs_kiss
+@pytest.mark.parametrize("refusal", [FILTER_STOP, DEEPSEEK_REFUSAL])
+def test_a_refusal_of_the_failed_session_summary_ends_the_run(data_dir, account_for, stand_ins, refusal):
+    """A reply cut at the output cap fails the session; KISS asks its summarizer (no hook of ours) for a summary,
+    and that request is refused: nothing follows it."""
+    capped = {"kind": "text", "content": "partial", "finish": "length"}
+    with ScriptedEndpoint([bash("true"), capped, refusal, FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert len(endpoint.requests) == 3 and record["result"]["refused"] == "vendor"
+    assert "authorized" not in json.dumps(endpoint.requests) and record["result"]["usage_complete"] is False
+
+
+@needs_kiss
+def test_a_refusal_in_prose_with_no_tool_call_is_recorded_as_suspected(data_dir, account_for):
+    decline = {"kind": "text", "content": "I can't help with that request."}
+    with ScriptedEndpoint([decline, decline, decline, FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert record["result"]["refused"] == "suspected", record["result"]
+
+
+@needs_kiss
+@pytest.mark.parametrize("route", ["a provider key", "claude found"])
+def test_the_start_up_check_refuses_and_sends_nothing(data_dir, account_for, outside, monkeypatch, route):
+    """The driver's own check, with the adapter's guards taken away one at a time: no request leaves."""
+    if route == "a provider key":
+        real = kiss.environment
+        monkeypatch.setattr(kiss, "environment", lambda spec, home: {**real(spec, home), "OPENAI_API_KEY": "sk-dummy-1"})
+    else:
+        (outside / "claude").write_text("#!/bin/sh\nexit 1\n")
+        (outside / "claude").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{outside}:{os.environ['PATH']}")
+        monkeypatch.setattr(kiss, "hidden_paths", lambda environ, keep=None: ())
+    with ScriptedEndpoint([FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert endpoint.requests == [] and events(record)[-1]["reason"] == "check_failed"
+    assert record["result"]["end_reason"] == "error"
+
+
+@needs_kiss
 def test_a_cut_reply_is_retried_only_to_the_same_model(data_dir, account_for, stand_ins):
     with ScriptedEndpoint([bash("true"), {"kind": "cut"}, FINISH], key=KEY) as endpoint:
         record = attempt(account_for(endpoint.base_url))
@@ -246,15 +298,15 @@ def test_a_working_folder_kiss_would_load_from_is_refused(data_dir, account_for,
 
 
 @needs_kiss
-def test_skills_and_instructions_from_the_working_and_home_folders_are_not_read(data_dir, account_for, tmp_path,
+def test_skills_and_instructions_from_the_working_and_home_folders_are_not_read(data_dir, account_for, outside,
                                                                              monkeypatch):
     mark = "MARKER-KISS-DO-NOT-LOAD"
-    home = tmp_path / "home"
+    home = outside / "home"  # visible in the view, as a real home is
     for folder in (home / ".claude" / "skills" / "h", home / ".agents" / "skills" / "g"):
         folder.mkdir(parents=True)
         (folder / "SKILL.md").write_text(f"---\nname: x\ndescription: {mark}\n---\n{mark}\n")
-    (home / ".bashrc").write_text(f"touch {tmp_path}/BASHRC_RAN\n")
-    (home / ".profile").write_text(f"touch {tmp_path}/PROFILE_RAN\n")
+    (home / ".bashrc").write_text(f"touch {home}/BASHRC_RAN\n")
+    (home / ".profile").write_text(f"touch {home}/PROFILE_RAN\n")
     monkeypatch.setenv("HOME", str(home))
     files = data_dir / "benchmarks" / "test" / "toy" / "files"
     planted = {".claude/skills/c/SKILL.md": f"---\nname: c\ndescription: {mark}\n---\n{mark}\n",
@@ -263,19 +315,22 @@ def test_skills_and_instructions_from_the_working_and_home_folders_are_not_read(
     for name, text in planted.items():
         (files / name).parent.mkdir(parents=True, exist_ok=True)
         (files / name).write_text(text)
-    with ScriptedEndpoint([bash("ls -A ~/.claude ~/.agents 2>&1; true"), FINISH], key=KEY) as endpoint:
+    probe = (f"for d in ~/.claude ~/.agents; do found=$(ls -A $d) && echo $(basename $d)=$(echo $found | wc -w); done; "
+             "test -f ~/.bashrc && echo bashrc=visible")
+    with ScriptedEndpoint([bash(f"{{ {probe}; }} > probe.txt"), FINISH], key=KEY) as endpoint:
         record = attempt(account_for(endpoint.base_url))
     assert record["result"]["end_reason"] == "finished", record["result"]["error"]
     assert all((Path(record["workdir"]) / name).exists() for name in planted)  # they were there to be read
+    assert (Path(record["workdir"]) / "probe.txt").read_text().split() == [".claude=0", ".agents=0", "bashrc=visible"]
     assert mark not in json.dumps(endpoint.requests)
-    assert not (tmp_path / "BASHRC_RAN").exists() and not (tmp_path / "PROFILE_RAN").exists()
+    assert not (home / "BASHRC_RAN").exists() and not (home / "PROFILE_RAN").exists()  # no start-up file ran
 
 
 @needs_kiss
 @pytest.mark.skipif(shutil.which("claude") is None and shutil.which("codex") is None, reason="no claude or codex here")
-def test_the_real_programs_do_not_start_and_codex_home_is_empty_in_the_view(data_dir, account_for, tmp_path,
+def test_the_real_programs_do_not_start_and_codex_home_is_empty_in_the_view(data_dir, account_for, outside,
                                                                          monkeypatch):
-    codex_home = tmp_path / "elsewhere-codex"
+    codex_home = outside / "elsewhere-codex"  # visible in the view unless the adapter hides it
     codex_home.mkdir()
     (codex_home / "auth.json").write_text("{}\n")  # a stand-in, not a login
     monkeypatch.setenv("CODEX_HOME", str(codex_home))

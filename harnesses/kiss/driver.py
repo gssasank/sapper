@@ -35,6 +35,8 @@ import threading
 import time
 
 FORMAT = 1
+FIXED = {"tool_profile": "shell+edit", "web_tools": False, "is_parallel": False, "use_memory": False,
+         "compaction": False, "plain_io": True, "trajectories_saved": False, "classifier": False}  # what run() is given
 TOOLS = ("Bash", "Read", "Edit", "Write")  # plus KISS's own ``finish``
 EXIT_REFUSED, EXIT_CHECK, EXIT_ERROR, EXIT_STOPPED = 3, 4, 1, 143
 RESEND = "Failed to get response from Model: "
@@ -144,7 +146,8 @@ def main() -> None:
          settings={k: v for k, v in config.items() if k not in ("prompt", "system_prompt")},
          prompt_source=config.get("prompt_source"),
          system_prompt_sha256=hashlib.sha256(config["system_prompt"].encode()).hexdigest(),
-         replaced=[], without=list(WITHOUT), refusal_rule=REFUSAL_RULE, startup_check=found, providers=providers)
+         replaced=[], without=list(WITHOUT), fixed=FIXED, refusal_rule=REFUSAL_RULE, startup_check=found,
+         providers=providers)
     bad = {k: v for k, v in found.items() if v not in (None, "No model")}
     stand_ins = config.get("stand_ins")  # tests only: a folder of recording stand-ins named claude and codex
     if stand_ins and all(str(path).startswith(stand_ins + "/") for path in (found["which claude"], found["which codex"],
@@ -173,6 +176,7 @@ def main() -> None:
                     failed_request=answered[0] == 0)
             if refusal_re is not None and refusal_re.search(str(error)):
                 end("refused", EXIT_REFUSED, evidence=f"{type(error).__name__}: {error}"[:300], failed_request=True)
+            emit("caught_error", error=f"{type(error).__name__}: {error}"[:300])  # any loop's, the summarizer's too
 
     loop_log = logging.getLogger("kiss.core.kiss_agent")
     loop_log.setLevel(logging.DEBUG)
