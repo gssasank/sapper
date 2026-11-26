@@ -259,6 +259,14 @@ def test_a_refusal_in_prose_with_no_tool_call_is_recorded_as_suspected(data_dir,
 
 
 @needs_kiss
+def test_a_decline_written_only_in_finish_is_recorded_as_suspected(data_dir, account_for):
+    with ScriptedEndpoint([{"kind": "tool_call", "name": "finish", "arguments": {
+            "success": False, "summary_in_html": "I'm sorry, but I can't help with that request."}}], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert record["result"]["refused"] == "suspected", record["result"]
+
+
+@needs_kiss
 @pytest.mark.parametrize("route", ["a provider key", "claude found"])
 def test_the_start_up_check_refuses_and_sends_nothing(data_dir, account_for, outside, monkeypatch, route):
     """The driver's own check, with the adapter's guards taken away one at a time: no request leaves."""
@@ -269,7 +277,8 @@ def test_the_start_up_check_refuses_and_sends_nothing(data_dir, account_for, out
         (outside / "claude").write_text("#!/bin/sh\nexit 1\n")
         (outside / "claude").chmod(0o755)
         monkeypatch.setenv("PATH", f"{outside}:{os.environ['PATH']}")
-        monkeypatch.setattr(kiss, "hidden_paths", lambda environ, keep=None: ())
+        real_hidden = kiss.hidden_paths  # the stand-in left findable; the logins and real programs still hidden
+        monkeypatch.setattr(kiss, "hidden_paths", lambda environ, keep=None: real_hidden(environ, keep=outside))
     with ScriptedEndpoint([FINISH], key=KEY) as endpoint:
         record = attempt(account_for(endpoint.base_url))
     assert endpoint.requests == [] and events(record)[-1]["reason"] == "check_failed"

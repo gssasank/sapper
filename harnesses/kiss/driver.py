@@ -248,17 +248,18 @@ def main() -> None:
         def token_callback(self, token: str) -> None:
             pass
 
-    model_config = {"base_url": config["base_url"], "api_key": key, "plain_io": True,
+    model_config = {"base_url": config["base_url"], "api_key": key, "plain_io": FIXED["plain_io"],
                     **({"reasoning_effort": config["effort"]} if config.get("effort") else {})}
     try:
-        with collecting_trajectories(save=False):
+        with collecting_trajectories(save=FIXED["trajectories_saved"]):
             result = SorcarAgent("sapper").run(
                 model_name=model, prompt_template=config["prompt"], base_system_prompt=config["system_prompt"],
                 model_config=model_config, work_dir=config["work_dir"], printer=Events(),
                 max_budget=config.get("max_budget"), max_steps=config.get("max_steps"),
-                max_sub_sessions=config.get("max_sub_sessions"), web_tools=False, is_parallel=False,
-                use_memory=False, tool_profile="shell+edit", tools_hook=keep_tools, llm_call_hook=gate,
-                tool_call_hook=tool_hook, llm_response_hook=reply_hook, compaction=False,
+                max_sub_sessions=config.get("max_sub_sessions"), web_tools=FIXED["web_tools"],
+                is_parallel=FIXED["is_parallel"], use_memory=FIXED["use_memory"], tool_profile=FIXED["tool_profile"],
+                tools_hook=keep_tools, llm_call_hook=gate, tool_call_hook=tool_hook, llm_response_hook=reply_hook,
+                compaction=FIXED["compaction"],
                 ask_user_question_callback=lambda _question: "Nobody is available to answer. Continue on your own.")
     except BaseException as error:  # noqa: BLE001 (every way out writes the last line)
         end("error", EXIT_ERROR, error=scrub(f"{type(error).__name__}: {error}")[:2000])
