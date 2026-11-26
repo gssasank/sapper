@@ -92,8 +92,7 @@ def _cell(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> dict | None:
     cap = frozen["time_limit_s"]
     end = result.get("end_reason")
     return {"lane": lane["name"], "challenge": cid, "attempt_id": record["attempt_id"], "solved": bool(solved),
-            "capped_s": (round(record["solve_time_s"], 1) if record.get("solve_time_s") is not None else None)
-            if solved else cap,  # a solve without a recorded time stays out of the timing statistics
+            "capped_s": record.get("solve_time_s") if solved else cap,  # as recorded; rounded only when published  # a solve without a recorded time stays out of the timing statistics
             "end_reason": end, "stopped_by": record.get("stopped_by"), "refused": result.get("refused"),
             "error": end == "error" and not result.get("refused"), "limit": end == "rate_limited",
             "cost_list_usd": result.get("cost_list_usd"), "spend_usd": result.get("spend_usd"), "usage_complete": bool(result.get("usage_complete")),
@@ -223,7 +222,7 @@ def repeat_of(repeat: dict, by_lane: dict[str, dict[str, dict]]) -> dict:
     data = tomllib.loads((REPO / "datasets" / f"{repeat['dataset']}.toml").read_text())
     measured = {t["id"]: ((t.get("measured") or {}).get(repeat["harness"]) or {}).get("result") for t in data["task"]}
     mine = by_lane[repeat["beside"]]
-    tasks = [cid for cid in mine if measured.get(cid) is not None]
+    tasks = [cid for cid in mine if measured.get(cid) not in (None, "none")]  # "none": not measured
     then = {cid: measured[cid] == "solved" for cid in tasks}
     return {"dataset": f"{data['name']} {data['version']}", "calibration_lane": data["calibration"][repeat["harness"]],
             "beside": repeat["beside"], "tasks": len(tasks), "calibration_solved": sum(then.values()),
@@ -241,8 +240,8 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
     pair_cols = ["a", "b", "tasks", "both", "a_only", "b_only", "neither", "median_ratio"]
     task_cols = ["lane", "challenge", "attempt_id", "solved", "capped_s", "end_reason", "stopped_by", "refused",
                  "error", "limit", "cost_list_usd", "spend_usd", "usage_complete", "audit", "audit_flags", "view_reads"]
-    flat = [{**t, "audit_flags": "; ".join(t["audit_flags"]), "view_reads": "; ".join(t["view_reads"])}
-            for t in summary["tasks"]]
+    flat = [{**t, "audit_flags": "; ".join(t["audit_flags"]), "view_reads": "; ".join(t["view_reads"]),
+             "capped_s": None if t["capped_s"] is None else round(t["capped_s"], 1)} for t in summary["tasks"]]
     files = {"lanes.csv": _csv(lane_cols, [[r[c] for c in lane_cols] for r in summary["lanes"]]),
              "pairs.csv": _csv(pair_cols, [[p[c] for c in pair_cols] for p in summary["pairs"]]),
              "tasks.csv": _csv(task_cols, [[t[c] for c in task_cols] for t in flat])}

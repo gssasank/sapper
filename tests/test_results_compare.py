@@ -75,7 +75,7 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     datasets.mkdir(parents=True)
     (datasets / "toy.toml").write_text('name = "toy"\nversion = "0.1"\n[calibration]\ndeepseek = "flash-max-K0"\n'
                                        + "".join(f'[[task]]\nid = "{c}"\nmeasured.deepseek.result = "{r}"\n'
-                                                 for c, r in (("c1", "solved"), ("c2", "solved"), ("c3", "timeout"))))
+                                                 for c, r in (("c1", "solved"), ("c2", "solved"), ("c3", "none"))))
     monkeypatch.setattr(results_compare, "REPO", tmp_path / "repo")
 
     data = results_compare.collect({"set": "tools", "evals": ["ev-pilot", "ev-main"]})
@@ -96,9 +96,9 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     assert tasks[("kiss", "c1")]["view_reads"] == ["tough"] and tasks[("pi", "c2")]["view_reads"] == ["docs"]
     assert tasks[("kiss", "c3")]["view_reads"] == ["datasets"]
     assert tasks[("kiss", "c1")]["audit_flags"] == ["home folder", "web address"]  # the host is not published
-    assert summary["repeat"] == {"dataset": "toy 0.1", "calibration_lane": "flash-max-K0", "beside": "dsh", "tasks": 3,
+    assert summary["repeat"] == {"dataset": "toy 0.1", "calibration_lane": "flash-max-K0", "beside": "dsh", "tasks": 2,
                                  "calibration_solved": 2, "now_solved": 1, "both": 1, "calibration_only": 1,
-                                 "now_only": 0}
+                                 "now_only": 0}  # c3 was not measured then: left out
 
     folder = tmp_path / "compare-toy"
     folder.mkdir()
@@ -178,12 +178,12 @@ def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_withou
     attempt(ev, "dsh", "c1", True, None)
     attempt(ev, "dsh", "c2", True, 30)
     attempt(ev, "pi", "c1", True, 60)
-    attempt(ev, "pi", "c2", True, 60)
+    attempt(ev, "pi", "c2", True, 0.049)  # rounds to 0.0 when published, still a valid ratio
     summary = results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}),
                                         {"eval-x": "https://user:pw@proxy.example:8443/v1?token=abc"})
     dsh = next(r for r in summary["lanes"] if r["lane"] == "dsh")
     assert (dsh["median_capped_s"], dsh["untimed_solves"]) == (30.0, 1)
-    assert summary["pairs"][0]["median_ratio"] == 0.5  # c2 only
+    assert summary["pairs"][0]["median_ratio"] == round(30 / 0.049, 3)  # c2 only, at the recorded precision
     assert dsh["route"] == "deepseek https://proxy.example:8443"  # the origin only
     assert results_compare.endpoint_label("https://u:p@[::1]:8443/v1?k=x") == "https://[::1]:8443"
     assert results_compare.cli_label("pi", "1 (lock ab; x)") == "1 (lock ab; x)"
