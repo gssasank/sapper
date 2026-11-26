@@ -3,8 +3,9 @@ draws. No IO and no clock here: ``Model.now`` is the page server's clock (``time
 
 ``build_view(model)`` is ``/api/view``; ``build_detail(model, challenge_id)`` is ``/api/challenge/<id>``. Both return
 plain data; ``finish(data, Masker(values))`` then masks **every** string in it (known flag values of 6 or more
-characters or of brace form, and each match of ``GENERIC_FLAG``, become ``HTB{••••}``) and only after that cuts
-strings to length (400 characters; ``notes_md`` 64 KB). The page server publishes only finished data.
+characters or of brace form, and each match of ``GENERIC_FLAG``, become ``HTB{••••}``), hides "mythos", "opus" and
+"cyber" in the agent's own text (``SCRUBBED_KEYS``), and only after that cuts strings to length (400 characters;
+``notes_md`` 64 KB). The page server publishes only finished data.
 
 Times are Unix seconds (float) from the page server's clock. A timestamp of something that already happened
 (heartbeat, activity, solve, step) that is null, not a number, or more than 2 s in the future is **unknown**: it is
@@ -313,10 +314,19 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+OWNER_WORDS = re.compile(r"mythos|opus|cyber", re.I)  # never on the page (the owner's rule)
+SCRUBBED_KEYS = {"tool", "text", "last_step", "notes_md"}  # the agent's own words: its tool calls, NOTES.md, event text
+
+
 def finish(data, masker: Masker, key: str | None = None):
-    """``data`` with every string masked, then cut to length (``notes_md``: 64 KB, others 400 characters)."""
+    """``data`` with every string masked, then cut to length (``notes_md``: 64 KB, others 400 characters). Under a
+    ``SCRUBBED_KEYS`` key, ``OWNER_WORDS`` then become ``•••`` (after the flag masking, so a flag holding one is still
+    masked whole)."""
     if isinstance(data, str):
-        return _cut(masker(data), NOTES_CAP if key == "notes_md" else TEXT_CAP)
+        text = masker(data)
+        if key in SCRUBBED_KEYS:
+            text = OWNER_WORDS.sub("•••", text)
+        return _cut(text, NOTES_CAP if key == "notes_md" else TEXT_CAP)
     if isinstance(data, dict):
         return {(finish(k, masker) if isinstance(k, str) else k): finish(v, masker, k) for k, v in data.items()}
     if isinstance(data, (list, tuple)):

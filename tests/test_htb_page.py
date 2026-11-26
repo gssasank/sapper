@@ -597,6 +597,9 @@ def test_masking_happens_before_truncation():
     assert view.Masker(["abc"])("abc def") == "abc def"  # short junk values are not masked
     assert view.Masker(["a{b}"])("x a{b} y") == "x HTB{••••} y"  # brace form is, at any length
     assert view.Masker()("key {not a flag} and HTB{x}") == "key {not a flag} and HTB{x}"
+    plain = "mythosplainvalue7"  # a flag value holding a scrubbed word is still masked whole
+    assert view.finish({"notes_md": f"v {plain}", "text": f"t {plain}"}, view.Masker([plain])) == {
+        "notes_md": "v HTB{••••}", "text": "t HTB{••••}"}
 
 
 # ---------------------------------------------------------------- HTTP rules
@@ -1212,8 +1215,15 @@ def test_the_page_shows_display_names_never_lane_ids(event_root):
         store.log_event("attempt_started", challenge="web-1", lane=lane, text=f"attempt {seq} on {lane}")
     store.log_event("failover", challenge="web-1", lane="sol-cyber-high-fast",
                     text="refused on mythos-medium; starting sol-cyber-high-fast")
+    aid = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-web-1-claude-ab12"
+    (store.root / "attempts" / aid / "agent").mkdir(parents=True)
+    tool = {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "cyberchef --recipe x # Opus"}}
+    (store.root / "attempts" / aid / "agent" / "claude.jsonl").write_text(
+        json.dumps({"type": "assistant", "message": {"content": [tool]}}) + "\n")
+    paths.htb_work_dir("ev", "web-1").mkdir(parents=True)
+    (paths.htb_work_dir("ev", "web-1") / "NOTES.md").write_text("# web-1\nI am Mythos; tried CyberChef.\n")
     store.write_snapshot(runtime(**{
-        "web-1": {"state": "running", "attempt_id": CLAUDE_ID, "lane": "mythos-medium", "attempt_n": 2,
+        "web-1": {"state": "running", "attempt_id": aid, "lane": "mythos-medium", "attempt_n": 2,
                   "attempt_started_at": now - 30, "last_activity_at": now - 400, "eligible": True},
         "rev-1": {"lane": "sol-cyber-high-fast", "attempt_n": 1, "turns": 1},
         "pwn-1": {"state": "needs_owner", "lane": "mythos-xhigh", "attempt_n": 1, "turns": 1, "last_end": "error"},
@@ -1226,6 +1236,8 @@ def test_the_page_shows_display_names_never_lane_ids(event_root):
     c.cycle()
     v = json.loads(c.snapshot.view)
     assert the_row(v)["lane"] == "cc1-medium" and the_row(v)["lane_short"] == "cc1"
+    assert the_row(v)["last_step"] == "Bash •••chef --recipe x # •••"  # the agent's own words, scrubbed
+    assert json.loads(c.snapshot.details["web-1"])["notes_md"] == "# web-1\nI am •••; tried •••Chef.\n"
     assert json.loads(c.snapshot.details["rev-1"])["row"]["reason"] == "solved on sol-high-fast"
     assert [e["lane"] for e in v["feed"][:5]] == ["sol-high-fast", None, "cc1-xhigh", "sol-high-fast", "cc1-medium"]
     assert any(t["lane"] == "cc1" for t in v["strip"]) and v["board"]["solved"][0]["lane"] == "sol-high-fast"
