@@ -175,6 +175,8 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
         (fake_env / "bin").mkdir()
         (fake_env / "bin" / "python").symlink_to(bin_dir / program)
         monkeypatch.setattr(kiss, "env_dir", lambda: fake_env)
+        monkeypatch.setattr(kiss, "make_adapter",
+                            lambda: kiss.KissAdapter(sandboxed=True, endpoints={"deepseek": ("127.0.0.1",)}))
     adapter = load(name)
     work, logs = tmp_path / "work", tmp_path / "run" / "agent"
     work.mkdir()

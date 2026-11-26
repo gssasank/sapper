@@ -36,6 +36,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sapper import accounts, paths, prices, sandbox
 from sapper.agents.base import Adapter, AttemptResult, AttemptSpec
@@ -48,6 +49,8 @@ WITHOUT = ("composio", "srt")
 LABEL = f"KISS Sorcar {RELEASE} without composio and srt, Sapper driver"  # the name results are published under
 PROVIDERS = ("deepseek",)  # providers that send no OpenAI `refusal` field (Plan 017, step 0 decision 2)
 BASE_URLS = {"deepseek": "https://api.deepseek.com"}
+HOSTS = {"deepseek": ("api.deepseek.com",)}  # the endpoints an account of each provider may name (https only)
+MAX_STEPS = None  # KISS's own default (10,000 per session): the time limit ends a run first
 CONTEXT = {"deepseek-flash": 1_000_000}  # api-docs.deepseek.com/quick_start/pricing, read 2026-11-26: "1M"
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 HARNESS_DIR = Path(__file__).resolve().parents[3] / "harnesses" / "kiss"
@@ -101,6 +104,8 @@ def hidden_paths(environ: dict[str, str], keep: Path | None = None) -> tuple[Pat
     home = Path.home()
     found = [home / name for name in (".claude", ".codex", ".agents", ".kiss", ".aws", ".claude.json")]
     found += [home / ".local/share/Codex", Path("/opt/Codex")]  # KISS's fixed Codex paths (Linux)
+    found += [home / ".local/share/claude", home / ".local/bin/claude",  # the installers' own folders, whatever PATH
+              home / ".npm-global/lib/node_modules/@openai/codex", home / ".npm-global/bin/codex"]
     found += [Path(environ[var]).absolute() for var in ("CODEX_HOME", "CLAUDE_CONFIG_DIR") if environ.get(var)]
     for folder in dict.fromkeys(environ.get("PATH", "").split(os.pathsep)):
         if not folder or (keep is not None and Path(folder) == keep):
@@ -136,6 +141,7 @@ class KissStream:
         self.cwd = cwd
         self.tools = ToolLog()
         self.open: list[tuple[str, str]] = []   # (id, tool) of calls begun and not yet answered
+        self.finished: str | None = None        # what the model's own `finish` call returned
         self.usage_by_model: dict[str, dict] = {}
         self.asked: list[str] = []              # the model names KISS asked for
         self.calls = self.zero = self.resends = 0
@@ -158,6 +164,8 @@ class KissStream:
             for i, (call_id, name) in enumerate(self.open):
                 if name == ev.get("tool_name"):
                     self.tools.finish(self.open.pop(i)[0], status="error" if ev.get("is_error") else "ok")
+                    if name == "finish":
+                        self.finished = str(ev.get("content") or "")
                     break
         elif kind == "kiss" and ev.get("event") == "llm_call":
             self.calls += 1
@@ -194,9 +202,10 @@ def environment(spec: AttemptSpec, kiss_home: Path) -> dict[str, str]:
 class KissAdapter:
     name = "kiss"
 
-    def __init__(self, sandboxed: bool = False, stand_ins: Path | None = None):
+    def __init__(self, sandboxed: bool = False, stand_ins: Path | None = None, endpoints: dict | None = None):
         self.sandboxed = sandboxed  # make_adapter() turns it on: KISS starts inside sapper.sandbox
         self.stand_ins = stand_ins  # tests only: recording stand-ins for claude and codex, left findable
+        self.endpoints = endpoints or HOSTS  # tests only: a loopback endpoint as well
 
     def refusal(self, spec: AttemptSpec) -> str | None:
         """Why this attempt cannot start, or None."""
@@ -206,6 +215,10 @@ class KissAdapter:
         if account.provider not in PROVIDERS:
             return (f"KISS lanes run only on providers that send no OpenAI `refusal` field ({', '.join(PROVIDERS)}), "
                     f"not {account.provider!r} (Plan 017)")
+        url = urlsplit(account.base_url or BASE_URLS[account.provider])
+        hosts = self.endpoints.get(account.provider, ())
+        if url.hostname not in hosts or (url.scheme != "https" and hosts == HOSTS.get(account.provider)):
+            return f"a {account.provider} account for KISS names {', '.join(hosts)} over https, not {url.geturl()!r}"
         if not self.sandboxed:
             return "KISS runs only inside the sandbox"
         if spec.model.startswith(("cc/", "codex/")) or spec.model not in CONTEXT or spec.model not in prices.table():
@@ -244,7 +257,7 @@ class KissAdapter:
         config = {"key": key, "base_url": account.base_url or BASE_URLS[account.provider], "model": spec.model,
                   "effort": spec.effort, "prompt": spec.prompt, "system_prompt": spec.prompt,
                   "prompt_source": "Sapper's evaluation prompt (Plan 017 G2 b)", "work_dir": str(spec.workdir),
-                  "refusal_pattern": REFUSAL.pattern, "max_budget": account.cap_usd, "max_steps": None,
+                  "refusal_pattern": REFUSAL.pattern, "max_budget": account.cap_usd, "max_steps": MAX_STEPS,
                   "max_sub_sessions": None, "harness": LABEL}
         if self.stand_ins is not None:
             config["stand_ins"] = str(self.stand_ins)
@@ -274,8 +287,9 @@ class KissAdapter:
             failure = str(end.get("error") or reason)
         elif reason == "finished":
             result = str(end.get("result") or "")
-            if not re.search(r"^success:\s*true\b", result, re.M) and re.search(r"\w*Error\b", result):
-                failure = result  # KISS ended on an error of its own (the session layer's error result)
+            if (result != stream.finished and not re.search(r"^success:\s*true\b", result, re.M)
+                    and re.search(r"\w*Error\b", result)):
+                failure = result  # KISS ended on an error of its own (not a summary the model wrote with finish)
         if failure:
             failure = failure.replace(key, accounts.REDACTED)
         rate_limited = bool(failure and (LIMIT_RE.search(failure) or LIMIT_TEXT.search(failure)))

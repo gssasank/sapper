@@ -457,6 +457,7 @@ def kiss(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
     info: dict[str, Any] = {}
     pending: list[dict] = []
     open_tools: list[dict] = []
+    asked: list[dict] = []  # the reply's tool calls not yet run: each takes the id of the run that follows it
     last: dict | None = None
     for line in _lines(transcript):
         kind, event = line.get("type"), line.get("event")
@@ -479,13 +480,18 @@ def kiss(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
         elif kind == "reply" and last is not None:
             if line.get("text"):
                 last["text"].append(str(line["text"]))
-            for n, call in enumerate(line.get("tool_calls") or []):
+            for call in line.get("tool_calls") or []:
                 if isinstance(call, dict):
-                    last["tool_calls"].append({"id": f"{len(steps)}-{n}", "name": call.get("name"),
-                                               "input": call.get("arguments")})
+                    entry = {"id": None, "name": call.get("name"), "input": call.get("arguments")}
+                    last["tool_calls"].append(entry)
+                    asked.append(entry)
         elif kind == "sapper_tool_call":
             step = {"kind": "tool", "call_id": str(line.get("id")), "name": str(line.get("tool") or "tool"),
                     "input": line.get("args"), "output": None, "is_error": None, "start": at, "end": None}
+            for i, entry in enumerate(asked):
+                if entry["name"] == step["name"]:
+                    asked.pop(i)["id"] = step["call_id"]  # one id for the call, its run and its result
+                    break
             steps.append(step)
             open_tools.append(step)
         elif kind == "kiss" and event == "tool_result":
@@ -499,6 +505,8 @@ def kiss(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
                     break
         elif kind == "driver_end":
             info["end"] = line.get("reason")
+    for n, entry in enumerate(asked):  # asked for and never run
+        entry["id"] = f"unrun-{n}"
     if pending and steps:
         info["unanswered"] = pending
     return _finish(steps), info

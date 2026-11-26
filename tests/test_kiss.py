@@ -26,6 +26,7 @@ REAL_ENV = Path("/srv/sapper/harnesses") / f"kiss-{kiss.RELEASE}"
 needs_kiss = pytest.mark.skipif(not ((REAL_ENV / "bin" / "python").exists() and (REAL_ENV / kiss.ARTIFACTS).is_dir()
                                      and sandbox.check()[0]), reason="KISS's environment or bwrap is missing")
 TOOLS = ["finish", "Bash", "Read", "Edit", "Write"]
+LOOPBACK = {"deepseek": ("127.0.0.1",)}  # the scripted endpoint stands in for DeepSeek's
 FINISH = {"kind": "tool_call", "name": "finish", "arguments": {"success": True, "summary_in_html": "done"}}
 FILTER_STOP = {"kind": "text", "content": "", "finish": "content_filter"}
 POLICY_400 = {"kind": "error", "status": 400, "code": "content_filter", "message": "Content Exists Risk"}
@@ -47,6 +48,7 @@ def account_for(tmp_path, monkeypatch):
     builtin.write_text("DEEPSEEK_API_KEY=dummy-builtin-key\n")
     monkeypatch.setattr(deepseek, "KEY_FILE", builtin)
     monkeypatch.setattr(kiss, "env_dir", lambda: REAL_ENV)
+    monkeypatch.setattr(kiss, "make_adapter", lambda: kiss.KissAdapter(sandboxed=True, endpoints=LOOPBACK))
 
     def make(base_url, provider="deepseek"):
         (folder / "d.key").write_text(KEY + "\n")
@@ -74,7 +76,8 @@ def stand_ins(monkeypatch):
         (folder / name).write_text(f'#!/bin/sh\necho "{name} $*" >> {log}\nexit 1\n')
         (folder / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
-    monkeypatch.setattr(kiss, "make_adapter", lambda: kiss.KissAdapter(sandboxed=True, stand_ins=folder))
+    monkeypatch.setattr(kiss, "make_adapter",
+                        lambda: kiss.KissAdapter(sandboxed=True, stand_ins=folder, endpoints=LOOPBACK))
     yield log
     shutil.rmtree(root, ignore_errors=True)
 
@@ -140,6 +143,9 @@ def test_an_exchange_is_recorded_while_it_runs_with_usage_tools_result_and_conve
     assert not any(start["providers"].values()) and start["startup_check"]["default model"] == "No model"
     tools = [json.loads(line) for line in (Path(record["run_dir"]) / "agent" / "tool_calls.jsonl").read_text().splitlines()]
     assert [t["tool"] for t in tools] == ["Bash", "finish"] and all(t["completed"] for t in tools)
+    from sapper import conversation
+    read, _ = conversation.kiss(Path(record["run_dir"]) / "agent" / "kiss.jsonl", None)
+    assert read[0]["output"]["tool_calls"][0]["id"] == read[1]["call_id"] == "1"  # one id for call, run and result
     steps = langfuse.build_payload(Path(record["run_dir"]))["steps"]  # acceptance 1: the registry's reader
     assert [s["type"] for s in steps] == ["generation", "tool", "generation", "tool"]
     assert steps[1]["output"].startswith("nothing to see")
@@ -200,6 +206,20 @@ def test_a_refusal_ends_the_run_and_nothing_is_sent_after_it(data_dir, account_f
     assert (result["end_reason"], result["refused"]) == ("error", "vendor"), result["error"]
     assert not stand_ins.exists()  # neither stand-in was started
     assert events(record)[-1]["reason"] == "refused"
+    assert result["usage_complete"] is (kind == "filter-stop")  # an HTTP refusal is a failed request
+
+
+@needs_kiss
+@pytest.mark.parametrize("refusal", [FILTER_STOP, POLICY_400, DEEPSEEK_REFUSAL])
+def test_a_refusal_at_the_step_limit_sends_no_failed_session_summary(data_dir, account_for, stand_ins, monkeypatch,
+                                                                    refusal):
+    """At its step limit KISS would summarise the failed session (one more request, holding its follow-up) before
+    any gated request: the run ends where KISS catches the refusal."""
+    monkeypatch.setattr(kiss, "MAX_STEPS", 2)
+    with ScriptedEndpoint([bash("true"), refusal, {"kind": "text", "content": "summary"}, FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert len(endpoint.requests) == 2 and record["result"]["refused"] == "vendor"
+    assert "authorized" not in json.dumps(endpoint.requests)
 
 
 @needs_kiss
@@ -339,6 +359,26 @@ def test_the_key_is_in_no_environment_and_a_key_written_to_a_file_is_found(data_
     assert record["key_seen"] is True and langfuse.withheld(record)  # the planted copy is found; no tracing
 
 
+@needs_kiss
+def test_a_key_the_provider_echoes_in_an_error_is_written_nowhere(data_dir, account_for):
+    with ScriptedEndpoint([{"kind": "error", "status": 401, "code": "invalid_api_key",
+                            "message": f"Incorrect API key provided: {KEY}"}], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    agent = Path(record["run_dir"]) / "agent"
+    assert record["result"]["end_reason"] == "error" and "[key]" in json.dumps(events(record))
+    assert KEY not in (agent / "kiss.jsonl").read_text() and KEY not in (agent / "kiss.stderr.log").read_text()
+    assert record["key_seen"] is False
+
+
+@needs_kiss
+def test_a_summary_the_model_writes_is_not_read_as_a_provider_error(data_dir, account_for):
+    with ScriptedEndpoint([{"kind": "tool_call", "name": "finish", "arguments": {
+            "success": False, "summary_in_html": "The server answered HTTPError: 429 Too Many Requests."}}],
+            key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert record["result"]["end_reason"] == "finished" and record["result"]["error"] is None
+
+
 HOSTILE = {"ANTHROPIC_API_KEY": "sk-ant-dummy-0001", "OPENAI_API_KEY": "sk-dummy-openai-0002",
            "OPENROUTER_API_KEY": "sk-or-dummy-0003", "GEMINI_API_KEY": "dummy-gemini-0004",
            "AWS_ACCESS_KEY_ID": "AKIADUMMY0005", "AWS_SECRET_ACCESS_KEY": "dummy-secret-0006", "AWS_PROFILE": "dummy0007",
@@ -391,14 +431,16 @@ def test_refusals_before_the_driver_starts(tmp_path, account_for):
     account = account_for("http://127.0.0.1:9/v1")
     (tmp_path / "w").mkdir()
 
-    def why(**changes):
+    def why(adapter=kiss.KissAdapter(sandboxed=True, endpoints=LOOPBACK), **changes):
         spec = AttemptSpec(**{**AttemptSpec("a", "toy", tmp_path / "w", tmp_path / "l", "p", 60, "deepseek-flash",
                                             account=account).__dict__, **changes})
-        return kiss.KissAdapter(sandboxed=True).refusal(spec)
+        return adapter.refusal(spec)
+
+    assert "names api.deepseek.com over https" in why(kiss.KissAdapter(sandboxed=True))  # the account's endpoint
 
     assert "cc/opus" in why(model="cc/opus") and "an effort in" in why(effort="ultra")
     assert "declared account" in why(account=None)
-    assert "only inside the sandbox" in kiss.KissAdapter().refusal(
+    assert "only inside the sandbox" in kiss.KissAdapter(endpoints=LOOPBACK).refusal(
         AttemptSpec("a", "toy", tmp_path / "w", tmp_path / "l", "p", 60, "deepseek-flash", account=account))
 
 
@@ -448,6 +490,8 @@ def test_the_hidden_paths_and_the_environment(tmp_path, monkeypatch):
     assert bin_dir / "claude" not in hidden and versions / "9.9.9" not in kiss.hidden_paths(
         {"PATH": str(bin_dir)}, keep=bin_dir)
     assert kiss.install_root(Path("/usr/bin/true")) == Path("/usr/bin/true")
+    assert {home / ".local/share/claude", home / ".npm-global/lib/node_modules/@openai/codex"} <= set(
+        kiss.hidden_paths({"PATH": ""}))  # the install folders whatever PATH holds
     for name, value in HOSTILE.items():
         monkeypatch.setenv(name, value)
     spec = AttemptSpec("a", "toy", tmp_path, tmp_path / "l", "p", 60, "deepseek-flash", env={"DEEPSEEK_API_KEY": "x"})

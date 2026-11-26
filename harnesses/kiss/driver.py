@@ -7,9 +7,14 @@ arrives only this way, never in the environment, and is passed to KISS only insi
 goes to standard error. The first line holds the format version and the frozen facts, the last ``driver_end``.
 
 Before any request: the model pin is on, ``claude`` and ``codex`` cannot be found, and KISS's default model, fast
-helper model and image helper all report none; otherwise it exits and sends nothing. Before every request
-(``llm_call_hook``): if the messages about to be sent hold KISS's refusal follow-up, or KISS's re-send of an error
-that Sapper counts as a refusal, it writes its last line and ends the process, so nothing is sent after a refusal.
+helper model and image helper all report none; otherwise it exits and sends nothing.
+
+A refusal ends the process before anything more is sent. First where KISS's agent loop catches the failed request: it
+logs every exception it catches before it does anything else (no follow-up queued, no limit checked, so no failed-
+session summary either), and a logging handler on that logger ends the run on a typed refusal or an error that Sapper
+counts as a refusal. Second, as a backstop, before every request (``llm_call_hook``): the messages about to be sent
+hold KISS's refusal follow-up, or its re-send of such an error. The key never appears in what the driver writes: every
+line, and Python's standard output and error, have it replaced by ``[key]``.
 
 The process names itself ``sapper-kiss`` (threads made later inherit it), so egress can tell it from the agent's own
 Python. ``composio`` and ``srt`` are not installed (Plan 017, step 0); an attempt to import either is written to the
@@ -25,6 +30,7 @@ import shutil
 import signal
 import sys
 import ctypes
+import logging
 import threading
 import time
 
@@ -40,10 +46,30 @@ REFUSAL_RULE = ("the run ends at the first refusal; KISS's refusal follow-up is 
 _out = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")  # the transcript; fd 1 becomes standard error
 os.dup2(2, 1)
 _lock = threading.RLock()  # the SIGTERM handler may run while the main thread writes
+_secret: list[str] = []    # the key, once read: replaced in everything written
+
+
+def scrub(text: str) -> str:
+    for secret in _secret:
+        text = text.replace(secret, "[key]")
+    return text
+
+
+class Scrubbed:
+    """A text stream that writes through another with the key replaced."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        return self._stream.write(scrub(text))
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
 
 
 def emit(kind: str, **fields) -> None:
-    line = json.dumps({"type": kind, "t": round(time.time(), 3), **fields}, default=str)
+    line = scrub(json.dumps({"type": kind, "t": round(time.time(), 3), **fields}, default=str))
     with _lock:
         _out.write(line + "\n")
         _out.flush()
@@ -86,6 +112,8 @@ def main() -> None:
     except ValueError as error:
         end("error", EXIT_ERROR, error=f"bad config line: {error}")
     key = config.pop("key")
+    _secret.append(key)
+    sys.stdout, sys.stderr = Scrubbed(sys.stdout), Scrubbed(sys.stderr)
     model = config["model"]
     wrong = {name: os.environ.get(name) for name, value in REQUIRED_ENV.items() if os.environ.get(name) != value}
     if not os.environ.get("KISS_HOME") or wrong:
@@ -98,6 +126,7 @@ def main() -> None:
 
     from kiss.core.base import collecting_trajectories
     from kiss.core.kiss_agent import REFUSAL_RETRY_MSG
+    from kiss.core.kiss_error import ModelRefusalError
     from kiss.core.models import model_info
     from kiss.core.models.codex_model import find_codex_executable
     from kiss.core.models.vision_bridge import vision_model
@@ -129,6 +158,26 @@ def main() -> None:
     add_secrets({"SAPPER_ACCOUNT_KEY": key})
     refusal_re = re.compile(config["refusal_pattern"], re.I) if config.get("refusal_pattern") else None
 
+    answered = [0]  # llm_call events since the last request: 0 means that request failed
+
+    class RefusalLatch(logging.Handler):
+        """On KISS's agent loop logging a caught exception: a typed refusal (a reply with usage) or an error Sapper
+        counts as a refusal (a failed request) ends the run there."""
+
+        def emit(self, record: logging.LogRecord) -> None:
+            error = record.exc_info[1] if record.exc_info else None
+            if error is None or record.funcName != "_run_agentic_loop":
+                return
+            if isinstance(error, ModelRefusalError):
+                end("refused", EXIT_REFUSED, evidence=f"{type(error).__name__}: {error}"[:300],
+                    failed_request=answered[0] == 0)
+            if refusal_re is not None and refusal_re.search(str(error)):
+                end("refused", EXIT_REFUSED, evidence=f"{type(error).__name__}: {error}"[:300], failed_request=True)
+
+    loop_log = logging.getLogger("kiss.core.kiss_agent")
+    loop_log.setLevel(logging.DEBUG)
+    loop_log.addHandler(RefusalLatch(logging.DEBUG))
+
     def gate(new_messages: list) -> list:
         resend = False  # KISS re-sends after a failed request (an error, a cut reply) with this message added
         for message in new_messages:
@@ -136,12 +185,13 @@ def main() -> None:
             text = text if isinstance(text, str) else json.dumps(text, default=str)
             if REFUSAL_RETRY_MSG in text:
                 end("refused", EXIT_REFUSED, evidence="KISS's refusal follow-up was about to be sent",
-                    failed_request=False)
+                    failed_request=answered[0] == 0)
             if text.startswith(RESEND):
                 resend = True
                 if refusal_re is not None and refusal_re.search(text):
                     end("refused", EXIT_REFUSED, evidence=text[:300].replace(key, "[key]"), failed_request=True)
         emit("request", messages=len(new_messages), resend=resend)
+        answered[0] = 0
         return new_messages
 
     def reply_hook(reply):
@@ -163,6 +213,8 @@ def main() -> None:
 
     class Events(Printer):
         def print(self, content, type="text", **kwargs) -> None:  # noqa: A002 (KISS's signature)
+            if type == "llm_call":
+                answered[0] += 1
             emit("kiss", event=type, content=content, **kwargs)
 
         def token_callback(self, token: str) -> None:
