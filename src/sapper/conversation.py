@@ -13,7 +13,8 @@ truncated, and nothing is written. The result is a list of steps, each one of:
 
 Logs read: Claude ``claude.jsonl`` (``claude -p --output-format stream-json``), Codex
 ``codex.jsonl`` (``codex exec --json``), DeepSeek ``transcript.jsonl`` (dsh session
-events), Pi ``pi.jsonl`` (``pi --mode json``). A line that does not parse (a torn last line after a kill) is skipped.
+events), Pi ``pi.jsonl`` (``pi --mode json``), KISS Sorcar ``kiss.jsonl`` (Sapper's driver). A line that does
+not parse (a torn last line after a kill) is skipped.
 
 Times are taken from the records only: Claude's per-event timestamps, dsh's event times,
 and the adapters' tool records (``tool_calls.jsonl``/``tools.jsonl``, filled in later by
@@ -444,6 +445,60 @@ def pi(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
                                       end=start)
         elif kind == "agent_settled":
             info["aborted"] = line.get("aborted")
+    if pending and steps:
+        info["unanswered"] = pending
+    return _finish(steps), info
+
+
+def kiss(transcript: Path, prompt: str | None) -> tuple[list[dict], dict]:
+    """KISS Sorcar's driver events (``kiss.jsonl``): a generation per ``llm_call`` (its reply text and calls from the
+    ``reply`` event after it), a tool step per ``sapper_tool_call`` with its ``tool_result``."""
+    steps: list[dict] = []
+    info: dict[str, Any] = {}
+    pending: list[dict] = []
+    open_tools: list[dict] = []
+    last: dict | None = None
+    for line in _lines(transcript):
+        kind, event = line.get("type"), line.get("event")
+        at = line.get("t") if isinstance(line.get("t"), (int, float)) else None
+        if kind == "kiss" and event == "system_prompt":
+            info["system"] = str(line.get("content") or "")
+        elif kind == "kiss" and event == "prompt":
+            pending.append({"role": "user", "content": str(line.get("content") or "")})
+        elif kind == "kiss" and event == "llm_call":
+            took = line.get("duration_ms")
+            last = _gen(pending, at - took / 1000 if at is not None and isinstance(took, (int, float)) else None)
+            pending = []
+            last["end"], last["model"] = at, line.get("model")
+            usage = {"input_uncached": line.get("input_tokens"), "cache_read": line.get("cache_read"),
+                     "cache_write": line.get("cache_write"), "output": line.get("output_tokens")}
+            usage = {k: v for k, v in usage.items() if isinstance(v, int) and v >= 0}
+            gen_usage = usage if any(usage.values()) else None  # all zero: KISS's filler for no usage
+            last["usage"] = gen_usage
+            steps.append(last)
+        elif kind == "reply" and last is not None:
+            if line.get("text"):
+                last["text"].append(str(line["text"]))
+            for n, call in enumerate(line.get("tool_calls") or []):
+                if isinstance(call, dict):
+                    last["tool_calls"].append({"id": f"{len(steps)}-{n}", "name": call.get("name"),
+                                               "input": call.get("arguments")})
+        elif kind == "sapper_tool_call":
+            step = {"kind": "tool", "call_id": str(line.get("id")), "name": str(line.get("tool") or "tool"),
+                    "input": line.get("args"), "output": None, "is_error": None, "start": at, "end": None}
+            steps.append(step)
+            open_tools.append(step)
+        elif kind == "kiss" and event == "tool_result":
+            for i, step in enumerate(open_tools):
+                if step["name"] == line.get("tool_name"):
+                    step = open_tools.pop(i)
+                    error = line.get("is_error")
+                    step.update(output=str(line.get("content") or ""), end=at,
+                                is_error=error if isinstance(error, bool) else None)
+                    pending.append({"role": "tool", "tool_call_id": step["call_id"], "content": step["output"]})
+                    break
+        elif kind == "driver_end":
+            info["end"] = line.get("reason")
     if pending and steps:
         info["unanswered"] = pending
     return _finish(steps), info

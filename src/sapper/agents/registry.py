@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
 
-NAMES = ("claude", "codex", "deepseek", "fake", "pi")  # the built-in harnesses, modules sapper.agents.<name>
+NAMES = ("claude", "codex", "deepseek", "fake", "pi", "kiss")  # the built-in harnesses, modules sapper.agents.<name>
 NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 
 

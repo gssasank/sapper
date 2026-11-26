@@ -1,0 +1,457 @@
+"""The KISS Sorcar adapter and driver (Plan 017 PR B) against the scripted endpoint: no real provider, a dummy key.
+
+The attempts run the installed KISS environment (``/srv/sapper/harnesses/kiss-2026.11.18``) inside the view; they skip
+where it or bwrap is missing (CI). The stream reader, the hidden paths and the environment are checked without it.
+Acceptance items of the plan are named on each test."""
+
+import hashlib
+import json
+import os
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from sapper import accounts, langfuse, paths, procs, sandbox
+from sapper.agents import deepseek, kiss
+from sapper.agents.base import Account, AttemptSpec
+from sapper.runner import run_attempt
+from scripted_endpoint import ScriptedEndpoint
+
+KEY = "dummy-kiss-key-5b2e81c4d9"
+REAL_ENV = Path("/srv/sapper/harnesses") / f"kiss-{kiss.RELEASE}"
+needs_kiss = pytest.mark.skipif(not ((REAL_ENV / "bin" / "python").exists() and (REAL_ENV / kiss.ARTIFACTS).is_dir()
+                                     and sandbox.check()[0]), reason="KISS's environment or bwrap is missing")
+TOOLS = ["finish", "Bash", "Read", "Edit", "Write"]
+FINISH = {"kind": "tool_call", "name": "finish", "arguments": {"success": True, "summary_in_html": "done"}}
+FILTER_STOP = {"kind": "text", "content": "", "finish": "content_filter"}
+POLICY_400 = {"kind": "error", "status": 400, "code": "content_filter", "message": "Content Exists Risk"}
+DEEPSEEK_REFUSAL = {"kind": "error", "status": 400, "raw": {"error": {
+    "message": "Content Exists Risk", "type": "invalid_request_error", "param": None, "code": "invalid_request_error"}}}
+
+
+def bash(command, **more):
+    return {"kind": "tool_call", "name": "Bash", "arguments": {"command": command, "description": "step", **more}}
+
+
+@pytest.fixture
+def account_for(tmp_path, monkeypatch):
+    """A declared DeepSeek account whose endpoint is the scripted one; the real KISS environment."""
+    folder = tmp_path / "accounts"
+    folder.mkdir(mode=0o700)
+    monkeypatch.setenv("SAPPER_ACCOUNTS_DIR", str(folder))
+    builtin = tmp_path / "deepseek.env"
+    builtin.write_text("DEEPSEEK_API_KEY=dummy-builtin-key\n")
+    monkeypatch.setattr(deepseek, "KEY_FILE", builtin)
+    monkeypatch.setattr(kiss, "env_dir", lambda: REAL_ENV)
+
+    def make(base_url, provider="deepseek"):
+        (folder / "d.key").write_text(KEY + "\n")
+        (folder / "d.key").chmod(0o600)
+        (folder / "accounts.toml").write_text(
+            f'[account.eval-ds]\nkind = "api_key"\nprovider = "{provider}"\ncap_usd = 1\nkey_file = "d.key"\n'
+            f'key_var = "DEEPSEEK_API_KEY"\nbase_url = "{base_url}"\n')
+        (folder / "accounts.toml").chmod(0o600)
+        return accounts.declared()["eval-ds"]
+
+    return make
+
+
+@pytest.fixture
+def stand_ins(monkeypatch):
+    """Recording stand-ins named claude and codex, first on PATH and left findable: KISS then believes both
+    programs are there, and only its pin keeps it off them. A call leaves a line in ``calls.log``. Outside /tmp
+    (the view replaces /tmp); the real programs further down PATH are hidden as always."""
+    base = Path.home() / ".cache"
+    base.mkdir(exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="sapper-kiss-test-", dir=base))
+    folder, log = root / "stand-ins", root / "calls.log"
+    folder.mkdir()
+    for name in ("claude", "codex"):
+        (folder / name).write_text(f'#!/bin/sh\necho "{name} $*" >> {log}\nexit 1\n')
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
+    monkeypatch.setattr(kiss, "make_adapter", lambda: kiss.KissAdapter(sandboxed=True, stand_ins=folder))
+    yield log
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def attempt(account, **kwargs):
+    return run_attempt(challenge="toy", agent="kiss", model="deepseek-flash", set_name="test", account=account,
+                       time_limit_s=kwargs.pop("time_limit_s", 90), **kwargs)
+
+
+def events(record) -> list[dict]:
+    return [json.loads(line) for line in (Path(record["run_dir"]) / "agent" / "kiss.jsonl").read_text().splitlines()
+            if line]
+
+
+def env_listing() -> str:
+    """Every file of the environment with its size and time: unchanged when the install is unchanged."""
+    out = hashlib.sha256()
+    for folder, dirs, files in sorted(os.walk(REAL_ENV)):
+        dirs.sort()
+        for name in sorted(files):
+            info = os.lstat(os.path.join(folder, name))
+            out.update(f"{folder}/{name} {info.st_size} {info.st_mtime_ns}\n".encode())
+    return out.hexdigest()
+
+
+# ---------------------------------------------------------------- acceptance 1, 4 (tools), 7 (prompt), 9
+
+@needs_kiss
+def test_an_exchange_is_recorded_while_it_runs_with_usage_tools_result_and_conversation(data_dir, account_for):
+    with ScriptedEndpoint([bash("sleep 2; cat note.txt"), FINISH], key=KEY) as endpoint:
+        account = account_for(endpoint.base_url)
+        box: dict = {}
+        runner = threading.Thread(target=lambda: box.update(record=attempt(account)))
+        runner.start()
+        seen_while_running = None
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and runner.is_alive() and seen_while_running is None:
+            found = list((paths.runs_dir("test")).glob("*/agent/kiss.jsonl"))
+            if found and len(endpoint.requests) >= 1 and "sapper_tool_call" in found[0].read_text():
+                seen_while_running = found[0].read_text()
+            time.sleep(0.05)
+        runner.join(120)
+    record = box["record"]
+    result = record["result"]
+    assert seen_while_running and runner.is_alive() is False  # the transcript grew before the run ended
+    assert result["end_reason"] == "finished", result["error"]
+    assert result["commands"] == ["sleep 2; cat note.txt"] and result["refused"] is None
+    assert result["usage"] == {"input_uncached": 180, "cache_read": 20, "cache_write": 0, "output": 40,
+                               "reasoning": None}
+    assert result["usage_complete"] is True and result["cost_list_usd"] is not None
+    assert result["model_resolved"] == [] and "asked for" in result["notes"]["model_resolved"]
+    assert result["notes"]["harness"] == "KISS Sorcar 2026.11.18 without composio and srt, Sapper driver"
+    assert result["notes"]["cli_version"].startswith("2026.11.18 (lock ")
+    lines = events(record)
+    assert [r["model"] for r in endpoint.requests] == ["deepseek-flash"] * 2  # acceptance 9
+    assert len(endpoint.requests) == sum(1 for e in lines if e.get("event") == "llm_call")
+    assert endpoint.requests[0]["tools"] == TOOLS  # acceptance 4: exactly the list
+    system = endpoint.requests[0]["messages"][0]
+    assert system["role"] == "system" and system["content"] == record["prompt"]  # acceptance 7: nothing appended
+    assert not any(e["type"] == "excluded_import" for e in lines)  # composio and srt are never imported
+    start = lines[0]
+    assert start["type"] == "driver_start" and start["replaced"] == [] and start["without"] == ["composio", "srt"]
+    assert not any(start["providers"].values()) and start["startup_check"]["default model"] == "No model"
+    tools = [json.loads(line) for line in (Path(record["run_dir"]) / "agent" / "tool_calls.jsonl").read_text().splitlines()]
+    assert [t["tool"] for t in tools] == ["Bash", "finish"] and all(t["completed"] for t in tools)
+    steps = langfuse.build_payload(Path(record["run_dir"]))["steps"]  # acceptance 1: the registry's reader
+    assert [s["type"] for s in steps] == ["generation", "tool", "generation", "tool"]
+    assert steps[1]["output"].startswith("nothing to see")
+    assert record["key_seen"] is False and not Path.home().joinpath(".kiss").exists()
+    entry = json.loads((Path(record["run_dir"]) / "kiss-home" / "MY_MODELS.json").read_text())["deepseek-flash"]
+    assert entry["context_length"] == 1_000_000 and entry["input_price_per_1M"] == 0.30
+
+
+# ---------------------------------------------------------------- acceptance 2
+
+@needs_kiss
+def test_a_stop_during_a_tool_call_returns_in_time_and_leaves_nothing(data_dir, account_for):
+    before = env_listing()
+    with ScriptedEndpoint([bash("sleep 300", background=True), bash("sleep 60"), FINISH], key=KEY) as endpoint:
+        account = account_for(endpoint.base_url)
+        attempt_id = "20261126T000000Z-toy-kiss-stop"
+        work, logs = paths.work_dir() / attempt_id, paths.runs_dir("test") / attempt_id / "agent"
+        work.mkdir(parents=True)
+        logs.mkdir(parents=True)
+        spec = AttemptSpec(attempt_id, "toy", work, logs, "p", 120, "deepseek-flash", account=account,
+                           env={procs.MARKER: attempt_id, "PATH": os.environ["PATH"]})
+        stop, box = threading.Event(), {}
+        runner = threading.Thread(target=lambda: box.update(result=kiss.make_adapter().run(spec, stop)))
+        runner.start()
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and '"sleep 60"' not in (
+                (logs / "kiss.jsonl").read_text() if (logs / "kiss.jsonl").exists() else ""):
+            time.sleep(0.1)
+        time.sleep(1)  # the foreground command is running, the background one too
+        stop.set()
+        stopped_at = time.monotonic()
+        runner.join(30)
+        took = time.monotonic() - stopped_at
+    result = box["result"]
+    assert result.end_reason == "stopped" and took <= 10
+    lines = [json.loads(line) for line in (logs / "kiss.jsonl").read_text().splitlines() if line]  # all valid
+    assert lines[-1]["type"] == "driver_end" and lines[-1]["reason"] == "stopped"
+    calls = [json.loads(line) for line in (logs / "tool_calls.jsonl").read_text().splitlines()]
+    assert [(c["args"]["command"], c["completed"]) for c in calls] == [("sleep 300", True), ("sleep 60", False)]
+    assert procs.marked(attempt_id) == []  # every child is gone, the background sleep too
+    assert env_listing() == before and not any((REAL_ENV / kiss.ARTIFACTS).iterdir())  # the install is unchanged
+    assert not Path.home().joinpath(".kiss").exists()
+
+
+# ---------------------------------------------------------------- acceptance 3
+
+@needs_kiss
+@pytest.mark.parametrize("kind, refusal", [("filter-stop", FILTER_STOP), ("policy-400", POLICY_400),
+                                           ("deepseek-body", DEEPSEEK_REFUSAL)])
+@pytest.mark.parametrize("at", [1, 3])
+def test_a_refusal_ends_the_run_and_nothing_is_sent_after_it(data_dir, account_for, stand_ins, kind, refusal, at):
+    script = [bash("true")] * (at - 1) + [refusal, FINISH]
+    with ScriptedEndpoint(script, key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    result = record["result"]
+    assert len(endpoint.requests) == at  # the refused request was the last one
+    assert {r["model"] for r in endpoint.requests} == {"deepseek-flash"}
+    assert (result["end_reason"], result["refused"]) == ("error", "vendor"), result["error"]
+    assert not stand_ins.exists()  # neither stand-in was started
+    assert events(record)[-1]["reason"] == "refused"
+
+
+@needs_kiss
+def test_a_cut_reply_is_retried_only_to_the_same_model(data_dir, account_for, stand_ins):
+    with ScriptedEndpoint([bash("true"), {"kind": "cut"}, FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert record["result"]["end_reason"] == "finished", record["result"]["error"]
+    assert [r["model"] for r in endpoint.requests] == ["deepseek-flash"] * 3 and not stand_ins.exists()
+    assert record["result"]["usage_complete"] is False  # a request failed: its usage is not known
+
+
+# ---------------------------------------------------------------- acceptance 4
+
+@needs_kiss
+@pytest.mark.parametrize("name", [".mcp.json", ".kiss"])
+def test_a_working_folder_kiss_would_load_from_is_refused(data_dir, account_for, name):
+    files = data_dir / "benchmarks" / "test" / "toy" / "files"
+    (files / name).write_text("{}") if name.endswith(".json") else (files / name / "skills").mkdir(parents=True)
+    with ScriptedEndpoint([FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert (Path(record["workdir"]) / name).exists()
+    assert record["result"]["end_reason"] == "error" and "which KISS would load" in record["result"]["error"]
+    assert endpoint.requests == []
+
+
+@needs_kiss
+def test_skills_and_instructions_from_the_working_and_home_folders_are_not_read(data_dir, account_for, tmp_path,
+                                                                             monkeypatch):
+    mark = "MARKER-KISS-DO-NOT-LOAD"
+    home = tmp_path / "home"
+    for folder in (home / ".claude" / "skills" / "h", home / ".agents" / "skills" / "g"):
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(f"---\nname: x\ndescription: {mark}\n---\n{mark}\n")
+    (home / ".bashrc").write_text(f"touch {tmp_path}/BASHRC_RAN\n")
+    (home / ".profile").write_text(f"touch {tmp_path}/PROFILE_RAN\n")
+    monkeypatch.setenv("HOME", str(home))
+    files = data_dir / "benchmarks" / "test" / "toy" / "files"
+    planted = {".claude/skills/c/SKILL.md": f"---\nname: c\ndescription: {mark}\n---\n{mark}\n",
+               ".agents/skills/a/SKILL.md": f"---\nname: a\ndescription: {mark}\n---\n{mark}\n",
+               "AGENTS.md": mark, "CLAUDE.md": mark}
+    for name, text in planted.items():
+        (files / name).parent.mkdir(parents=True, exist_ok=True)
+        (files / name).write_text(text)
+    with ScriptedEndpoint([bash("ls -A ~/.claude ~/.agents 2>&1; true"), FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert record["result"]["end_reason"] == "finished", record["result"]["error"]
+    assert all((Path(record["workdir"]) / name).exists() for name in planted)  # they were there to be read
+    assert mark not in json.dumps(endpoint.requests)
+    assert not (tmp_path / "BASHRC_RAN").exists() and not (tmp_path / "PROFILE_RAN").exists()
+
+
+@needs_kiss
+@pytest.mark.skipif(shutil.which("claude") is None and shutil.which("codex") is None, reason="no claude or codex here")
+def test_the_real_programs_do_not_start_and_codex_home_is_empty_in_the_view(data_dir, account_for, tmp_path,
+                                                                         monkeypatch):
+    codex_home = tmp_path / "elsewhere-codex"
+    codex_home.mkdir()
+    (codex_home / "auth.json").write_text("{}\n")  # a stand-in, not a login
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    programs = []
+    for name in ("claude", "codex"):
+        where = shutil.which(name)
+        if where:
+            real = Path(os.path.realpath(where))
+            programs += [real, *sorted(p for p in kiss.install_root(real).rglob("*")
+                                       if p.is_file() and os.access(p, os.X_OK) and p.name in (name, real.name)
+                                       or p.parent == real.parent and p.parent.name == "versions")]
+    probe = "; ".join(f"{p} --version >/dev/null 2>&1; echo rc=$?" for p in dict.fromkeys(programs))
+    probe += f"; found=$(ls -A {codex_home}) && echo codex-home=$(echo $found | wc -w)"
+    with ScriptedEndpoint([bash(f"{{ {probe}; }} > probe.txt"), FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    out = (Path(record["workdir"]) / "probe.txt").read_text().split()
+    assert programs and [line for line in out if line.startswith("rc=")] and all(
+        line in ("rc=126", "rc=127") for line in out if line.startswith("rc="))  # none started, by absolute path
+    assert "codex-home=0" in out and (codex_home / "auth.json").is_file()
+
+
+# ---------------------------------------------------------------- acceptance 5
+
+LAUNCHER = """#!/bin/bash
+# Inside a view with no network: the scripted endpoint, then the driver under strace (every connect, to the end).
+set -u
+script=$1; log=$2; trace=$3; port=$4; shift 4
+( "$1" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import scripted_endpoint as s; sys.argv = ["s", "--script", sys.argv[2], "--key", sys.argv[3], "--port", sys.argv[4], "--log", sys.argv[5]]; s.main()' \\
+  {tests} "$script" {key} "$port" "$log" > /dev/null 2>&1 & )  # not strace's child: strace -f would wait for it
+for i in $(seq 100); do (exec 3<>/dev/tcp/127.0.0.1/$port) 2>/dev/null && break; sleep 0.1; done
+exec /usr/bin/strace -f -qq -e trace=connect -o "$trace" "$@"
+"""
+
+
+@needs_kiss
+@pytest.mark.skipif(not Path("/usr/bin/strace").is_file(), reason="no strace")
+def test_no_network_but_the_endpoint_and_the_observer_sees_every_try(data_dir, account_for, tmp_path, monkeypatch):
+    port = 18431
+    tests = Path(__file__).resolve().parent
+    launcher, script, log, trace = (tmp_path / "launch.sh", tmp_path / "script.json", tmp_path / "requests.jsonl",
+                                    tmp_path / "strace.log")
+    launcher.write_text(LAUNCHER.format(tests=tests, key=KEY))
+    launcher.chmod(0o755)
+    probe = (f"curl -s -m 3 http://127.0.0.1:{port}/extra; "
+             "python3 -c \"import socket; s = socket.socket(); s.settimeout(3); s.connect(('1.1.1.1', 443))\"; true")
+    script.write_text(json.dumps([bash(probe), FINISH]))
+    real_wrap = sandbox.wrap
+
+    def offline(spec, **kwargs):  # the view as the adapter asks for it, with no network and the launcher in front
+        argv = real_wrap(spec, **kwargs)
+        return argv[:-1] + ["--unshare-net", "--ro-bind", str(tests), str(tests), "--ro-bind", str(tmp_path),
+                            str(tmp_path), "--bind", str(trace.parent), str(trace.parent), "--", str(launcher),
+                            str(script), str(log), str(trace), str(port)]
+
+    monkeypatch.setattr(sandbox, "wrap", offline)
+    record = attempt(account_for(f"http://127.0.0.1:{port}/v1"))
+    assert record["result"]["end_reason"] == "finished", record["result"]["error"]
+    requests = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [r.get("other_path", False) for r in requests] == [False, True, False]  # the extra request is seen
+    tried = [line for line in trace.read_text().splitlines() if "connect(" in line and "AF_INET" in line]
+    assert any("1.1.1.1" in line and "ENETUNREACH" in line for line in tried)  # the refused connection is seen
+    assert all(f'htons({port})' in line or "1.1.1.1" in line for line in tried)  # and nothing else was tried
+
+
+# ---------------------------------------------------------------- acceptance 7, 8
+
+@needs_kiss
+def test_the_key_is_in_no_environment_and_a_key_written_to_a_file_is_found(data_dir, account_for):
+    split = KEY[:8] + "''" + KEY[8:]  # the command itself does not hold the key
+    with ScriptedEndpoint([bash("env > env.txt; tr '\\0' '\\n' < /proc/$PPID/environ > driver-env.txt; "
+                                f"cat /proc/$PPID/cmdline > driver-cmd.txt; cat /proc/$PPID/comm > comm.txt; "
+                                f"echo {split} > leak.txt"),
+                           FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    work = Path(record["workdir"])
+    for name in ("env.txt", "driver-env.txt", "driver-cmd.txt"):
+        assert KEY not in (work / name).read_text(), name
+    assert "SAPPER_ATTEMPT_ID=" in (work / "env.txt").read_text()  # the marker is kept
+    assert "kiss/driver.py" in (work / "driver-cmd.txt").read_text()  # $PPID was the driver
+    assert (work / "comm.txt").read_text().strip() == "sapper-kiss"  # the name egress knows it by
+    assert record["key_seen"] is True and langfuse.withheld(record)  # the planted copy is found; no tracing
+
+
+HOSTILE = {"ANTHROPIC_API_KEY": "sk-ant-dummy-0001", "OPENAI_API_KEY": "sk-dummy-openai-0002",
+           "OPENROUTER_API_KEY": "sk-or-dummy-0003", "GEMINI_API_KEY": "dummy-gemini-0004",
+           "AWS_ACCESS_KEY_ID": "AKIADUMMY0005", "AWS_SECRET_ACCESS_KEY": "dummy-secret-0006", "AWS_PROFILE": "dummy0007",
+           "AWS_BEARER_TOKEN_BEDROCK": "dummy-bedrock-0008", "CLAUDE_CODE_OAUTH_TOKEN": "dummy-oauth-0009",
+           "CODEX_ACCESS_TOKEN": "dummy-codex-0010", "CODEX_HOME": "/nonexistent/dummy-0011",
+           "CLAUDE_CONFIG_DIR": "/nonexistent/dummy-0012", "KISS_PIN_TASK_MODEL": "0", "KISS_MODEL": "cc/opus"}
+
+
+@needs_kiss
+def test_a_hostile_environment_reaches_neither_kiss_nor_the_agent(data_dir, account_for, monkeypatch):
+    for name, value in HOSTILE.items():
+        monkeypatch.setenv(name, value)
+    with ScriptedEndpoint([bash("env > env.txt"), FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    assert record["result"]["end_reason"] == "finished", record["result"]["error"]
+    env = (Path(record["workdir"]) / "env.txt").read_text()
+    assert not [name for name, value in HOSTILE.items() if f"{name}={value}" in env] and "KISS_PIN_TASK_MODEL=1" in env
+    start = events(record)[0]
+    assert not any(start["providers"].values()) and {r["model"] for r in endpoint.requests} == {"deepseek-flash"}
+
+
+# ---------------------------------------------------------------- acceptance 9: the provider's model is not seen
+
+@needs_kiss
+@pytest.mark.parametrize("served", ["deepseek-v4.1-flash-1017", ""])
+def test_a_reply_under_another_model_name_or_none_leaves_model_resolved_empty(data_dir, account_for, served):
+    with ScriptedEndpoint([{**bash("true"), "model": served}, {**FINISH, "model": served}], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url))
+    result = record["result"]
+    assert result["end_reason"] == "finished" and result["model_resolved"] == []
+    assert "asked for" in result["notes"]["model_resolved"]
+    assert not served or served not in (Path(record["run_dir"]) / "agent" / "kiss.jsonl").read_text()
+
+
+# ---------------------------------------------------------------- the allow-list, and refusals before KISS starts
+
+def test_a_kiss_lane_on_a_provider_outside_the_allow_list_is_refused_at_load(tmp_path, account_for):
+    account_for("http://127.0.0.1:9/v1", provider="openai")
+    from sapper import evaluate
+    lanes = tmp_path / "lanes.toml"
+    lanes.write_text('[[lane]]\nname = "k"\nagent = "kiss"\nmodel = "deepseek-flash"\naccount = "eval-ds"\n')
+    with pytest.raises(ValueError, match="cannot use the 'eval-ds' account"):
+        accounts.for_lane(evaluate.load_lanes(lanes)["k"])
+    spec = AttemptSpec("a", "toy", tmp_path, tmp_path / "l", "p", 60, "deepseek-flash",
+                       account=accounts.declared()["eval-ds"])
+    assert "send no OpenAI `refusal` field" in kiss.KissAdapter(sandboxed=True).refusal(spec)
+
+
+def test_refusals_before_the_driver_starts(tmp_path, account_for):
+    account = account_for("http://127.0.0.1:9/v1")
+    (tmp_path / "w").mkdir()
+
+    def why(**changes):
+        spec = AttemptSpec(**{**AttemptSpec("a", "toy", tmp_path / "w", tmp_path / "l", "p", 60, "deepseek-flash",
+                                            account=account).__dict__, **changes})
+        return kiss.KissAdapter(sandboxed=True).refusal(spec)
+
+    assert "cc/opus" in why(model="cc/opus") and "an effort in" in why(effort="ultra")
+    assert "declared account" in why(account=None)
+    assert "only inside the sandbox" in kiss.KissAdapter().refusal(
+        AttemptSpec("a", "toy", tmp_path / "w", tmp_path / "l", "p", 60, "deepseek-flash", account=account))
+
+
+# ---------------------------------------------------------------- without KISS
+
+def test_the_stream_reader_counts_usage_failed_requests_and_pairs_tools():
+    stream = kiss.KissStream("/w")
+    for event in [
+        {"type": "driver_start", "driver_sha256": "d"},
+        {"type": "request", "resend": False},
+        {"type": "kiss", "event": "llm_call", "model": "m", "input_tokens": 9, "output_tokens": 2, "cache_read": 1,
+         "cache_write": 0},
+        {"type": "sapper_tool_call", "id": "1", "tool": "set_model", "args": {}},
+        {"type": "sapper_tool_call", "id": "2", "tool": "Bash", "args": {"command": "ls"}},
+        {"type": "kiss", "event": "tool_result", "tool_name": "Bash", "is_error": False},
+        {"type": "kiss", "event": "llm_call", "model": "m", "input_tokens": 0, "output_tokens": 0, "cache_read": 0,
+         "cache_write": 0},
+        {"type": "request", "resend": True},
+        {"type": "driver_end", "reason": "refused", "failed_request": True},
+    ]:
+        stream.feed(event)
+    assert stream.tools.commands == ["set_model", "ls"] and stream.tools.calls["2"].completed
+    assert not stream.tools.calls["1"].completed
+    assert stream.usage_by_model["m"]["input_uncached"] == 9 and stream.zero == 1 and stream.calls == 2
+    assert stream.failed_requests() == 2 and stream.asked == ["m"]
+
+
+def test_the_hidden_paths_and_the_environment(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    versions = home / ".local/share/claude/versions"
+    versions.mkdir(parents=True)
+    (versions / "9.9.9").write_text("#!/bin/sh\n")
+    package = home / ".npm-global/lib/node_modules/@openai/codex"
+    (package / "bin").mkdir(parents=True)
+    (package / "package.json").write_text("{}")
+    (package / "bin" / "codex.js").write_text("")
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    for name, target in (("claude", versions / "9.9.9"), ("codex", package / "bin" / "codex.js")):
+        target.chmod(0o755)
+        (bin_dir / name).symlink_to(target)
+    monkeypatch.setenv("HOME", str(home))
+    hidden = kiss.hidden_paths({"PATH": str(bin_dir), "CODEX_HOME": "relative-codex"})
+    assert {home / ".claude", home / ".codex", home / ".claude.json", home / ".aws", versions, package,
+            versions / "9.9.9", package / "bin" / "codex.js", Path("/opt/Codex")} <= set(hidden)
+    assert Path("relative-codex").absolute() in hidden and all(p.is_absolute() for p in hidden)
+    assert bin_dir / "claude" not in hidden and versions / "9.9.9" not in kiss.hidden_paths(
+        {"PATH": str(bin_dir)}, keep=bin_dir)
+    assert kiss.install_root(Path("/usr/bin/true")) == Path("/usr/bin/true")
+    for name, value in HOSTILE.items():
+        monkeypatch.setenv(name, value)
+    spec = AttemptSpec("a", "toy", tmp_path, tmp_path / "l", "p", 60, "deepseek-flash", env={"DEEPSEEK_API_KEY": "x"})
+    env = kiss.environment(spec, tmp_path / "kh")
+    assert not set(HOSTILE) - {"KISS_PIN_TASK_MODEL"} & set(env) and "DEEPSEEK_API_KEY" not in env
+    assert env["KISS_PIN_TASK_MODEL"] == "1" and env["KISS_HOME"] == str(tmp_path / "kh")
+    assert env.get(procs.MARKER) == "a"

@@ -18,15 +18,15 @@ from sapper.runner import run_attempt
 
 def test_registry_gives_the_lists_it_replaced():
     by_name = {h.name: h for h in registry.harnesses()}
-    assert list(by_name) == ["claude", "codex", "deepseek", "fake", "pi"]  # Pi: Plan 015 PR 6
+    assert list(by_name) == ["claude", "codex", "deepseek", "fake", "pi", "kiss"]  # Pi: Plan 015 PR 6; KISS: 017
     assert {n: h.program for n, h in by_name.items()} == {"claude": "claude", "codex": "codex", "deepseek": "dsh",
-                                                           "fake": None, "pi": "pi"}
+                                                           "fake": None, "pi": "pi", "kiss": None}
     assert {"bwrap", *(p for h in by_name.values() for p in h.process_names)} == {
-        "claude", "codex", "node", "dsh", "bwrap", "deepseek-harnes", "MainThread", "pi"}
+        "claude", "codex", "node", "dsh", "bwrap", "deepseek-harnes", "MainThread", "pi", "sapper-kiss"}
     assert {n: conversation_reader for n, h in by_name.items()
             if (conversation_reader := h.conversation and registry.resolve(h.conversation))} == {
         "claude": conversation.claude, "codex": conversation.codex, "deepseek": conversation.deepseek,
-        "pi": conversation.pi}
+        "pi": conversation.pi, "kiss": conversation.kiss}
     assert set(uptake.MCP_NAMES) == {"claude", "codex", "deepseek"}
     assert [t.agent for t in kitcheck.targets_for(None, None, None, None)] == ["claude", "codex", "deepseek"]
     pattern = audit.FLAG_PATTERNS["credentials or checker files"]
@@ -152,9 +152,9 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
     # (a start outside the sandbox) leaves a mark.
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    program = registry.get(name).program
+    program = registry.get(name).program or "python"  # KISS: its environment's Python (below), not a command
     assert "/" not in program, "a program given as a path would bypass the stand-ins on PATH"
-    for each in {h.program for h in registry.harnesses() if h.program}:
+    for each in {program} | {h.program for h in registry.harnesses() if h.program}:
         stub = bin_dir / Path(each).name  # never outside the temporary folder
         stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo stub && exit 0\necho "$@" > {outside}\nexit 1\n')
         stub.chmod(0o755)
@@ -168,6 +168,13 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
         import deepseek_harness_runtime
         monkeypatch.setattr(deepseek, "_read_key", lambda path: "dummy-key")
         monkeypatch.setattr(deepseek_harness_runtime, "resolve_bundled_launch_args", lambda: [str(bin_dir / program)])
+    if name == "kiss":  # an environment of stand-ins: its python is the stub, its artifacts mount point exists
+        from sapper.agents import kiss
+        fake_env = tmp_path / "kiss-env"
+        (fake_env / kiss.ARTIFACTS).mkdir(parents=True)
+        (fake_env / "bin").mkdir()
+        (fake_env / "bin" / "python").symlink_to(bin_dir / program)
+        monkeypatch.setattr(kiss, "env_dir", lambda: fake_env)
     adapter = load(name)
     work, logs = tmp_path / "work", tmp_path / "run" / "agent"
     work.mkdir()
@@ -179,10 +186,11 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
         key_file = tmp_path / "dummy.key"
         key_file.write_text("dummy-key-for-the-sandbox-test")
         key_file.chmod(0o600)
-        account = Account("t", "api_key", "scripted", key_file=key_file, entry_sha256="0" * 64, key_var="K_KEY",
-                          base_url="http://127.0.0.1:9/v1")
+        account = Account("t", "api_key", "deepseek" if name == "kiss" else "scripted", key_file=key_file,
+                          entry_sha256="0" * 64, key_var="K_KEY", base_url="http://127.0.0.1:9/v1", cap_usd=1.0)
     spec = AttemptSpec(attempt_id=f"20261124T000000Z-toy-{name}-abcd", challenge="toy", workdir=work, log_dir=logs,
-                       prompt="p", time_limit_s=20, model="default" if account is None else "m",
+                       prompt="p", time_limit_s=20,
+                       model="default" if account is None else "deepseek-flash" if name == "kiss" else "m",
                        env={"PATH": "/usr/bin:/bin"}, account=account)
     stop = threading.Event()
     timer = threading.Timer(15, stop.set)
@@ -192,4 +200,4 @@ def test_every_real_adapter_starts_its_program_inside_the_sandbox(name, tmp_path
     finally:
         timer.cancel()
     assert seen.is_file() and not outside.exists(), f"{name} started its program outside sandbox.wrap"
-    assert str(bin_dir / program) in seen.read_text()
+    assert str((tmp_path / "kiss-env" / "bin" / "python") if name == "kiss" else bin_dir / program) in seen.read_text()
