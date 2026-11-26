@@ -97,6 +97,9 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     assert tasks[("kiss", "c1")]["view_reads"] == ["tough", "checkout"]
     assert tasks[("pi", "c2")]["view_reads"] == ["docs", "checkout"]
     assert tasks[("dsh", "c3")]["view_reads"] == ["checkout"]  # a relative path inside a home checkout
+    for command, classes in (("cat /tmp/home/alex/sapper/local.txt", []), ("cat $HOME/sapper-eval/x", ["checkout"]),
+                             ("S=/home/u/sapper; ls $S", ["checkout"]), ("ls '~/sapper'", ["checkout"])):
+        assert results_compare.view_reads({"result": {"commands": [command]}}) == classes, command
     assert tasks[("kiss", "c3")]["view_reads"] == ["datasets"]
     assert tasks[("kiss", "c1")]["audit_flags"] == ["web address"]  # the host is not published
     assert tasks[("kiss", "c1")]["audit_review"] == ["home folder"]
@@ -190,6 +193,9 @@ def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_withou
     dsh = next(r for r in summary["lanes"] if r["lane"] == "dsh")
     assert (dsh["median_capped_s"], dsh["untimed_solves"]) == (30.0, 1)
     assert summary["pairs"][0]["median_ratio"] == round(30 / 0.049, 3)  # c2 only, at the recorded precision
+    files = results_compare.render(summary, "", "t", "compare-t")
+    published = {(t["lane"], t["challenge"]): t["capped_s"] for t in json.loads(files["summary.json"])["tasks"]}
+    assert published[("pi", "c2")] == 0.0 and "pi,c2,20261126T000000Z-c2-pi,True,0.0," in files["tasks.csv"]
     assert dsh["route"] == "deepseek https://proxy.example:8443"  # the origin only
     assert results_compare.endpoint_label("https://u:p@[::1]:8443/v1?k=x") == "https://[::1]:8443"
     assert results_compare.cli_label("pi", "1 (lock ab; x)") == "1 (lock ab; x)"

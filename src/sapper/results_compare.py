@@ -47,7 +47,7 @@ SAME_FREEZE = ("commit", "cli_versions", "accounts", "lanes_file_sha256", "kits"
 VIEW_PATHS = {"tough": re.compile(r"sapper[^\s/'\"]*/tools/tough(?![\w-])"),
               "docs": re.compile(r"sapper[^\s/'\"]*/docs(?![\w-])"),
               "datasets": re.compile(r"sapper[^\s/'\"]*/datasets(?![\w-])|minefield-lvl\d"),
-              "checkout": re.compile(r"(~|\$HOME|\$\{HOME\}|/home/[^/\s'\"]+)/sapper")}  # any path into a home checkout
+              "checkout": re.compile(r"(?<![^\s'\"=:;(|&])(~|\$HOME|\$\{HOME\}|/home/[^/\s'\"]+)/sapper")}  # any path into a home checkout
 
 
 def harness_name(agent: str) -> str:
@@ -290,7 +290,9 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
            f"retries {e['retries']}" for e in summary["evals"]]
     md += ["", "## Method", "", method.strip(), ""]
     files["README.md"] = "\n".join(md) + "\n"
-    files["summary.json"] = json.dumps({**summary, "generated_by": f"uv run sapper results build results/{folder}"},
+    published = [{**t, "capped_s": None if t["capped_s"] is None else round(t["capped_s"], 1)} for t in summary["tasks"]]
+    files["summary.json"] = json.dumps({**summary, "tasks": published,  # rounded as in tasks.csv
+                                        "generated_by": f"uv run sapper results build results/{folder}"},
                                        indent=1, ensure_ascii=False) + "\n"
     return files
 
