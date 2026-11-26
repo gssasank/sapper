@@ -138,7 +138,7 @@ def lane_summary(eval_dir: Path, frozen: dict, name: str) -> dict:
             end = (record.get("result") or {}).get("end_reason")
             if record.get("interrupted"):
                 counts["interrupted"] += 1
-            elif end == "rate_limited":
+            elif end == "rate_limited" and record.get("retries") != "off":  # no retries: the bounded retry below
                 counts["rate_limited_reruns"] += 1
                 if not before_model_work(record):
                     counts["rate_limited_footnoted"] += 1
