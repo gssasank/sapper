@@ -69,7 +69,12 @@ def audit_label(reason: str) -> str:
 def endpoint_label(url: str) -> str:
     """An endpoint as published: its origin only (scheme, host, port; a path, credentials or query may hold a token)."""
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.hostname or ''}{f':{parts.port}' if parts.port else ''}"
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"  # host and port as written (an IPv6 host bracketed)
+
+
+def cli_label(agent: str, version: str | None) -> str | None:
+    """A frozen CLI version as published: KISS's without its lock hash, any other as frozen."""
+    return re.sub(r"lock [0-9a-f]+; ", "", version) if agent == "kiss" and version else version
 
 
 def view_reads(record: dict) -> list[str]:
@@ -126,8 +131,8 @@ def collect(config: dict) -> dict:
             lanes.setdefault(name, {**lane, "time_limit_s": frozen["time_limit_s"], "account": account,
                                     "provider": (accounts.get(account) or {}).get("provider"),
                                     "account_entry": (accounts.get(account) or {}).get("entry_sha256"),
-                                    "cli_version": re.sub(r"lock [0-9a-f]+; ", "", (frozen["freeze"].get(
-                                        "cli_versions") or {}).get(lane["agent"]) or "") or None})  # no lock hash
+                                    "cli_version": cli_label(lane["agent"], (frozen["freeze"].get("cli_versions")
+                                                                             or {}).get(lane["agent"]))})
             for cid in frozen["challenges"]:
                 if any(c["lane"] == name and c["challenge"] == cid for c in cells):
                     raise ValueError(f"{name} ran {cid} in two evaluations")

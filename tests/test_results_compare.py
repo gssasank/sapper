@@ -185,6 +185,10 @@ def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_withou
     assert (dsh["median_capped_s"], dsh["untimed_solves"]) == (30.0, 1)
     assert summary["pairs"][0]["median_ratio"] == 0.5  # c2 only
     assert dsh["route"] == "deepseek https://proxy.example:8443"  # the origin only
+    assert results_compare.endpoint_label("https://u:p@[::1]:8443/v1?k=x") == "https://[::1]:8443"
+    assert results_compare.cli_label("pi", "1 (lock ab; x)") == "1 (lock ab; x)"
+    assert results_compare.cli_label("kiss", "2026.11.18 (lock ab12; without composio, srt)") \
+        == "2026.11.18 (without composio, srt)"
 
 
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):
