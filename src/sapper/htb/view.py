@@ -58,7 +58,8 @@ browser keeps them ticking with ``server_now + (its clock now - its clock when t
                       (bool), box_deadline_at, box_left_s, next: [{n, id, name, revisit}], text}
     timeline          {bucket_s: 300, origin, counts: [int], no_data_before, solves: [{at, challenge}]}
                       (``counts[i]`` = unique tool starts the page server saw in [origin + i*300, +300))
-    feed              [{seq, at, type, kind, challenge, lane, text}]: the last 80 events, newest first
+    feed              [{seq, at, type, kind, challenge, lane, text}]: the last 80 events, newest first (``lane``:
+                      the display name, as in rows)
     feed_total        int: events read since the log began (or the page server started reading it)
 
 ``row`` (board rows, tiles' source, the detail's ``row``)::
@@ -69,7 +70,7 @@ browser keeps them ticking with ``server_now + (its clock now - its clock when t
     display_key (solved, on_hold, wont_run, error, cooling, no_lanes, target_down, flag_submitted, flag_queued,
     limit, blocked, quiet, running, idle, new, unknown), kind ("alarm"|"note"|null), needs_owner (kind == alarm),
     group (0 needs owner, 1 live, 2 idle, 3 new, 4 solved), reason (line 2 text), note (008's last_note),
-    lane, lane_short, attempt_id, attempt_n, turns, run_s, quiet_s, attempt_started_at, attempt_deadline_at,
+    lane (the lane's display name, never its id; null when state.json names none), lane_short, attempt_id, attempt_n, turns, run_s, quiet_s, attempt_started_at, attempt_deadline_at,
     time_limit_s, last_activity_at, solved_at, solved_after_s, last_end, last_step, wrong_flags, held_flags,
     points, solves, target, instance_n, eligible (bool|null), skip_reason, until (COOLING: lane free at),
     since, since_s, extra ({key: scalar} of any other field 008 adds, e.g. a time box or ``parallel``)
@@ -384,6 +385,14 @@ class _Ctx:
         self.flags = [f for f in (flag_row(_dict(x), self.now) for x in raw_flags) if f is not None]
         hb = _past(self.controller.get("heartbeat_at"), self.now)
         self.alive = m.state is not None and hb is not None and self.now - hb < DOWN_AFTER_S
+        lanes = s.get("lanes") if isinstance(s.get("lanes"), list) else []
+        self.names = {lane["id"]: lane["display"] for lane in lanes
+                      if isinstance(lane, dict) and _str(lane.get("id")) and _str(lane.get("display"))}
+
+    def lane(self, item: dict) -> str | None:
+        """The display name of ``item``'s lane (its ``lane_display``, else state.json's ``lanes`` table); never the
+        internal lane id, so None when neither names it."""
+        return _str(item.get("lane_display")) or self.names.get(_str(item.get("lane")))
 
     def latest(self, challenge, *types) -> dict | None:
         found = [self.m.latest.get((challenge, t)) for t in types]
@@ -427,7 +436,7 @@ def _display(ctx: _Ctx, c: dict) -> tuple[str, str, str | None, str]:
     if state == "solved":
         if c.get("solved_by") == "team":  # HTB's team solves list it; no flag of ours decided it
             return "SOLVED", "solved", None, "solved by the team"
-        return "SOLVED", "solved", None, f"solved on {c.get('lane')}" if _str(c.get("lane")) else "solved"
+        return "SOLVED", "solved", None, f"solved on {ctx.lane(c)}" if ctx.lane(c) else "solved"
     if state == "on_hold":
         wrong = _int(c.get("wrong_flags")) or 0
         hold = _str(c.get("hold_reason"))
@@ -521,7 +530,7 @@ def build_row(ctx: _Ctx, c: dict) -> dict:
     elif key == "solved":
         since = solved_at
     since = _past(since, now)
-    lane = _str(c.get("lane"))
+    lane = ctx.lane(c)
     return {
         "id": c["id"], "name": _str(c.get("name")) or c["id"], "category": _str(c.get("category")) or "",
         "state": state, "display": display, "display_key": key, "kind": kind, "needs_owner": kind == "alarm",
@@ -812,15 +821,15 @@ def event_text(event: dict) -> str:
                               text, count=1)
 
 
-def _feed(m: Model) -> list[dict]:
-    out = []
+def _feed(ctx: _Ctx) -> list[dict]:
+    m, out = ctx.m, []
     for event in reversed(m.events):
         kind = event.get("type")
         if kind == "log_created":
             continue
         out.append({"seq": event.get("seq"), "at": _past(event.get("at"), m.now), "type": kind,
                     "kind": FEED_KINDS.get(kind, "plain"), "challenge": event.get("challenge"),
-                    "lane": event.get("lane"), "text": event_text(event)})
+                    "lane": ctx.lane(event), "text": event_text(event)})
         if len(out) >= FEED_N:
             break
     return out
@@ -883,7 +892,7 @@ def build_view(m: Model) -> dict:
                   "new": [chip(r) for r in rows_sorted if r["group"] == 3],
                   "solved": [chip(r) for r in rows_sorted if r["group"] == 4 and r["id"] not in play_ids]},
         "running": running, "idle_panel": None if running else _idle_panel(ctx, queue), "queue": queue,
-        "timeline": _timeline(ctx, rows), "feed": _feed(m), "feed_total": m.feed_total}
+        "timeline": _timeline(ctx, rows), "feed": _feed(ctx), "feed_total": m.feed_total}
 
 
 def build_detail(m: Model, cid: str) -> dict | None:

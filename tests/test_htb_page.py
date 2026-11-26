@@ -1184,6 +1184,98 @@ def test_producer_consumer(event_root):
     assert {f["status"] for f in view._Ctx(view.Model(now=0, state=fixture)).flags} == {"correct", "incorrect", "held"}
 
 
+OWNER_WORDS = re.compile(r"mythos|opus|cyber", re.I)  # never on the page (the owner's rule)
+
+
+def hidden_names(blob: str, lane_ids) -> list[str]:
+    """Each internal lane id (one that is not its own display name) or owner-forbidden word found in ``blob``."""
+    return sorted({*(i for i in lane_ids if re.search(rf"(?<![\w.-]){re.escape(i)}(?![\w.-])", blob)),
+                   *(w.lower() for w in OWNER_WORDS.findall(blob))})
+
+
+def test_the_page_shows_display_names_never_lane_ids(event_root):
+    """Rows, tiles, chips, the feed and the details carry each lane's display name; lanes whose ids hold the
+    owner's forbidden words never show by id. The revealed flag value (/api/flag) is the one route not scanned."""
+    store = event_root
+    store.add_challenge("pwn-1", category="pwn", name="Pwn 1")
+    store.add_challenge("misc-1", category="misc", name="Misc 1")
+    lanes = store.settings.lanes
+    hidden = [i for i in lanes if i != store.settings.display(i)]
+    assert {"mythos-medium", "mythos-xhigh", "sol-cyber-high-fast"} <= set(hidden)
+    now = time.time()
+    store.append_flag({"flag_id": "F1", "challenge": "rev-1", "attempt_id": "a1", "status": "correct",
+                       "value": CANARY, "decided_at": now - 100, "at": now - 100})
+    for seq, lane in enumerate(("mythos-medium", "sol-cyber-high-fast", "mythos-xhigh", None)):
+        store.log_event("attempt_started", challenge="web-1", lane=lane, text=f"attempt {seq} on {lane}")
+    store.log_event("failover", challenge="web-1", lane="sol-cyber-high-fast",
+                    text="refused on mythos-medium; starting sol-cyber-high-fast")
+    store.write_snapshot(runtime(**{
+        "web-1": {"state": "running", "attempt_id": CLAUDE_ID, "lane": "mythos-medium", "attempt_n": 2,
+                  "attempt_started_at": now - 30, "last_activity_at": now - 400, "eligible": True},
+        "rev-1": {"lane": "sol-cyber-high-fast", "attempt_n": 1, "turns": 1},
+        "pwn-1": {"state": "needs_owner", "lane": "mythos-xhigh", "attempt_n": 1, "turns": 1, "last_end": "error"},
+        "misc-1": {"state": "idle", "lane": "sol-cyber-xhigh-fast", "attempt_n": 1, "turns": 1}}))
+    state_json = (store.root / "state.json").read_text()
+    assert set(hidden_names(state_json, hidden)) >= {"mythos-medium", "mythos"}  # the ids are in the file
+    c = Collector(event="ev")
+    for cid in ("web-1", "rev-1", "pwn-1", "misc-1"):
+        c.want(cid)
+    c.cycle()
+    v = json.loads(c.snapshot.view)
+    assert the_row(v)["lane"] == "cc1-medium" and the_row(v)["lane_short"] == "cc1"
+    assert json.loads(c.snapshot.details["rev-1"])["row"]["reason"] == "solved on sol-high-fast"
+    assert [e["lane"] for e in v["feed"][:5]] == ["sol-high-fast", None, "cc1-xhigh", "sol-high-fast", "cc1-medium"]
+    assert any(t["lane"] == "cc1" for t in v["strip"]) and v["board"]["solved"][0]["lane"] == "sol-high-fast"
+    blob = (c.snapshot.view + b"".join(c.snapshot.details.values())).decode()
+    assert len(c.snapshot.details) == 4 and hidden_names(blob, hidden) == []
+    bare = json.loads(state_json)  # an older state.json: no lane_display in the rows, only the lanes table
+    for row_ in bare["challenges"]:
+        row_.pop("lane_display", None)
+    web = next(x for x in bare["challenges"] if x["id"] == "web-1")
+    assert view.build_row(view._Ctx(view.Model(now=now, state=bare)), web)["lane"] == "cc1-medium"
+    bare.pop("lanes")  # nothing names the lane: the row shows none rather than its id
+    assert view.build_row(view._Ctx(view.Model(now=now, state=bare)), web)["lane"] is None
+
+
+DEMO_RUN = """
+const demo = require(process.argv[1]);
+(async () => {
+  const out = [];
+  for (const kind of process.argv.slice(2)) {
+    let now = 1800000000;
+    const src = demo.create(kind, { clock: () => now });
+    for (let t = 0; t < (kind === 'normal' ? 2 * demo.LOOP_S : 1); t++, now += 1) {
+      const v = await src.view();
+      out.push(v);
+      for (const id of new Set([...v.board.rows, ...v.board.new, ...v.board.solved].map(r => r.id)))
+        out.push(await src.challenge(id));  // not src.flag(id): a revealed flag value is the one exception
+    }
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def test_the_demo_scenes_show_no_lane_id_or_forbidden_word():
+    """Every view and detail the demo script answers, through two loops of the scripted event and each still scene."""
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is needed to run the demo script")
+        pytest.skip("node is not installed")
+    source = (page.STATIC_DIR / "demo.js").read_text()
+    kinds = ["normal", "hostile", *re.findall(r"(\w+): \[\d+, \d+, \d+\]", source.split("const SCENES = ")[1].split(";")[0]),
+             *re.findall(r"(\w+): \d+", source.split("const TILE_SCENES = ")[1].split(";")[0])]
+    assert {"rows10", "mix8", "mix5", "tiles1", "tiles2", "tiles4"} <= set(kinds)
+    done = subprocess.run([node, "-e", DEMO_RUN, str(page.STATIC_DIR / "demo.js"), *kinds], capture_output=True,
+                          text=True, timeout=120, check=True)
+    answers = json.loads(done.stdout)
+    assert len(answers) > 2 * 160 and any(e["lane"] for a in answers for e in a.get("feed") or [])
+    from sapper.htb import config
+    settings = config.load(config.HTB_FILE, {})
+    assert hidden_names(done.stdout, [i for i in settings.lanes if i != settings.display(i)]) == []
+
+
 def test_cli_has_the_page_command(monkeypatch):
     seen = {}
     monkeypatch.setattr(page, "main", lambda **kwargs: seen.update(kwargs) or 0)

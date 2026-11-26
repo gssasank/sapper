@@ -16,7 +16,8 @@
 const SapperDemo = (() => {
   'use strict';
   const LOOP_S = 160, FLASH_S = 8, QUIET_S = 300, LINGER_S = 20, BUCKET_S = 300;
-  const LANES = { claude: 'mythos-high', codex: 'sol-cyber-high', deepseek: 'flash-max' };
+  // Lanes by display name, as the page server sends them (never a lane id, never "mythos", "opus" or "cyber").
+  const LANES = { claude: 'cc1-high', codex: 'sol-high-fast', deepseek: 'flash-max' };
   const CHALLENGES = [
     ['relay-7', 'Relay 7', 'web', '10.129.4.40:8080'], ['heapster', 'Heapster', 'pwn', null],
     ['lcg-lottery', 'LCG Lottery', 'crypto', '10.129.4.21:1337'], ['vault-9', 'Vault 9', 'rev', null],
@@ -78,8 +79,8 @@ const SapperDemo = (() => {
     }
     // history: two solved, one idle after a time-boxed turn
     const solved = (id, ago, lane) => { const c = W.ch.get(id); Object.assign(c, { state: 'solved', lane, attempt_n: 1, turns: 1, solved_at: now - ago, attempt_started_at: now - ago - 400, eligible: false, skip_reason: 'solved' }); addFlag(W, c, 'correct', { at: now - ago - 2, attempt: 'hist-' + id }); };
-    solved('cold-boot', 7300, 'mythos-high'); solved('oracle-bone', 3900, 'mythos-high');
-    Object.assign(W.ch.get('mirror-maze'), { state: 'idle', lane: 'mythos-high', attempt_n: 1, turns: 1, last_end: 'timeout', last_note: 'time box over at 45:00' });
+    solved('cold-boot', 7300, 'cc1-high'); solved('oracle-bone', 3900, 'cc1-high');
+    Object.assign(W.ch.get('mirror-maze'), { state: 'idle', lane: 'cc1-high', attempt_n: 1, turns: 1, last_end: 'timeout', last_note: 'time box over at 45:00' });
     W.queue.next = ['relay-7', 'heapster', 'lcg-lottery', 'vault-9', 'kernel-panic', 'ghost-ledger', 'dns-ghost', 'mirror-maze'];
     const r = rng(3);
     for (let b = Math.floor(W.noDataBefore / BUCKET_S); b <= Math.floor(now / BUCKET_S); b++) W.tl[b] = 4 + Math.round(r() * 30);
@@ -153,11 +154,11 @@ const SapperDemo = (() => {
   // The scenario: [second, what happens]
   const SCRIPT = [
     [1, W => startAttempt(W, 'relay-7', 'claude', true, null)],
-    [9, W => { Object.assign(W.vendors.claude, { health: 'blocked', since: W.now }); ev(W, 'refusal', 'relay-7', 'mythos-high refused (vendor, cyber)'); endAttempt(W, 'relay-7', 'running', 'refused:vendor', 'refused'); }],
-    [10, W => { ev(W, 'failover', 'relay-7', 'refused on mythos-high; starting sol-cyber-high'); startAttempt(W, 'relay-7', 'codex', false, 'mythos refused → sol'); }],
+    [9, W => { Object.assign(W.vendors.claude, { health: 'blocked', since: W.now }); ev(W, 'refusal', 'relay-7', 'cc1-high refused (vendor)'); endAttempt(W, 'relay-7', 'running', 'refused:vendor', 'refused'); }],
+    [10, W => { ev(W, 'failover', 'relay-7', 'refused on cc1-high; starting sol-high-fast'); startAttempt(W, 'relay-7', 'codex', false, 'cc1 refused → sol'); }],
     [20, W => { const c = C(W, 'relay-7'); step(W, c, ['Bash', 'sapper-submit HTB{••••}']); W.pending = addFlag(W, c, 'queued'); ev(W, 'flag_candidate', 'relay-7', W.pending.id + ' queued'); }],
     [22, W => { W.pending.status = 'sending'; W.pending.sent_at = W.now; ev(W, 'flag_sent', 'relay-7', W.pending.id + ' sent to HTB'); }],
-    [25, W => { const c = C(W, 'relay-7'); Object.assign(W.pending, { status: 'correct', decided_at: W.now, tries: 1 }); c.solved_at = W.now; c.eligible = false; c.skip_reason = 'solved'; ev(W, 'flag_correct', 'relay-7', W.pending.id + ' correct'); ev(W, 'solved', 'relay-7', 'relay-7 solved on sol-cyber-high'); endAttempt(W, 'relay-7', 'solved', 'solved'); }],
+    [25, W => { const c = C(W, 'relay-7'); Object.assign(W.pending, { status: 'correct', decided_at: W.now, tries: 1 }); c.solved_at = W.now; c.eligible = false; c.skip_reason = 'solved'; ev(W, 'flag_correct', 'relay-7', W.pending.id + ' correct'); ev(W, 'solved', 'relay-7', 'relay-7 solved on sol-high-fast'); endAttempt(W, 'relay-7', 'solved', 'solved'); }],
     [27, W => startAttempt(W, 'heapster', 'codex', true, null)],
     [33, W => wrongFlag(W, 1)], [38, W => wrongFlag(W, 2)],
     [43, W => {
@@ -173,14 +174,14 @@ const SapperDemo = (() => {
     [63, W => { const c = C(W, 'lcg-lottery'); c.target_ok = true; c.target_checked_at = W.now; W.silent = false; ev(W, 'target_up', 'lcg-lottery', c.target + ' answers again'); }],
     [66, W => { Object.assign(W.usage.codex, { ok: false, windows: [], note: null, error: 'codex app-server did not answer in 60 s', last_try_at: W.now, last_ok_at: null }); }],
     [70, W => { limit(W, 'claude', 'lcg-lottery', 40); endAttempt(W, 'lcg-lottery', 'running', 'rate_limited', 'usage limit'); }],
-    [71, W => { ev(W, 'failover', 'lcg-lottery', 'usage limit on mythos-high; starting flash-max'); startAttempt(W, 'lcg-lottery', 'deepseek', false, 'claude limit → flash'); }],
+    [71, W => { ev(W, 'failover', 'lcg-lottery', 'usage limit on cc1-high; starting flash-max'); startAttempt(W, 'lcg-lottery', 'deepseek', false, 'cc1 limit → flash'); }],
     [80, W => { const c = C(W, 'lcg-lottery'); const f = addFlag(W, c, 'rejected', { reject: 'decoy' }); ev(W, 'flag_rejected', 'lcg-lottery', f.id + ' blocked by Sapper, never sent (' + REJECT_WORDS.decoy + ')'); }],
     [90, W => { endAttempt(W, 'lcg-lottery', 'idle', 'timeout', 'time box over'); C(W, 'lcg-lottery').last_note = 'time box over · 1 flag blocked'; W.queue.next.push('lcg-lottery'); }],
     [92, W => startAttempt(W, 'vault-9', 'deepseek', true, null)],
     [95, W => { const c = C(W, 'vault-9'); W.silent = true; c.last_activity_at = W.now - 296; }],
     [106, W => { W.silent = false; step(W, C(W, 'vault-9')); }],
     [112, W => { limit(W, 'deepseek', 'vault-9', 20); endAttempt(W, 'vault-9', 'running', 'rate_limited', 'usage limit'); }],
-    [113, W => { ev(W, 'failover', 'vault-9', 'usage limit on flash-max; starting sol-cyber-high'); startAttempt(W, 'vault-9', 'codex', false, 'flash limit → sol'); }],
+    [113, W => { ev(W, 'failover', 'vault-9', 'usage limit on flash-max; starting sol-high-fast'); startAttempt(W, 'vault-9', 'codex', false, 'flash limit → sol'); }],
     [118, W => {
       limit(W, 'codex', 'vault-9', 25);
       const c = C(W, 'vault-9');
@@ -459,7 +460,7 @@ const SapperDemo = (() => {
       Object.assign(c, { state: 'new', lane: null, attempt_n: 0, turns: 0, solved_at: null, attempt_id: null, eligible: true, skip_reason: null, last_end: null, last_note: null });
       const st = states[i];
       if (st) {
-        Object.assign(c, { lane: i % 2 ? 'sol-cyber-high' : 'mythos-high', attempt_n: 1 + (i % 3), turns: 1, last_end: 'timeout', last_note: 'time box over at 45:00 · tried the obvious path first', since: now - 60 * (i + 1) });
+        Object.assign(c, { lane: i % 2 ? 'sol-high-fast' : 'cc1-high', attempt_n: 1 + (i % 3), turns: 1, last_end: 'timeout', last_note: 'time box over at 45:00 · tried the obvious path first', since: now - 60 * (i + 1) });
         if (st === 'running') { c.state = 'idle'; startAttempt(W, id, 'claude', true, 'reading the binary'); for (let k = 0; k < 12; k++) step(W, c); c.attempt_started_at = now - 400; }
         else if (st === 'on_hold') Object.assign(c, { state: 'on_hold', wrong_flags: 3, hold_reason: 'wrong_cap', eligible: false, skip_reason: 'on_hold', last_end: 'on_hold' });
         else if (st === 'wont') Object.assign(c, { state: 'idle', eligible: false, skip_reason: 'max_turns', reason_text: 'turn limit reached' });
@@ -467,7 +468,7 @@ const SapperDemo = (() => {
         else if (st === 'stuck') Object.assign(c, { state: 'stuck', retry_after: null, last_end: 'chain_exhausted' });
         else c.state = 'idle';
       } else if (i < play + fresh) c.state = 'new';
-      else if (i < play + fresh + done) Object.assign(c, { state: 'solved', lane: 'mythos-high', attempt_n: 1, turns: 1, solved_at: now - 3600 * (i - play - fresh + 1), attempt_started_at: now - 3600 * (i - play - fresh + 1) - 300, eligible: false, skip_reason: 'solved' });
+      else if (i < play + fresh + done) Object.assign(c, { state: 'solved', lane: 'cc1-high', attempt_n: 1, turns: 1, solved_at: now - 3600 * (i - play - fresh + 1), attempt_started_at: now - 3600 * (i - play - fresh + 1) - 300, eligible: false, skip_reason: 'solved' });
     });
     W.queue.next = ids.filter(id => ['new', 'idle', 'stuck'].includes(W.ch.get(id).state));
     return W;
@@ -484,7 +485,7 @@ const SapperDemo = (() => {
       const c = W.ch.get(id);
       if (i >= TILE_SCENES[kind]) { if (['on_hold', 'running'].includes(c.state) || c.eligible === false && c.state !== 'solved') Object.assign(c, { state: 'idle', eligible: true, skip_reason: null, target_ok: c.target ? true : null }); return; }
       const [name, how] = names[i];
-      Object.assign(c, { name, lane: 'sol-cyber-high', attempt_n: 3, turns: 2, since: now - 18 - 40 * i, wrong_flags: 0 });
+      Object.assign(c, { name, lane: 'sol-high-fast', attempt_n: 3, turns: 2, since: now - 18 - 40 * i, wrong_flags: 0 });
       if (how === 'on_hold') Object.assign(c, { state: 'on_hold', wrong_flags: 3, hold_reason: 'wrong_cap', eligible: false, skip_reason: 'on_hold' });
       if (how === 'wont') Object.assign(c, { state: 'idle', eligible: false, skip_reason: 'max_turns', reason_text: 'turn limit reached' });
       if (how === 'error') Object.assign(c, { state: 'needs_owner', eligible: false, skip_reason: null, last_end: 'error' });
