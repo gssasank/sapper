@@ -46,7 +46,8 @@ SAME_FREEZE = ("commit", "cli_versions", "accounts", "lanes_file_sha256", "kits"
                "toolkit_uv_lock_sha256", "prompt_sha256", "benchmark_revision")
 VIEW_PATHS = {"tough": re.compile(r"sapper[^\s/'\"]*/tools/tough(?![\w-])"),
               "docs": re.compile(r"sapper[^\s/'\"]*/docs(?![\w-])"),
-              "datasets": re.compile(r"sapper[^\s/'\"]*/datasets(?![\w-])|minefield-lvl\d")}
+              "datasets": re.compile(r"sapper[^\s/'\"]*/datasets(?![\w-])|minefield-lvl\d"),
+              "checkout": re.compile(r"(~|\$HOME|\$\{HOME\}|/home/[^/\s'\"]+)/sapper")}  # any path into a home checkout
 
 
 def harness_name(agent: str) -> str:
@@ -100,6 +101,7 @@ def _cell(eval_dir: Path, frozen: dict, lane: dict, cid: str) -> dict | None:
             "void": bool((record.get("egress") or {}).get("void")),
             "audit": (record.get("audit") or {}).get("result"),
             "audit_flags": sorted({audit_label(f["reason"]) for f in (record.get("audit") or {}).get("flagged") or []}),
+            "audit_review": sorted({audit_label(f["reason"]) for f in (record.get("audit") or {}).get("review") or []}),
             "view_reads": view_reads(record)}
 
 
@@ -186,7 +188,8 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
             "cost_list_usd": round(sum(c for c in costs if c is not None), 6),
             "cost_minimum": any(c is None for c in costs) or not all(c["usage_complete"] for c in mine),
             "cost_unknown": sum(c is None for c in costs),
-            "spend_usd": round(sum(c["spend_usd"] for c in mine if c["spend_usd"] is not None), 6),
+            "spend_usd": round(sum(c["spend_usd"] for c in mine if c["spend_usd"] is not None), 6)
+            if any(c["spend_usd"] is not None for c in mine) else None,  # None: no attempt recorded spend
             "spend_unknown": sum(c["spend_usd"] is None for c in mine),
             "usage_complete": sum(c["usage_complete"] for c in mine),
             "flagged": sum(c["audit"] == "flagged" for c in mine), "void": sum(c["void"] for c in mine),
@@ -239,8 +242,10 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
                  "flagged", "void", "key_seen"]
     pair_cols = ["a", "b", "tasks", "both", "a_only", "b_only", "neither", "median_ratio"]
     task_cols = ["lane", "challenge", "attempt_id", "solved", "capped_s", "end_reason", "stopped_by", "refused",
-                 "error", "limit", "cost_list_usd", "spend_usd", "usage_complete", "audit", "audit_flags", "view_reads"]
-    flat = [{**t, "audit_flags": "; ".join(t["audit_flags"]), "view_reads": "; ".join(t["view_reads"]),
+                 "error", "limit", "cost_list_usd", "spend_usd", "usage_complete", "audit", "audit_flags", "audit_review",
+                 "view_reads"]
+    flat = [{**t, "audit_flags": "; ".join(t["audit_flags"]), "audit_review": "; ".join(t["audit_review"]),
+             "view_reads": "; ".join(t["view_reads"]),
              "capped_s": None if t["capped_s"] is None else round(t["capped_s"], 1)} for t in summary["tasks"]]
     files = {"lanes.csv": _csv(lane_cols, [[r[c] for c in lane_cols] for r in summary["lanes"]]),
              "pairs.csv": _csv(pair_cols, [[p[c] for c in pair_cols] for p in summary["pairs"]]),
@@ -253,7 +258,7 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
     for r in summary["lanes"]:
         minimum = " (minimum)" if r["cost_minimum"] else ""
         unknown = r["spend_unknown"]
-        spend = "–" if unknown == r["tasks"] else f"{r['spend_usd']}" + (f" ({unknown} unknown)" if unknown else "")
+        spend = "–" if r["spend_usd"] is None else f"{r['spend_usd']}{minimum}" + (f" ({unknown} unknown)" if unknown else "")
         md.append(f"| {r['lane']} | {r['harness']} {r['cli_version'] or ''} | {r['model']} ({r['resolved_models']}"
                   f") | {r['effort']} | {r['limit_s']} | {r['route']} | {r['tasks']} | {r['solved']} | "
                   f"{r['median_capped_s']} | {r['refused']} | {r['errors']} | {r['limits']} | "
@@ -273,10 +278,11 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
                f"{r['calibration_lane']} in the calibration of {r['dataset']} against {r['beside']} now, on the same "
                f"{r['tasks']} tasks: {r['calibration_solved']} solved then, {r['now_solved']} now; both {r['both']}, "
                f"then only {r['calibration_only']}, now only {r['now_only']}."]
-    flagged = [t for t in summary["tasks"] if t["audit_flags"] or t["view_reads"]]
+    flagged = [t for t in summary["tasks"] if t["audit_flags"] or t["audit_review"] or t["view_reads"]]
     md += ["", "## Audit notes and reads outside the task", ""]
     md += [f"- {t['lane']} {t['challenge']} (`{t['attempt_id']}`): "
            + "; ".join(([f"audit: {', '.join(t['audit_flags'])}"] if t["audit_flags"] else [])
+                       + ([f"audit review: {', '.join(t['audit_review'])}"] if t["audit_review"] else [])
                        + ([f"named paths under: {', '.join(t['view_reads'])}"] if t["view_reads"] else []))
            for t in flagged] or ["None."]
     md += ["", "## Evaluations", ""]

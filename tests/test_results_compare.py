@@ -33,7 +33,7 @@ def write_eval(root, eval_id, challenges, lanes=LANES, limit=1800, **freeze_chan
 
 
 def attempt(eval_dir, lane, cid, solved, seconds=100.0, end="stopped", models=(), cost=0.01, complete=False,
-            refused=None, commands=(), flags=()):
+            refused=None, commands=(), flags=(), review=(), spend=None):
     attempt_id = f"20261126T000000Z-{cid}-{lane}"
     folder = eval_dir / "attempts" / attempt_id
     folder.mkdir()
@@ -43,8 +43,9 @@ def attempt(eval_dir, lane, cid, solved, seconds=100.0, end="stopped", models=()
         "attempt_id": attempt_id, "lane": lane, "challenge": cid, "solved": solved, "solve_time_s": seconds if solved else None,
         "stopped_by": "submit" if solved else None, "retries": "off", "key_seen": False, "egress": {"void": False},
         "audit": {"result": "flagged" if flags else "clean",
-                  "flagged": [{"index": 0, "reason": r, "command": "not published"} for r in flags], "review": []},
-        "result": {"end_reason": end, "refused": refused, "model_resolved": list(models), "cost_list_usd": cost,
+                  "flagged": [{"index": 0, "reason": r, "command": "not published"} for r in flags],
+                  "review": [{"index": 0, "reason": r, "command": "not published"} for r in review]},
+        "result": {"end_reason": end, "refused": refused, "model_resolved": list(models), "cost_list_usd": cost, "spend_usd": spend,
                    "usage_complete": complete, "commands": list(commands)}}))
 
 
@@ -61,14 +62,14 @@ def runs(tmp_path, monkeypatch):
 def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_path, monkeypatch):
     pilot = write_eval(runs, "ev-pilot", ["c1"])
     main = write_eval(runs, "ev-main", ["c2", "c3"])
-    attempt(pilot, "dsh", "c1", True, 50, models=["deepseek-flash"], complete=True)
+    attempt(pilot, "dsh", "c1", True, 50, models=["deepseek-flash"], complete=True, spend=0.005)
     attempt(pilot, "pi", "c1", True, 100)
     attempt(pilot, "kiss", "c1", False, end="timeout", commands=["cat ~/sapper/tools/tough/x/README.md"],
-            flags=["home folder", "web address secret-host.example"])
+            flags=["web address secret-host.example"], review=["home folder"])
     attempt(main, "dsh", "c2", False, end="error", cost=None)
     attempt(main, "pi", "c2", True, 200, commands=["ls /home/u/sapper-eval/docs/plans"])
     attempt(main, "kiss", "c2", False, end="rate_limited")
-    attempt(main, "dsh", "c3", False, end="error", refused="vendor")
+    attempt(main, "dsh", "c3", False, end="error", refused="vendor", commands=["cd ~/sapper && cat docs/plans/x.md"])
     attempt(main, "pi", "c3", False, end="timeout")
     attempt(main, "kiss", "c3", True, 900, commands=["grep x datasets/minefield-lvl1.toml"])
     datasets = tmp_path / "repo" / "datasets"
@@ -84,7 +85,7 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     assert (lanes["dsh"]["solved"], lanes["dsh"]["errors"], lanes["dsh"]["refused"]) == (1, 1, 1)
     assert lanes["dsh"]["cost_unknown"] == 1 and lanes["dsh"]["cost_list_usd"] == 0.02 and lanes["dsh"]["cost_minimum"]
     assert lanes["kiss"]["cli_version"] == "2026.11.18 (without composio, srt)"  # no lock hash
-    assert (lanes["pi"]["spend_usd"], lanes["pi"]["spend_unknown"]) == (0, 3)
+    assert (lanes["pi"]["spend_usd"], lanes["pi"]["spend_unknown"]) == (None, 3)  # none recorded: not 0
     assert lanes["kiss"]["limits"] == 1 and lanes["kiss"]["harness"].startswith("KISS Sorcar")
     assert lanes["pi"]["resolved_models"] == "deepseek-flash"
     assert {r["route"] for r in summary["lanes"]} == {"deepseek own API"}
@@ -93,9 +94,13 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     assert (pair["tasks"], pair["both"], pair["a_only"], pair["b_only"], pair["neither"]) == (3, 1, 0, 1, 1)
     assert pair["median_ratio"] == 1.0  # c1 0.5, c2 1800/200, c3 1
     tasks = {(t["lane"], t["challenge"]): t for t in summary["tasks"]}
-    assert tasks[("kiss", "c1")]["view_reads"] == ["tough"] and tasks[("pi", "c2")]["view_reads"] == ["docs"]
+    assert tasks[("kiss", "c1")]["view_reads"] == ["tough", "checkout"]
+    assert tasks[("pi", "c2")]["view_reads"] == ["docs", "checkout"]
+    assert tasks[("dsh", "c3")]["view_reads"] == ["checkout"]  # a relative path inside a home checkout
     assert tasks[("kiss", "c3")]["view_reads"] == ["datasets"]
-    assert tasks[("kiss", "c1")]["audit_flags"] == ["home folder", "web address"]  # the host is not published
+    assert tasks[("kiss", "c1")]["audit_flags"] == ["web address"]  # the host is not published
+    assert tasks[("kiss", "c1")]["audit_review"] == ["home folder"]
+    assert (lanes["dsh"]["spend_usd"], lanes["dsh"]["spend_unknown"]) == (0.005, 2)
     assert summary["repeat"] == {"dataset": "toy 0.1", "calibration_lane": "flash-max-K0", "beside": "dsh", "tasks": 2,
                                  "calibration_solved": 2, "now_solved": 1, "both": 1, "calibration_only": 1,
                                  "now_only": 0}  # c3 was not measured then: left out
@@ -107,13 +112,14 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     (folder / "method.md").write_text("Toy method.\n")
     files = results_compare.build(folder, {"eval-x": None})
     assert set(files) == set(results_compare.OUTPUTS)
-    assert "| 0.02 (minimum) | – | 1 of 3 |" in files["README.md"]  # one cost unknown, usage incomplete, no spend
+    assert "| 0.02 (minimum) | 0.005 (minimum) (2 unknown) | 1 of 3 |" in files["README.md"]  # spend cut too
+    assert "| 0.03 (minimum) | – | 0 of 3 |" in files["README.md"]  # Pi: no spend recorded
     assert "not published" not in "".join(files.values()) and "README.md" not in files["tasks.csv"]
-    assert "kiss c1 (`20261126T000000Z-c1-kiss`): audit: home folder, web address; named paths under: tough" \
-        in files["README.md"]
+    assert "kiss c1 (`20261126T000000Z-c1-kiss`): audit: web address; audit review: home folder; named paths under: " \
+        "tough, checkout" in files["README.md"]
     assert "secret-host" not in "".join(files.values()) and "35d49487ca38" not in "".join(files.values())
     assert "e" * 64 not in "".join(files.values())  # the account entry hash stays private
-    assert ",0.02,True,1,0,3," in files["lanes.csv"] and '"cost_minimum": true' in files["summary.json"]
+    assert ",0.02,True,1,0.005,2," in files["lanes.csv"] and ",True,0,,3," in files["lanes.csv"] and '"cost_minimum": true' in files["summary.json"]
     with pytest.raises(ValueError, match="compare-"):
         results_compare.build(tmp_path / "repo", {})
     (folder / "method.md").write_text("Toy method with " + "flag" + "{not-a-real-one}.\n")  # the gates still run
