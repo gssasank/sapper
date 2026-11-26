@@ -325,3 +325,71 @@ def test_a_fake_agent_in_an_evaluation_view(data_dir, checker, outside_tmp, monk
     assert out['ls -A "$HOME/.t3"']["text"].split() == []
     assert out["ls -A /mnt"]["text"].split() in ([], ["wsl"])
     assert record["solved"] is True and [c["correct"] for c in checker.log] == [False, True]
+
+
+# ---------------------------------------------------------------- paths an adapter hides (Plan 017, PR A)
+
+def test_hide_argv_and_its_place(tmp_path, monkeypatch):
+    fake_home(tmp_path, monkeypatch)
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")
+    folder, program, missing = tmp_path / "login", tmp_path / "bin" / "prog", tmp_path / "nowhere" / "prog"
+    folder.mkdir()
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\necho ran\n")
+    spec = spec_in(tmp_path / "data")
+    argv = sandbox.wrap(spec, read_only=(Path("/opt/runtime"),), hide=(folder, program, missing))
+    work = str(spec.workdir)
+    assert sandbox.hidden((folder, program, missing)) == ["--tmpfs", str(folder), "--ro-bind", "/dev/null", str(program)]
+    at = index_of(argv, "--tmpfs", str(folder))
+    assert index_of(argv, "--unsetenv", "WSL_INTEROP") < at < index_of(argv, "--ro-bind", "/dev/null", str(program)) \
+        < index_of(argv, "--bind", work, work) < index_of(argv, "--ro-bind", "/opt/runtime", "/opt/runtime")
+    assert str(missing) not in argv and not missing.parent.exists()  # skipped: nothing created on the host
+    unhidden = without(without(argv, "--tmpfs", str(folder)), "--ro-bind", "/dev/null", str(program))
+    assert sandbox.wrap(spec, read_only=(Path("/opt/runtime"),)) == unhidden  # nothing else changes
+
+
+class HidingAdapter:
+    """A throwaway adapter that hides a login folder named by ``CODEX_HOME`` and a program's real file, then runs
+    a probe in its view."""
+    name = "hider"
+
+    def __init__(self, program: Path, probe: str):
+        self.program, self.probe = program, probe
+
+    def run(self, spec: AttemptSpec, stop) -> subprocess.CompletedProcess:
+        hide = (Path(os.environ["CODEX_HOME"]), Path(os.path.realpath(self.program)), Path("/no/such/login"))
+        return subprocess.run(sandbox.wrap(spec, hide=hide) + ["bash", "-c", self.probe], capture_output=True,
+                              text=True, timeout=60)
+
+
+@needs_bwrap
+def test_a_hidden_program_and_login_folder_inside_the_view(tmp_path, monkeypatch, outside_tmp):
+    fake_home(outside_tmp, monkeypatch)
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    real = outside_tmp / "versions" / "9.9.9"  # a program reached through a link, as ~/.local/bin/claude is
+    real.parent.mkdir()
+    real.write_text("#!/bin/sh\necho ran\n")
+    real.chmod(0o755)
+    link = outside_tmp / "bin" / "prog"
+    link.parent.mkdir()
+    link.symlink_to(real)
+    login = outside_tmp / "elsewhere-codex"
+    login.mkdir()
+    (login / "auth.json").write_text("{}\n")  # a stand-in, not a login
+    monkeypatch.setenv("CODEX_HOME", str(login))
+    probe = f"""
+        {real} || echo real-rc=$?
+        {link} || echo link-rc=$?
+        PATH={link.parent}:$PATH prog || echo path-rc=$?
+        echo login=$(ls -A {login} | wc -l)
+        test -e /no/such/login && echo missing=there || echo missing=absent
+    """
+    assert subprocess.run(["bash", "-c", probe], capture_output=True, text=True).stdout.count("ran") == 3  # outside
+    out = HidingAdapter(link, probe).run(spec_in(tmp_path / "data"), None)
+    assert out.returncode == 0, out.stderr
+    assert "ran" not in out.stdout
+    got = dict(line.split("=", 1) for line in out.stdout.split())
+    assert got["real-rc"] == got["link-rc"] == got["path-rc"] == "126"  # /dev/null: found but cannot start
+    assert got["login"] == "0" and got["missing"] == "absent"
+    assert (login / "auth.json").is_file() and real.read_text().startswith("#!") and not Path("/no/such").exists()

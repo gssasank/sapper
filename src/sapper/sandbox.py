@@ -26,6 +26,9 @@ the toolkit, the network), except:
   ``~/.t3``. An evaluation attempt does not need it: its kit and DeepSeek's runtime have their own binds;
 - the set's check-token file (``spec.check_token``, the only file ``sapper-submit`` reads in
   ``~/.config/sapper``) shown again read-only, on an attempt graded by the checker;
+- what the adapter asks to hide (``hide``, Plan 017): a folder shown empty, any other file replaced by ``/dev/null``
+  (a program there no longer starts, also by its absolute path), and a path that does not exist skipped (nothing is
+  created on the host);
 - the declared accounts' folder (``paths.accounts_dir()``, resolved; usually inside ``~/.config/sapper``) hidden
   last, after every bind, so nothing above can show it again;
 - on an attempt on a declared account (``sapper.accounts``), every variable whose name holds KEY, TOKEN,
@@ -86,17 +89,31 @@ def masks() -> list[str]:
     return argv + ["--unsetenv", "WSL_INTEROP"]
 
 
+def hidden(paths: tuple[Path, ...]) -> list[str]:
+    """The ``bwrap`` options that hide ``paths``: a folder by an empty tmpfs, any other existing file by ``/dev/null``;
+    a path that does not exist is skipped, so bwrap creates nothing on the host for it."""
+    argv: list[str] = []
+    for path in paths:
+        if path.is_dir():
+            argv += ["--tmpfs", str(path)]
+        elif path.exists():
+            argv += ["--ro-bind", "/dev/null", str(path)]
+    return argv
+
+
 def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Path, ...] = (),
-         data: tuple[tuple[int, str], ...] = ()) -> list[str]:
+         data: tuple[tuple[int, str], ...] = (), hide: tuple[Path, ...] = ()) -> list[str]:
     """The ``bwrap`` argv to put in front of a vendor CLI's argv.
 
     ``read_only``: extra paths the CLI needs from inside the data folder (DeepSeek's
     runtime, which lives in the frozen code's environment), shown read-only.
     ``private``: folders shown empty and writable, discarded afterwards (Codex's sessions
     folder when its subagents are on: this attempt's session, and no earlier one).
+    ``hide``: paths this harness must not reach (``hidden``: folders shown empty, files replaced by ``/dev/null``,
+    missing paths skipped), applied with the masks, before the work, run and read-only binds.
     A tool-study attempt's kit (``spec.kit.read_only``: the kit folder, sapper's call recorders)
     is shown read-only too: under a frozen evaluation it lives inside the data folder.
-    Every attempt gets ``masks``, then (Hack The Box only) the checkout read-only, then its check-token file
+    Every attempt gets ``masks`` and ``hide``, then (Hack The Box only) the checkout read-only, then its check-token file
     (``spec.check_token``) read-only, before the work and run binds.
     """
     bwrap = bwrap_path()
@@ -108,7 +125,7 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
     argv = [bwrap, "--dev-bind", "/", "/",
             "--unshare-pid", "--proc", "/proc",
             "--bind", str(tmp), "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
-            "--tmpfs", str(paths.data_dir())] + masks()
+            "--tmpfs", str(paths.data_dir())] + masks() + hidden(hide)
     repo = checkout()
     if repo is not None and is_htb_run(run_dir):
         argv += ["--ro-bind", str(repo), str(repo)]
