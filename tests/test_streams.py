@@ -328,4 +328,12 @@ def test_the_slot_is_frozen_and_only_for_a_new_evaluation(data_dir, two_accounts
         evaluate.main(set_name="test", lanes=long, eval_id="ev-long", challenges=["toy"], time_limit_s=60,
                       lanes_file=lanes_file, account_slot=1)
     assert not (tmp_path / "ev-long" / "eval.json").exists()
+    lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\naccount = "acc-a"\n')
+    assert evaluate.main(set_name="test", lanes="a", eval_id="ev-empty", challenges=[], time_limit_s=60,
+                         lanes_file=lanes_file, account_slot=1) == 0  # no task: frozen as before, no length check
+    followup = {"lanes": {"a": ["toy"]}}  # a follow-up checks only its own lanes' tasks
+    (tmp_path / "ev-f").mkdir()
+    frozen = evaluate.create(tmp_path / "ev-f", set_name="test", eval_id="ev-f", challenges=["toy", "x" * 120],
+                             time_limit_s=60, lanes_file=lanes_file, followup=followup, account_slot=1)
+    assert frozen["account_slot"] == 1
     assert not (tmp_path / "ev-builtin" / "eval.json").exists()

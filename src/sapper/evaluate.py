@@ -1055,7 +1055,8 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     if account_slot:
         if not any(accounts.for_lane(lane).entry_sha256 for lane in lanes.values()):
             raise ValueError("--account-slot is for lanes on a declared account; these lanes take no account lock")
-        longest = max(len(f"s{account_slot}-" + new_attempt_id(cid, name)) for cid in challenges for name in lanes)
+        scheduled = [(cid, name) for name in lanes for cid in (followup["lanes"][name] if followup else challenges)]
+        longest = max((len(f"s{account_slot}-" + new_attempt_id(cid, name)) for cid, name in scheduled), default=0)
         if longest > CHECKER_ID_MAX:
             raise ValueError(f"with --account-slot, an attempt id would be {longest} characters; the checker takes "
                              f"{CHECKER_ID_MAX}: shorten the lane name")
