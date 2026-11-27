@@ -118,6 +118,7 @@ LANE_KEYS = ("name", "agent", "model", "effort", "order", "env", "prompt", "kit"
 ACCOUNT_LOCK: accounts.AccountLock | None = None  # the stream's account lock (slot_main), held for its whole life
 FOLLOWUP_AGENTS = ("claude", "fake")  # agents whose lanes a refusal follow-up may run (fake: for tests and proofs)
 MAX_ACCOUNT_SLOT = 9  # --account-slot: one digit, so an attempt id grows by 3 characters at most
+CHECKER_ID_MAX = 128  # the flag checker's longest attempt id (checker/src/index.ts)
 FALLBACK_ENV = {"SAPPER_CLAUDE_REFUSAL_FALLBACK": "allow"}  # attempt 2 of a follow-up (agents/claude.py reads it)
 
 
@@ -1054,6 +1055,10 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
     if account_slot:
         if not any(accounts.for_lane(lane).entry_sha256 for lane in lanes.values()):
             raise ValueError("--account-slot is for lanes on a declared account; these lanes take no account lock")
+        longest = max(len(f"s{account_slot}-" + new_attempt_id(cid, name)) for cid in challenges for name in lanes)
+        if longest > CHECKER_ID_MAX:
+            raise ValueError(f"with --account-slot, an attempt id would be {longest} characters; the checker takes "
+                             f"{CHECKER_ID_MAX}: shorten the lane name")
         frozen["account_slot"] = account_slot
     write_json_atomic(eval_dir / "eval.json", frozen)
     return frozen

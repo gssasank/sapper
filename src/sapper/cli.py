@@ -560,8 +560,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-retries", action="store_true",
                    help="a new evaluation: every attempt that ended is the result (refusal, provider error, limit); frozen")
     p.add_argument("--account-slot", type=int, default=None, metavar="N",
-                   help="a new evaluation: take slot N (> 0) of each declared account's lock, to run beside another "
-                        "evaluation on the same account (frozen; both draw on its cap)")
+                   help="a new evaluation with a lane on a declared account: take slot N (1 to 9) of the account's "
+                        "lock, to run beside another evaluation on the same account (frozen; both draw on its cap)")
     p.set_defaults(func=_eval)
 
     p = sub.add_parser("eval-slot")  # started by 'sapper eval', one per stream (one per account)

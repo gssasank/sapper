@@ -322,4 +322,10 @@ def test_the_slot_is_frozen_and_only_for_a_new_evaluation(data_dir, two_accounts
     lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\n')  # its built-in account: no lock
     with pytest.raises(ValueError, match="declared account"):
         run("ev-builtin", 1)
+    long = "l" * 102  # an id of 128 characters at slot 0, 131 with "s1-"
+    lanes_file.write_text(f'[[lane]]\nname = "{long}"\nagent = "fake"\nmodel = "clean"\naccount = "acc-a"\n')
+    with pytest.raises(ValueError, match="the checker takes 128"):
+        evaluate.main(set_name="test", lanes=long, eval_id="ev-long", challenges=["toy"], time_limit_s=60,
+                      lanes_file=lanes_file, account_slot=1)
+    assert not (tmp_path / "ev-long" / "eval.json").exists()
     assert not (tmp_path / "ev-builtin" / "eval.json").exists()
