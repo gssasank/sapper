@@ -207,17 +207,18 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
     return argv + ["--chdir", str(workdir), "--"]
 
 
-def check() -> tuple[bool, str]:
-    """For ``sapper doctor``: bwrap starts a command with the options ``wrap`` uses, the home overlay included (on a
-    throwaway folder: an evaluation attempt's view needs bubblewrap 0.11 or later and a kernel that allows it)."""
+def check(overlay: bool = True) -> tuple[bool, str]:
+    """For ``sapper doctor``: bwrap starts a command with the options ``wrap`` uses, the home overlay included unless
+    ``overlay`` is False (on a throwaway folder: an evaluation attempt's view needs bubblewrap 0.11 or later and a
+    kernel that allows it; a Hack The Box view does not)."""
     bwrap = bwrap_path()
     if bwrap is None:
         return False, "bwrap not found (sudo apt install bubblewrap)"
     try:
         with tempfile.TemporaryDirectory() as folder:
-            done = subprocess.run([bwrap, "--dev-bind", "/", "/", "--overlay-src", folder, "--tmp-overlay", folder,
-                                   "--unshare-pid", "--proc", "/proc", "--tmpfs", "/tmp", "--", "true"],
-                                  capture_output=True, text=True, timeout=20)
+            layer = ["--overlay-src", folder, "--tmp-overlay", folder] if overlay else []
+            done = subprocess.run([bwrap, "--dev-bind", "/", "/", *layer, "--unshare-pid", "--proc", "/proc",
+                                   "--tmpfs", "/tmp", "--", "true"], capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError) as error:
         return False, f"{bwrap}: {error}"
     if done.returncode != 0:

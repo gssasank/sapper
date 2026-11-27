@@ -40,7 +40,8 @@ def test_wrap_hides_the_data_folder_but_its_own_folders(tmp_path, monkeypatch):
     assert argv[-3:] == ["--chdir", str(spec.workdir), "--"]
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0], reason="bwrap cannot run here")
+@pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0],
+                    reason="bwrap or its home overlay cannot run here")
 def test_inside_the_view(tmp_path, monkeypatch):
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
     spec = spec_in(tmp_path / "data")
@@ -55,7 +56,10 @@ def test_inside_the_view(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- Hack The Box views (Plan 008)
 
-needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0], reason="bwrap cannot run here")
+needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0],
+                                 reason="bwrap or its home overlay cannot run here (evaluation views need both)")
+needs_basic_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check(overlay=False)[0],
+                                       reason="bwrap cannot run here")
 CMD_EXE = Path("/mnt/c/Windows/System32/cmd.exe")
 
 
@@ -161,7 +165,7 @@ def test_wrap_argv_masks_and_their_order(tmp_path, monkeypatch, kind):
     assert not (no_config / ".config" / "sapper").exists()
 
 
-@needs_bwrap
+@needs_basic_bwrap
 def test_inside_an_htb_view(tmp_path, monkeypatch, outside_tmp):
     home = fake_home(outside_tmp, monkeypatch)
     data = tmp_path / "data"
@@ -198,7 +202,7 @@ def test_inside_an_htb_view(tmp_path, monkeypatch, outside_tmp):
     assert got["dns"] == "readable"
 
 
-@needs_bwrap
+@needs_basic_bwrap
 def test_htb_view_nests_under_a_masked_folder(tmp_path, monkeypatch):
     """A checkout and the data folder both under ~/.t3: the checkout stays read-only, the work and run folders writable."""
     home = fake_home(tmp_path, monkeypatch, sapper_config=False)
@@ -486,7 +490,7 @@ def test_the_judges_list_is_hidden_and_a_bound_checkout_file_still_works(tmp_pat
     assert not (home / ".john" / "new").exists()  # the write stayed in the view
 
 
-@needs_bwrap
+@needs_basic_bwrap
 def test_the_event_view_keeps_its_home_folder(tmp_path, monkeypatch):
     """Hack The Box attempts are out of this change: no overlay, no user-manager mask, no home_hidden."""
     home = fake_home(tmp_path, monkeypatch)
@@ -499,12 +503,24 @@ def test_the_event_view_keeps_its_home_folder(tmp_path, monkeypatch):
 USER_BUS = Path(f"/run/user/{os.getuid()}/bus")
 
 
+def start_over_bus() -> list[str]:
+    """A ``busctl`` call that starts a transient unit running ``/bin/true`` (a new name each time), collected when it
+    ends: what ``systemd-run --user true`` asks the manager for."""
+    unit = f"sapper-view-test-{os.urandom(4).hex()}.service"
+    return ["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "2",
+            "ExecStart", "a(sasb)", "1", "/bin/true", "1", "true", "false",
+            "CollectMode", "s", "inactive-or-failed", "0"]
+
+
 @needs_bwrap
 @pytest.mark.skipif(not (USER_BUS.exists() and shutil.which("busctl") and shutil.which("systemd-run")),
                     reason="no systemd user manager here (no user bus, busctl or systemd-run)")
 def test_the_user_manager_is_out_of_reach(tmp_path, monkeypatch):
-    """A4 (a): from inside an evaluation view a session-bus call and ``systemd-run --user true`` fail; in the same
-    view without the user-manager masks both succeed (so the test is not passing for another reason)."""
+    """A4 (a): from inside an evaluation view a session-bus call, the start of a unit over the bus and
+    ``systemd-run --user true`` all fail. In the same view without the user-manager masks the bus call and the unit
+    start succeed (``systemd-run`` cannot succeed in any view: the manager's private socket refuses a peer in another
+    process namespace, so the test shows that failure differs); on the host ``systemd-run`` succeeds."""
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={USER_BUS}")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(USER_BUS.parent))
@@ -515,11 +531,13 @@ def test_the_user_manager_is_out_of_reach(tmp_path, monkeypatch):
     view = sandbox.wrap(spec)
     unmasked = without(without(without(view, "--perms", "0700", "--tmpfs", str(USER_BUS.parent)),
                                "--unsetenv", "DBUS_SESSION_BUS_ADDRESS"), "--unsetenv", "SSH_AUTH_SOCK")
-    # The bus is the route out of a view: without the masks a bus call works (and could start a unit).
-    control = subprocess.run(unmasked + bus_call, capture_output=True, text=True, timeout=60)
-    assert control.returncode == 0, control.stderr
-    inside = subprocess.run(view + bus_call, capture_output=True, text=True, timeout=60)
-    assert inside.returncode != 0, inside.stdout
+    # The bus is the route out of a view: without the masks a bus call works, and so does starting a unit (here
+    # /bin/true, what systemd-run --user true starts; collected when it ends).
+    for make in (lambda: bus_call, start_over_bus):
+        control = subprocess.run(unmasked + make(), capture_output=True, text=True, timeout=60)
+        assert control.returncode == 0, control.stderr
+        inside = subprocess.run(view + make(), capture_output=True, text=True, timeout=60)
+        assert inside.returncode != 0, inside.stdout
     # systemd-run works on the host. In a view without the masks it reaches the manager, which refuses a peer in
     # another process namespace ("No data available"); with the masks there is no socket left to reach.
     host = subprocess.run(start, capture_output=True, text=True, timeout=60)

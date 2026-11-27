@@ -20,7 +20,7 @@ from scripted_endpoint import ScriptedEndpoint
 
 KEY = "dummy-pi-key-7c1e0b9a"
 PI = shutil.which("pi") or str(Path.home() / ".npm-global/bin/pi")
-needs_pi = pytest.mark.skipif(not (Path(PI).is_file() and sandbox.check()[0]), reason="Pi or bwrap is missing")
+needs_pi = pytest.mark.skipif(not (Path(PI).is_file() and sandbox.check()[0]), reason="Pi, bwrap or its home overlay is missing")
 
 
 @pytest.fixture
@@ -90,7 +90,7 @@ def test_pis_view_hides_the_subscription_logins(data_dir, account_for, outside_t
     monkeypatch.setenv("HOME", str(home))
     probe = 'cat ~/visible.txt; ls -A ~/.claude ~/.codex | grep -c stand-in; test -c ~/.claude.json && echo json-hidden'
     with ScriptedEndpoint([tool(probe), {"kind": "text", "content": "done"}], key=KEY) as endpoint:
-        record = attempt(account_for(endpoint.base_url))
+        record = attempt(account_for(endpoint.base_url), adapter=pi.PiAdapter(PI, sandboxed=True))  # found before HOME moved
     assert record["result"]["end_reason"] == "finished", record["result"]["error"]
     steps = langfuse.build_payload(Path(record["run_dir"]))["steps"]
     assert steps[1]["output"].split() == ["visible", "0", "json-hidden"]

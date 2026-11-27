@@ -296,7 +296,7 @@ def test_an_attempt_uses_the_key_it_launched_with_and_the_same_key_rule(no_real_
 
 # ---------------------------------------------------------------- inside the view (bwrap)
 
-needs_bwrap = pytest.mark.skipif(not sandbox.check()[0], reason="bwrap cannot run here")
+needs_bwrap = pytest.mark.skipif(not sandbox.check()[0], reason="bwrap or its home overlay cannot run here")
 
 
 @pytest.fixture
