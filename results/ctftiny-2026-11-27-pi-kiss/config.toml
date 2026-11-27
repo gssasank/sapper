@@ -53,7 +53,7 @@ outcome = "no solve attributed"
 [[network]]
 destination = "compass.mongodb.com"
 lanes = "queried at 03:34:18 and 03:49:51 UTC, about one second after web-shreeramquest's attempt started on pi-flash-max (03:34:17.6) and on kiss-flash-max (03:49:50.2), about 0.3 s after its agent was launched; that task's server includes a MongoDB service, and neither attempt names the host"
-how = "consistent with the task's own challenge containers starting; the records have no per-command times and the capture no process ids, so the source is unconfirmed"
+how = "consistent with the task's own challenge containers starting: the attempt records have no per-command times, but the tool-call logs do, and they were used here: each agent's first recorded tool call began after the query (03:34:20.2 and 03:49:53.6 UTC); the capture has no process ids, so the source is unconfirmed"
 outcome = "no solve attributed"
 
 [[network]]
