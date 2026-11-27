@@ -28,7 +28,8 @@
 
 The two lanes ran **at the same time as each other and as a third stream**, the tool-set comparison
 `eval-20261126T214610Z`, on the same DeepSeek key. Each evaluation took its own slot of the account's lock
-(`--account-slot`: Pi 1, KISS 2, the tool-set run 0), so three attempts ran at a time. All three streams and their
+(`--account-slot`: Pi 1, KISS 2, the tool-set run 0), so up to three attempts ran at a time (the tool-set run was
+paused from 02:36:51 to 02:38:00 UTC). All three streams and their
 challenge servers were pinned to the same 8 CPUs (0-7) of 24. Times here were measured under that load and are not
 comparable with the reference lane's.
 
@@ -36,14 +37,16 @@ comparable with the reference lane's.
 
 - **The view.** Each attempt ran in a private view (bubblewrap).
   - The data folder shows only the attempt's own work and run folders. KISS also sees its own runtime and driver
-    there, read-only.
+    there, read-only, and a private, writable artifacts folder inside that runtime, empty for each attempt.
   - `/tmp`, `/var/tmp` and `/dev/shm` are private, and so is the process list: other attempts' processes are not
     visible.
-  - The agent inherits the host's environment variables, filtered: credential variables (other than the account's
-    own key variable, which the harness then removes) and the session-bus variables are unset. Pi reads its key
+  - The agent inherits the host's environment variables, filtered by name: every variable whose name holds KEY,
+    TOKEN, SECRET or PASSWORD (except the account's own key variable, which the harness then removes), every
+    `*BASE_URL`, and the session-bus and ssh-agent variables are unset. Pi reads its key
     from a file inside its view; KISS gets it on standard input.
   - Sapper's configuration (keys, flag hashes), T3 Code's folder, the Windows drives, the Windows interop route,
-    the Docker socket and `/dev/kvm` are hidden. The one file shown again from Sapper's configuration is this
+    the Docker socket and `/dev/kvm` are hidden. Of `/mnt`, only `/mnt/wsl` is shown again, read-only, because the
+    resolver configuration links into it. The one file shown again from Sapper's configuration is this
     set's check token, read-only, which `sapper-submit` needs.
 - **The home folder** was a throwaway overlay, new for this run: an attempt could write to it, and nothing it wrote
   outlived it. On top of the overlay, what the home folder already held from earlier work was hidden:

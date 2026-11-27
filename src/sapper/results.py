@@ -456,9 +456,11 @@ def headline(summary: dict) -> str:
     """The headline lane table (also pasted into the repository README)."""
     n = len(summary["challenges"])
     named = any("account" in row for row in summary["lanes"])
+    ended = {name: n for ev in summary["evals"] for name, n in (ev.get("no_retries") or {}).items()}
     out = [f"| Lane |{' Account |' if named else ''} Model | Effort | Codex tier | Solved (95% CI) | Median solve | "
-           f"Mean solve | Median, solved by all ({len(summary['common_solved'])}) | Attempt time | Cost | Refusals |",
-           "|---|---|---|---|---|---|---|---|---|---|---|" + ("---|" if named else "")]
+           f"Mean solve | Median, solved by all ({len(summary['common_solved'])}) | Attempt time | Cost | Refusals |"
+           + (" Errors / limits |" if ended else ""),
+           "|---|---|---|---|---|---|---|---|---|---|---|" + ("---|" if named else "") + ("---|" if ended else "")]
     for row in summary["lanes"]:
         low, high = row["wilson95"]
         marks = ", ".join(sorted({m for ms in row["marks"].values() for m in ms}))
@@ -466,7 +468,9 @@ def headline(summary: dict) -> str:
         out.append(f"| {row['lane']} |{account} {row['model']} | {row['effort'] or '–'} | {_tier(row)} | "
                    f"{row['solved']}/{row['of']} ({low * n:.0f}–{high * n:.0f}){f' ({marks})' if marks else ''} | "
                    f"{_fmt_s(row['median_solve_s'])} | {_fmt_s(row['mean_solve_s'])} | {_fmt_s(row['common_median_s'])} | "
-                   f"{_fmt_s(row['attempt_time_s'])} | {_cost(row)} | {row['refusals']} |")
+                   f"{_fmt_s(row['attempt_time_s'])} | {_cost(row)} | {row['refusals']} |"
+                   + (f" {ended[row['lane']]['errors']} / {ended[row['lane']]['limits']} |" if row["lane"] in ended
+                      else " – |" if ended else ""))
     return "\n".join(out) + "\n"
 
 
@@ -680,13 +684,13 @@ def _round(value):
 
 
 def _ended(eval_dir: Path, rep: dict) -> dict[str, dict[str, int]]:
-    """Per lane of an evaluation run with ``--no-retries``: counted attempts that ended on a provider error (not a
-    refusal) or a usage limit; each is the task's result."""
+    """Per lane of an evaluation run with ``--no-retries``: counted attempts that ended on an error that was not a
+    refusal (from the provider or the harness; the records do not tell them apart) or on a usage limit."""
     out = {}
     for lane in rep["lanes"]:
         found = [done_record(eval_dir, lane["lane"], cid, None) for cid in rep["challenges"]]
         ends = [(rfield(r, "end_reason"), rfield(r, "refused")) for r, _ in filter(None, found)]
-        out[lane["lane"]] = {"provider_errors": sum(e == "error" and not refused for e, refused in ends),
+        out[lane["lane"]] = {"errors": sum(e == "error" and not refused for e, refused in ends),
                              "limits": sum(e == "rate_limited" for e, _ in ends)}
     return out
 
@@ -696,9 +700,9 @@ def _no_retries_bullet(summary: dict) -> list[str]:
     ended = {name: n for ev in summary["evals"] for name, n in (ev.get("no_retries") or {}).items()}
     if not ended:
         return []
-    return ["- Retries were off (`--no-retries`): an attempt that ended on a provider error or a usage limit is the "
-            "task's result, counted unsolved. Ended on a provider error / a usage limit: "
-            + "; ".join(f"{name} {n['provider_errors']} / {n['limits']}" for name, n in ended.items()) + "."]
+    return ["- Errors / limits: retries were off (`--no-retries`), so an attempt that ended on an error (from the "
+            "provider or the harness; the records do not tell them apart) or on a usage limit is the task's result, "
+            "and the checker's verdict stands. The column counts those attempts per lane."]
 
 
 def shared_account(ev: dict) -> str:

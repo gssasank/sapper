@@ -82,8 +82,11 @@ def test_an_evaluation_without_retries_counts_provider_errors_and_limits_beside_
     record_path = next(p for p in eval_dir.glob("attempts/*/attempt.json") if json.loads(p.read_text())["lane"] == "fake-b")
     record = json.loads(record_path.read_text())
     record_path.write_text(json.dumps({**record, "retries": "off", "result": {**record["result"], "end_reason": "error"}}))
-    readme = results.build(result_set)["README.md"]
-    assert "Ended on a provider error / a usage limit: fake-a 0 / 0; fake-b 1 / 0." in readme
+    files = results.build(result_set)
+    assert "| Errors / limits |" in files["README.md"] and "Errors / limits: retries were off" in files["README.md"]
+    table = results.headline(json.loads(files["summary.json"]))  # the lanes table
+    rows = {line.split(" |")[0]: line for line in table.splitlines() if line.startswith("| fake-")}
+    assert rows["| fake-a"].endswith(" 0 / 0 |") and rows["| fake-b"].endswith(" 1 / 0 |")
 
 
 def test_an_excluded_solve_is_not_counted_and_a_kept_one_is_footnoted(result_set):
