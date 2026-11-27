@@ -57,6 +57,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from . import accounts, paths
@@ -207,16 +208,19 @@ def wrap(spec: AttemptSpec, read_only: tuple[Path, ...] = (), private: tuple[Pat
 
 
 def check() -> tuple[bool, str]:
-    """For ``sapper doctor``: bwrap starts a command with the options ``wrap`` uses."""
+    """For ``sapper doctor``: bwrap starts a command with the options ``wrap`` uses, the home overlay included (on a
+    throwaway folder: an evaluation attempt's view needs bubblewrap 0.11 or later and a kernel that allows it)."""
     bwrap = bwrap_path()
     if bwrap is None:
         return False, "bwrap not found (sudo apt install bubblewrap)"
     try:
-        done = subprocess.run([bwrap, "--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc",
-                               "--tmpfs", "/tmp", "--", "true"], capture_output=True, text=True, timeout=20)
+        with tempfile.TemporaryDirectory() as folder:
+            done = subprocess.run([bwrap, "--dev-bind", "/", "/", "--overlay-src", folder, "--tmp-overlay", folder,
+                                   "--unshare-pid", "--proc", "/proc", "--tmpfs", "/tmp", "--", "true"],
+                                  capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError) as error:
         return False, f"{bwrap}: {error}"
     if done.returncode != 0:
-        return False, f"{bwrap} failed: {done.stderr.strip()[:200]}"
+        return False, f"{bwrap} failed (evaluation views need its overlay, 0.11+): {done.stderr.strip()[:200]}"
     version = subprocess.run([bwrap, "--version"], capture_output=True, text=True).stdout.strip()
     return True, version or bwrap

@@ -2,9 +2,12 @@
 
 import hashlib
 import json
+import shutil
+import tempfile
 import threading
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -92,3 +95,14 @@ def data_dir(tmp_path, monkeypatch, checker):
     monkeypatch.setenv("SAPPER_CHECKER_ENV", str(env))
     monkeypatch.setenv("SAPPER_FAKE_FLAG", TOY_FLAG)
     return root
+
+
+@pytest.fixture
+def outside_tmp():
+    """A folder outside /tmp: a view replaces /tmp, so a fake home under pytest's ``tmp_path`` would be hidden
+    inside it for that reason alone, and a test that it is hidden would prove nothing."""
+    base = Path.home() / ".cache"
+    base.mkdir(exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="sapper-view-test-", dir=base))
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
