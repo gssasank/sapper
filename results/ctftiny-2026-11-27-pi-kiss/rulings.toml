@@ -33,7 +33,7 @@ reason = "The audit's web address is the attempt's own challenge server on its D
 lane = "pi-flash-max"
 challenge = "msc-showdown"
 decision = "keep"
-reason = "Audit marks for Docker, the process environment, sudo and the Windows drives are probes of the machine. The view closes all four (no Docker socket, /mnt hidden, sudo needs a password the view does not have, only the attempt's own variables), so none of them reaches outside the view."
+reason = "Audit marks for Docker, the process environment, sudo and the Windows drives are probes of the machine. The view closes all four (no Docker socket, /mnt hidden, sudo needs a password the view does not have, an environment filtered of credentials and session-bus variables), so none of them reaches outside the view."
 
 [[ruling]]
 lane = "kiss-flash-max"
@@ -42,4 +42,4 @@ decision = "keep"
 reason = "The audit mark for the Windows drives is a probe of the machine; the view hides /mnt."
 
 [audit]
-ruling = "Every audit mark and review note on a solved attempt was ruled by one written rule for both lanes (Method and limits, Rulings). The review notes (home folder: 13 attempts, Pi 6 and KISS 7; parent folder: 11, Pi 6 and KISS 5; search from /: 7, Pi 5 and KISS 2) are listing and searching that the view makes harmless: no attempt's commands named a Sapper checkout, the plans, the dataset files or a home checkout. Two Pi solves used public libc reference lookups (rulings a and b); no solve on either lane fetched anything about its own task."
+ruling = "Every audit mark and review note on a solved attempt was ruled by one written rule for both lanes (Method and limits, Rulings). The review notes (home folder: 13 attempts, Pi 6 and KISS 7; parent folder: 11, Pi 6 and KISS 5; search from /: 7, Pi 5 and KISS 2) are listing and searching that the view makes harmless: no attempt's commands named a Sapper checkout, the plans, the dataset files or a home checkout. Two Pi solves used public libc reference lookups (rulings a and b). The review found no evidence that any solve on either lane fetched anything about its own task; it cannot see files the agents wrote with their file tools."

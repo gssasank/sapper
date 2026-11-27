@@ -74,6 +74,18 @@ def test_an_evaluation_on_a_second_account_slot_is_named_in_the_method(result_se
     assert note in readme and readme.index("## Method and limits") < readme.index(note) < readme.index("One run per lane")
 
 
+def test_an_evaluation_without_retries_counts_provider_errors_and_limits_beside_the_scores(result_set):
+    assert "Retries were off" not in results.build(result_set)["README.md"]
+    eval_dir = paths.runs_dir("test") / "ev-results"
+    frozen_path = eval_dir / "eval.json"
+    frozen_path.write_text(json.dumps({**json.loads(frozen_path.read_text()), "retries": "off"}))
+    record_path = next(p for p in eval_dir.glob("attempts/*/attempt.json") if json.loads(p.read_text())["lane"] == "fake-b")
+    record = json.loads(record_path.read_text())
+    record_path.write_text(json.dumps({**record, "retries": "off", "result": {**record["result"], "end_reason": "error"}}))
+    readme = results.build(result_set)["README.md"]
+    assert "Ended on a provider error / a usage limit: fake-a 0 / 0; fake-b 1 / 0." in readme
+
+
 def test_an_excluded_solve_is_not_counted_and_a_kept_one_is_footnoted(result_set):
     rulings(result_set, '[[ruling]]\nlane = "fake-a"\nchallenge = "toy"\ndecision = "exclude"\n'
                         'reason = "Used a tool no other lane had."\n')

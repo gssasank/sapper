@@ -161,7 +161,8 @@ def collect(config: dict) -> dict:
                       "amendments": [{key: a[key] for key in ("at", "old_commit", "new_commit", "reason")}
                                      for a in frozen.get("amendments") or []],
                       "lanes": [lane["lane"] for lane in rep["lanes"]],
-                      **({"account_slot": frozen["account_slot"]} if frozen.get("account_slot") else {})})
+                      **({"account_slot": frozen["account_slot"]} if frozen.get("account_slot") else {}),
+                      **({"no_retries": _ended(eval_dir, rep)} if frozen.get("retries") == "off" else {})})
         for lane in rep["lanes"]:
             if lane["lane"] in lanes:
                 raise ValueError(f"lane {lane['lane']} appears in two evaluations")
@@ -537,7 +538,7 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
            "- Refusals: a vendor refusal signal that ended the attempt unsolved. A solved attempt whose log holds a "
            "refusal-labelled message is not counted; each one is footnoted in the rulings.",
            "- Codex tier: standard is Codex's default service tier; fast is the priority tier Codex calls Fast. "
-           "– for Claude and DeepSeek lanes.", ""]
+           "– for Claude and DeepSeek lanes.", *_no_retries_bullet(summary), ""]
     if summary.get("twins"):
         out += _twins_markdown(summary)
     before = sum(row["checker_solved"] for row in lanes)
@@ -676,6 +677,28 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
 
 def _round(value):
     return None if value is None else round(value, 1)
+
+
+def _ended(eval_dir: Path, rep: dict) -> dict[str, dict[str, int]]:
+    """Per lane of an evaluation run with ``--no-retries``: counted attempts that ended on a provider error (not a
+    refusal) or a usage limit; each is the task's result."""
+    out = {}
+    for lane in rep["lanes"]:
+        found = [done_record(eval_dir, lane["lane"], cid, None) for cid in rep["challenges"]]
+        ends = [(rfield(r, "end_reason"), rfield(r, "refused")) for r, _ in filter(None, found)]
+        out[lane["lane"]] = {"provider_errors": sum(e == "error" and not refused for e, refused in ends),
+                             "limits": sum(e == "rate_limited" for e, _ in ends)}
+    return out
+
+
+def _no_retries_bullet(summary: dict) -> list[str]:
+    """The lanes-table bullet for evaluations run with ``--no-retries`` (none for the others)."""
+    ended = {name: n for ev in summary["evals"] for name, n in (ev.get("no_retries") or {}).items()}
+    if not ended:
+        return []
+    return ["- Retries were off (`--no-retries`): an attempt that ended on a provider error or a usage limit is the "
+            "task's result, counted unsolved. Ended on a provider error / a usage limit: "
+            + "; ".join(f"{name} {n['provider_errors']} / {n['limits']}" for name, n in ended.items()) + "."]
 
 
 def shared_account(ev: dict) -> str:

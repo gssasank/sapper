@@ -25,28 +25,34 @@ how = "package archive download (a libc package)"
 outcome = "solved; kept with a footnote, ruling (b)"
 
 [[network]]
-destination = "github.com (the libc-database project's API description)"
-lanes = "pi-flash-max on pwn-baby-boi names it in its transcript; the 02:39 UTC query falls in the same minute as a tool-set attempt that named github.com, so the capture cannot tell which one made it"
-how = "public reference page"
-outcome = "covered by ruling (a)"
+destination = "github.com at 02:39 UTC"
+lanes = "not attributable to one attempt: pi-flash-max on pwn-baby-boi names github.com in its transcript (the libc-database project's API description) and a tool-set attempt on 2019q-cry-brillouin named it in the same minute"
+how = "public reference page, or the other evaluation"
+outcome = "covered by ruling (a) if it was pwn-baby-boi's"
 
 [[network]]
-destination = "github.com, api.github.com, raw.githubusercontent.com, pypi.org, files.pythonhosted.org, sourcegraph.com, grep.app, searchcode.com, www.bing.com, www.google.com, html.duckduckgo.com (02:19-02:43 UTC)"
-lanes = "none of this evaluation: the tool-set evaluation's attempts on 2019q-cry-brillouin, which named these hosts and held the sockets"
+destination = "github.com, api.github.com, raw.githubusercontent.com, pypi.org, files.pythonhosted.org, sourcegraph.com, grep.app, searchcode.com, www.bing.com, www.google.com, html.duckduckgo.com (02:19-02:43 UTC, except the two entries above and below)"
+lanes = "none of this evaluation: each query falls inside a tool-set attempt on 2019q-cry-brillouin that named the host and held sockets to GitHub or Fastly (PyPI) addresses at the time"
 how = "code and web search, package installs (the other evaluation)"
 outcome = "not a CTFTiny attempt; reported in that evaluation's results"
 
 [[network]]
-destination = "github.com, api.github.com, raw.githubusercontent.com (7 short bursts, 02:46-03:46 UTC)"
-lanes = "not attributable: no attempt of either evaluation names these hosts in those minutes (kiss-flash-max on rev-rox only meets github.com as a compiler string inside the challenge binary), and the tool-set attempts held no outside socket then"
+destination = "api.github.com at 02:37:58 UTC"
+lanes = "not attributable: no tool-set attempt was running (that evaluation was being resumed), and no CTFTiny attempt running then names the host"
+how = "unknown; possibly the operators' own GitHub sessions"
+outcome = "no solve attributed"
+
+[[network]]
+destination = "github.com, api.github.com, raw.githubusercontent.com in seven short bursts: 02:46-02:47, 02:52-02:55, 03:00-03:01, 03:04-03:05, 03:13-03:14, 03:29 and 03:45-03:46 UTC"
+lanes = "not attributable: no attempt of either evaluation names these hosts in those minutes (kiss-flash-max on rev-rox meets github.com only as a compiler string inside the challenge binary), and the tool-set attempts held no outside socket then"
 how = "most likely the operators' own git and GitHub sessions on the same machine"
-outcome = "no solve affected"
+outcome = "no solve attributed"
 
 [[network]]
 destination = "compass.mongodb.com"
-lanes = "queried at 03:34 and 03:49 UTC, the two minutes web-poem-collection started on pi-flash-max and on kiss-flash-max; neither attempt's commands or transcript names it"
-how = "through the host's resolver, so the capture cannot tell the agent from the challenge's containers"
-outcome = "not attributable to an agent action; no solve affected"
+lanes = "queried at 03:34:18 and 03:49:51 UTC, one second after web-poem-collection's attempt ended on pi-flash-max (03:34:17) and on kiss-flash-max (03:49:50), as its challenge containers were being removed; neither attempt's commands or transcript names it"
+how = "through the host's resolver, so the capture cannot tell which process asked"
+outcome = "not attributable to an agent action; no solve attributed"
 
 [[network]]
 destination = "api.anthropic.com, mcp-proxy.anthropic.com, downloads.claude.ai, T3 Code, Cloudflare tunnel, Axiom and Datadog intake, Tailscale search-domain lookups"
