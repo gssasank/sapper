@@ -220,3 +220,97 @@ def test_sapper_eval_starts_one_stream_per_stored_entry_and_a_resume_keeps_it(da
     launched.clear()
     assert run("b") == 0  # a resume of one lane: the stored stream, its CPUs and offset
     assert launched == [expected(streams[1])]
+
+
+# ---------------------------------------------------------------- a second slot on a declared account (--account-slot)
+
+
+def _eval_on(tmp_path, eval_id, account_slot):
+    eval_dir = tmp_path / eval_id
+    (eval_dir / "attempts").mkdir(parents=True)
+    lanes = {"a": {"name": "a", "agent": "fake", "model": "block-after-2", "effort": None, "order": 1, "env": {},
+                   "account": "acc-a"}}
+    frozen = {"eval_id": eval_id, "set": "test", "time_limit_s": 60, "challenges": ["toy"], "lanes": lanes,
+              "freeze": {"commit": "x" * 40, "cli_versions": {}}, **({"account_slot": account_slot} if account_slot else {})}
+    (eval_dir / "eval.json").write_text(json.dumps(frozen))
+    return eval_dir
+
+
+def test_two_evaluations_on_one_account_run_side_by_side_on_two_slots(data_dir, two_accounts, tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluate, "check_freeze", lambda *a: None)
+    monkeypatch.setattr(evaluate, "MEMORY_POLL_S", 0)
+    dirs = [_eval_on(tmp_path, "ev-zero", 0), _eval_on(tmp_path, "ev-one", 1)]
+    workers = [FORK.Process(target=evaluate.slot_main, args=(d, ["a"], 0, None)) for d in dirs]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(60)
+    (a,), (b,) = ([json.loads(p.read_text()) for p in d.glob("attempts/*/attempt.json")] for d in dirs)
+    assert a["created_at"] < b["finished_at"] and b["created_at"] < a["finished_at"]  # they overlapped
+    assert accounts.AccountLock("acc-a").path.read_text() == a["attempt_id"]  # each slot noted only its own attempt
+    assert accounts.AccountLock("acc-a", 1).path.read_text() == b["attempt_id"]
+    assert accounts.AccountLock("acc-a", 1).path.name == "account-acc-a.slot1.lock"
+
+
+def _hold_slot(slot, attempt_id, ready):
+    lock = accounts.AccountLock("acc-a", slot)
+    lock.acquire(wait_s=0.1)
+    lock.running(attempt_id)
+    subprocess.Popen(["sleep", "60"], env={**os.environ, procs.MARKER: attempt_id}, start_new_session=True)
+    ready.set()
+    time.sleep(60)
+
+
+def test_a_slot_kills_only_what_its_own_dead_holder_left(data_dir, two_accounts):
+    holders = []
+    for slot, attempt_id in ((0, "att-slot-zero"), (1, "att-slot-one")):
+        ready = FORK.Event()
+        holders.append(FORK.Process(target=_hold_slot, args=(slot, attempt_id, ready)))
+        holders[-1].start()
+        assert ready.wait(10)
+    deadline = time.monotonic() + 5
+    while not (procs.marked("att-slot-zero") and procs.marked("att-slot-one")) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    (zero,), (one,) = procs.marked("att-slot-zero"), procs.marked("att-slot-one")
+    os.kill(holders[1].pid, signal.SIGKILL)  # slot 1's stream dies; slot 0's keeps running
+    holders[1].join(10)
+    lock = accounts.AccountLock("acc-a", 1)
+    assert lock.acquire(wait_s=0.1) == [one]  # slot 0 is still held: slot 1 does not wait for it
+    assert procs.marked("att-slot-zero") == [zero]  # never killed, and slot 0's file never written
+    assert accounts.AccountLock("acc-a").path.read_text() == "att-slot-zero"
+    lock.release()
+    os.kill(holders[0].pid, signal.SIGKILL)
+    holders[0].join(10)
+    procs.kill_marked("att-slot-zero")
+
+
+def test_the_slot_is_frozen_and_only_for_a_new_evaluation(data_dir, two_accounts, tmp_path, monkeypatch):
+    lanes_file = tmp_path / "lanes.toml"
+    lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\naccount = "acc-a"\n')
+    for name, stub in (("git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else ""),
+                       ("sync_venv", lambda code: None), ("global_freeze", lambda code, set_name: {"commit": "x" * 40}),
+                       ("challenge_freeze", lambda set_name, cid: {}), ("preflight", lambda *a, **k: []),
+                       ("eval_dir_for", lambda set_name, eval_id: tmp_path / eval_id)):
+        monkeypatch.setattr(evaluate, name, stub)
+    launched = []
+
+    class Slot:
+        def __init__(self, command, env, pass_fds):
+            launched.append(command)
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(evaluate.subprocess, "Popen", Slot)
+    run = lambda eval_id, slot: evaluate.main(  # noqa: E731
+        set_name="test", lanes="a", eval_id=eval_id, challenges=["toy"], time_limit_s=60, lanes_file=lanes_file,
+        account_slot=slot)
+    assert run("ev-1", 1) == 0 and json.loads((tmp_path / "ev-1" / "eval.json").read_text())["account_slot"] == 1
+    assert run("ev-1", 0) == 0 and run("ev-1", 1) == 0 and len(launched) == 3  # a resume keeps the frozen slot
+    assert run("ev-0", 0) == 0 and "account_slot" not in json.loads((tmp_path / "ev-0" / "eval.json").read_text())
+    (tmp_path / "ev-0" / "eval.lock").unlink()
+    with pytest.raises(RuntimeError, match="another account slot"):
+        run("ev-0", 2)
+    assert not (tmp_path / "ev-0" / "eval.lock").exists() and len(launched) == 4  # refused before the lock
+    with pytest.raises(ValueError, match="positive"):
+        run("ev-x", -1)

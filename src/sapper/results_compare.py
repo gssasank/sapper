@@ -39,7 +39,7 @@ from . import paths
 from .agents import registry
 from .agents.base import is_placeholder_model
 from .evaluate import REPO, done_record
-from .results import _csv, _gate, _load, _require_verdicts
+from .results import _csv, _gate, _load, _require_verdicts, shared_account
 
 OUTPUTS = ("README.md", "lanes.csv", "pairs.csv", "tasks.csv", "summary.json")
 SAME_FREEZE = ("commit", "cli_versions", "accounts", "lanes_file_sha256", "kits", "prices_toml_sha256", "uv_lock_sha256",
@@ -127,7 +127,8 @@ def collect(config: dict) -> dict:
             raise ValueError(f"{eval_id} was not frozen as {config['evals'][0]}: {changed}")
         first = first or same
         evals.append({"eval_id": eval_id, "commit": freeze["commit"], "time_limit_s": frozen["time_limit_s"],
-                      "challenges": len(frozen["challenges"]), "retries": frozen.get("retries") or "on"})
+                      "challenges": len(frozen["challenges"]), "retries": frozen.get("retries") or "on",
+                      **({"account_slot": frozen["account_slot"]} if frozen.get("account_slot") else {})})
         accounts = frozen["freeze"].get("accounts") or {}
         for name, lane in frozen["lanes"].items():
             account = lane.get("account") or lane["agent"]
@@ -293,6 +294,7 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
     md += ["", "## Evaluations", ""]
     md += [f"- `{e['eval_id']}` at `{e['commit'][:12]}`: {e['challenges']} tasks, limit {e['time_limit_s']} s, "
            f"retries {e['retries']}" for e in summary["evals"]]
+    md += [shared_account(e) for e in summary["evals"] if e.get("account_slot")]
     md += ["", "## Method", "", method.strip(), ""]
     files["README.md"] = "\n".join(md) + "\n"
     published = [{**t, "capped_s": None if t["capped_s"] is None else round(t["capped_s"], 1)} for t in summary["tasks"]]

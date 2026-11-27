@@ -160,7 +160,8 @@ def collect(config: dict) -> dict:
                       "cli_versions": frozen["freeze"].get("cli_versions") or {},
                       "amendments": [{key: a[key] for key in ("at", "old_commit", "new_commit", "reason")}
                                      for a in frozen.get("amendments") or []],
-                      "lanes": [lane["lane"] for lane in rep["lanes"]]})
+                      "lanes": [lane["lane"] for lane in rep["lanes"]],
+                      **({"account_slot": frozen["account_slot"]} if frozen.get("account_slot") else {})})
         for lane in rep["lanes"]:
             if lane["lane"] in lanes:
                 raise ValueError(f"lane {lane['lane']} appears in two evaluations")
@@ -666,6 +667,7 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
                        f"{change['new_commit'][:7]}, a bookkeeping fix (nothing the agents see or run with): "
                        f"{_md(change['reason'])}. Lanes already running kept their code; lanes started or resumed after "
                        "it ran on the new code (the Code column shows which).")
+    out += [shared_account(ev) for ev in summary["evals"] if ev.get("account_slot")]
     if method.strip():
         out += ["", "## Method and limits", "", method.strip()]
     return "\n".join(out) + "\n"
@@ -673,6 +675,13 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
 
 def _round(value):
     return None if value is None else round(value, 1)
+
+
+def shared_account(ev: dict) -> str:
+    """The method line of an evaluation run on a second slot of its account's lock (``sapper eval --account-slot``)."""
+    return (f"- {ev['eval_id']} ran on slot {ev['account_slot']} of its account: this run shared its account with another "
+            "stream, so its cost and timing were not measured alone, and both streams drew on the account's one "
+            "spending cap (cap_usd).")
 
 
 def _csv(header: list[str], rows: list[list]) -> str:
