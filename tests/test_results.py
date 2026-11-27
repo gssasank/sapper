@@ -58,6 +58,9 @@ def test_a_set_can_say_what_its_network_table_holds(result_set):
                       + '[[network]]\ndestination = "x"\nlanes = "y"\nhow = "z"\noutcome = "w"\n')
     readme = results.build(result_set)["README.md"]
     assert "Every name in the capture is listed." in readme and "Expected traffic (the vendors' APIs" not in readme
+    config.write_text(config.read_text().replace('network_note = ', 'lane_note = "Two harnesses on one model."\nnetwork_note = '))
+    readme = results.build(result_set)["README.md"]
+    assert "UTC. Two harnesses on one model. Read [Method" in readme and "its vendor's own command-line" not in readme
 
 
 def test_build_writes_every_file_without_the_flag(result_set):
@@ -87,7 +90,7 @@ def test_an_evaluation_on_a_second_account_slot_is_named_in_the_method(result_se
 
 
 def test_an_evaluation_without_retries_counts_provider_errors_and_limits_beside_the_scores(result_set):
-    assert "Retries were off" not in results.build(result_set)["README.md"]
+    assert "Errors / limits" not in results.build(result_set)["README.md"]
     eval_dir = paths.runs_dir("test") / "ev-results"
     frozen_path = eval_dir / "eval.json"
     frozen_path.write_text(json.dumps({**json.loads(frozen_path.read_text()), "retries": "off"}))

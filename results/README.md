@@ -16,7 +16,8 @@ Written by hand (the inputs):
 
 - `config.toml`: which records to read: the evaluations (`evals`), the lane order (`lanes`), a refusal follow-up
   (`followup`), the tool-use summary (`tool_usage`), extra attempts for a retry set (`[retries]`) and a
-  repeated-run study (`[study]`), the network findings (`[[network]]`) and, optionally, a baseline result set
+  repeated-run study (`[study]`), the network findings (`[[network]]`), optional captions that replace the
+  default ones when a set differs (`network_note` for the network table, `lane_note` for what a lane is) and, optionally, a baseline result set
   whose lanes are each lane's twin (`[twins]`: `baseline`, a folder relative to this one, and `suffix`, removed
   from a lane's name to find its twin, or `[twins.lanes]`, naming a lane's twin outright). Paths are relative to the set's runs folder.
 - `rulings.toml`: the owner's rulings, each with a reason. `decision = "exclude"` drops a checker-confirmed solve
