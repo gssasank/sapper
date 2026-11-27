@@ -279,7 +279,7 @@ def render(summary: dict, method: str, title: str, folder: str, note: str = "") 
         md.append(f"| {p['a']} | {p['b']} | {p['tasks']} | {p['both']} | {p['a_only']} | {p['b_only']} | "
                   f"{p['neither']} | {p['median_ratio'] if p['median_ratio'] is not None else '–'} | "
                   f"{', '.join(p['left_out']) or '–'} |")
-    md += ["", "A task leaves a pair when either lane's counted attempt is void (contacted another host), ended on an "
+    md += ["", "A task leaves a pair when either lane's counted attempt is void (by the egress check), ended on an "
            "error, or ended on a usage limit; a task only one lane ran is not shared. Solved counts in the lanes table "
            "leave out void attempts."]
     if summary["unpaired"]:

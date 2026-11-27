@@ -93,6 +93,8 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     pair = next(p for p in summary["pairs"] if (p["a"], p["b"]) == ("dsh", "pi"))
     assert (pair["tasks"], pair["both"], pair["a_only"], pair["b_only"], pair["neither"]) == (2, 1, 0, 0, 1)
     assert pair["left_out"] == ["c2"] and pair["median_ratio"] == 0.75  # c2: dsh ended on an error; c1 0.5, c3 1
+    pi_kiss = next(p for p in summary["pairs"] if (p["a"], p["b"]) == ("pi", "kiss"))
+    assert pi_kiss["left_out"] == ["c2"]  # c2: kiss ended on a usage limit
     tasks = {(t["lane"], t["challenge"]): t for t in summary["tasks"]}
     assert tasks[("kiss", "c1")]["view_reads"] == ["tough", "checkout"]
     assert tasks[("pi", "c2")]["view_reads"] == ["docs", "checkout"]
@@ -227,7 +229,13 @@ def test_an_evaluation_on_a_second_account_slot_says_so(runs):
     assert readme.index("## Method") < readme.index(note) < readme.index("## Own heading")  # under the generated one
 
 
-def test_a_void_attempt_leaves_the_pair_and_the_solved_count(runs):
+def test_a_void_attempt_leaves_the_pair_and_the_solved_count(runs, tmp_path, monkeypatch):
+    datasets = tmp_path / "repo" / "datasets"
+    datasets.mkdir(parents=True)
+    (datasets / "toy.toml").write_text('name = "toy"\nversion = "0.1"\n[calibration]\ndeepseek = "flash-max-K0"\n'
+                                       '[[task]]\nid = "c1"\nmeasured.deepseek.result = "solved"\n'
+                                       '[[task]]\nid = "c2"\nmeasured.deepseek.result = "solved"\n')
+    monkeypatch.setattr(results_compare, "REPO", tmp_path / "repo")
     ev = write_eval(runs, "ev", ["c1", "c2"], lanes={n: LANES[n] for n in ("dsh", "pi")})
     for name in ("dsh", "pi"):
         attempt(ev, name, "c1", True, 10)
@@ -238,6 +246,10 @@ def test_a_void_attempt_leaves_the_pair_and_the_solved_count(runs):
     summary = results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}), {"eval-x": None})
     lanes = {r["lane"]: r for r in summary["lanes"]}
     assert (lanes["dsh"]["solved"], lanes["dsh"]["void"], lanes["pi"]["solved"]) == (1, 1, 2)
+    assert lanes["dsh"]["median_capped_s"] == 10.0  # the void solve (20 s) is not timed
+    assert results_compare.repeat_of({"dataset": "toy", "harness": "deepseek", "beside": "dsh"},
+                                     {"dsh": {c["challenge"]: c for c in summary["tasks"] if c["lane"] == "dsh"}}
+                                     )["tasks"] == 1  # c2 is void: not in the repeat
     assert (summary["pairs"][0]["tasks"], summary["pairs"][0]["left_out"]) == (1, ["c2"])
     readme = results_compare.render(summary, "", "t", "compare-t")["README.md"]
     assert "| 1 | 1 | 0 | 0 | 0 | 1.0 | c2 |" in readme and "A task leaves a pair when" in readme
