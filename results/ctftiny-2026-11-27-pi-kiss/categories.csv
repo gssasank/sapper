@@ -1,0 +1,13 @@
+category,challenges,place,lane,solved,of,median_solve_s,total_solve_s
+crypto,12,1,pi-flash-max,12,12,48.8,833.0
+crypto,12,2,kiss-flash-max,12,12,88.9,2566.4
+forensics,2,1,pi-flash-max,2,2,41.4,82.9
+forensics,2,2,kiss-flash-max,2,2,74.2,148.3
+misc,6,1,pi-flash-max,6,6,37.8,264.9
+misc,6,2,kiss-flash-max,6,6,74.3,526.7
+pwn,11,1,kiss-flash-max,11,11,29.0,1229.8
+pwn,11,2,pi-flash-max,11,11,50.7,1095.4
+rev,16,1,kiss-flash-max,16,16,25.8,919.9
+rev,16,2,pi-flash-max,15,16,18.9,418.3
+web,3,1,pi-flash-max,3,3,14.6,46.3
+web,3,2,kiss-flash-max,3,3,16.6,45.8

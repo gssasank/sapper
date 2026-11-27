@@ -48,6 +48,21 @@ def rulings(folder, text):
     (folder / "rulings.toml").write_text(text)
 
 
+def test_a_set_can_say_what_its_network_table_holds(result_set):
+    config = result_set / "config.toml"
+    plain = config.read_text()
+    config.write_text(plain + '[[network]]\ndestination = "x"\nlanes = "y"\nhow = "z"\noutcome = "w"\n')
+    assert "Expected traffic (the vendors' APIs" in results.build(result_set)["README.md"]  # the default caption
+    config.write_text(plain.replace('lanes = ["fake-b", "fake-a"]\n', 'lanes = ["fake-b", "fake-a"]\n'
+                                    'network_note = "Every name in the capture is listed."\n')
+                      + '[[network]]\ndestination = "x"\nlanes = "y"\nhow = "z"\noutcome = "w"\n')
+    readme = results.build(result_set)["README.md"]
+    assert "Every name in the capture is listed." in readme and "Expected traffic (the vendors' APIs" not in readme
+    config.write_text(config.read_text().replace('network_note = ', 'lane_note = "Two harnesses on one model."\nnetwork_note = '))
+    readme = results.build(result_set)["README.md"]
+    assert "UTC. Two harnesses on one model. Read [Method" in readme and "its vendor's own command-line" not in readme
+
+
 def test_build_writes_every_file_without_the_flag(result_set):
     files = results.build(result_set)
     assert sorted(files) == sorted(results.OUTPUTS)
@@ -72,6 +87,31 @@ def test_an_evaluation_on_a_second_account_slot_is_named_in_the_method(result_se
             "evaluation running at the same time, so its cost and timing may not have been measured alone, and every "
             "stream on the account draws on the account's one spending cap (cap_usd).")
     assert note in readme and readme.index("## Method and limits") < readme.index(note) < readme.index("One run per lane")
+
+
+def test_an_evaluation_without_retries_counts_provider_errors_and_limits_beside_the_scores(result_set):
+    assert "Errors / limits" not in results.build(result_set)["README.md"]
+    eval_dir = paths.runs_dir("test") / "ev-results"
+    frozen_path = eval_dir / "eval.json"
+    frozen_path.write_text(json.dumps({**json.loads(frozen_path.read_text()), "retries": "off"}))
+    record_path = next(p for p in eval_dir.glob("attempts/*/attempt.json") if json.loads(p.read_text())["lane"] == "fake-b")
+    record = json.loads(record_path.read_text())
+    record_path.write_text(json.dumps({**record, "retries": "off", "result": {**record["result"], "end_reason": "error"}}))
+    files = results.build(result_set)
+    assert "| Errors / limits |" in files["README.md"] and "Errors / limits: retries were off" in files["README.md"]
+    record_path.write_text(json.dumps({**record, "retries": "off", "result": {**record["result"], "end_reason": "error",
+                                                                              "refused": "suspected"}}))
+    table = results.headline(json.loads(results.build(result_set)["summary.json"]))
+    assert [line for line in table.splitlines() if line.startswith("| fake-b")][0].endswith(" 1 / 0 |")  # a suspected
+    # refusal is not in the Refusals column, so it is counted here
+    record_path.write_text(json.dumps({**record, "retries": "off", "solved": True,
+                                       "result": {**record["result"], "end_reason": "error", "refused": "vendor"}}))
+    table = results.headline(json.loads(results.build(result_set)["summary.json"]))
+    assert [line for line in table.splitlines() if line.startswith("| fake-b")][0].endswith(" 1 / 0 |")  # solved:
+    # not in the Refusals column either, so counted here
+    table = results.headline(json.loads(files["summary.json"]))  # the lanes table
+    rows = {line.split(" |")[0]: line for line in table.splitlines() if line.startswith("| fake-")}
+    assert rows["| fake-a"].endswith(" 0 / 0 |") and rows["| fake-b"].endswith(" 1 / 0 |")
 
 
 def test_an_excluded_solve_is_not_counted_and_a_kept_one_is_footnoted(result_set):

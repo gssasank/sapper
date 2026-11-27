@@ -8,6 +8,7 @@ repeats it the same way.
 |---|---|
 | [`ctftiny-2026-11-11`](ctftiny-2026-11-11/README.md) | The first CTFTiny evaluation: 11 lanes (Claude, GPT and DeepSeek models), one run each, shell only, with the refusal follow-up, the msc-showdown retries and repeated runs of one challenge |
 | [`ctftiny-2026-11-11-wave4`](ctftiny-2026-11-11-wave4/README.md) | Waves 4 and 4b, self-parallelisation: the GPT lanes and Opus 5.5 high rerun with a prompt suggesting subagents, subagents on and Codex's apps off, then Opus once more told to start subagents, with Workflow allowed; each lane compared with its baseline twin |
+| [`ctftiny-2026-11-27-pi-kiss`](ctftiny-2026-11-27-pi-kiss/README.md) | Pi and KISS Sorcar on DeepSeek flash at max effort, one run each, each harness's own shell and file tools and no MCP, run beside another evaluation on one key; the 2026-11-11 DeepSeek Harness lane as a reference, not a paired run |
 
 ## What a result set holds
 
@@ -15,7 +16,8 @@ Written by hand (the inputs):
 
 - `config.toml`: which records to read: the evaluations (`evals`), the lane order (`lanes`), a refusal follow-up
   (`followup`), the tool-use summary (`tool_usage`), extra attempts for a retry set (`[retries]`) and a
-  repeated-run study (`[study]`), the network findings (`[[network]]`) and, optionally, a baseline result set
+  repeated-run study (`[study]`), the network findings (`[[network]]`), optional captions that replace the
+  default ones when a set differs (`network_note` for the network table, `lane_note` for what a lane is) and, optionally, a baseline result set
   whose lanes are each lane's twin (`[twins]`: `baseline`, a folder relative to this one, and `suffix`, removed
   from a lane's name to find its twin, or `[twins.lanes]`, naming a lane's twin outright). Paths are relative to the set's runs folder.
 - `rulings.toml`: the owner's rulings, each with a reason. `decision = "exclude"` drops a checker-confirmed solve
