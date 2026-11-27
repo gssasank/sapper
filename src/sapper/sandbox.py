@@ -222,6 +222,7 @@ def check(overlay: bool = True) -> tuple[bool, str]:
     except (OSError, subprocess.SubprocessError) as error:
         return False, f"{bwrap}: {error}"
     if done.returncode != 0:
-        return False, f"{bwrap} failed (evaluation views need its overlay, 0.11+): {done.stderr.strip()[:200]}"
+        need = " (evaluation views need its overlay, 0.11+)" if overlay else ""
+        return False, f"{bwrap} failed{need}: {done.stderr.strip()[:200]}"
     version = subprocess.run([bwrap, "--version"], capture_output=True, text=True).stdout.strip()
     return True, version or bwrap

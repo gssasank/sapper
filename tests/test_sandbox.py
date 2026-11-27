@@ -244,9 +244,9 @@ def without(argv: list[str], *items: str) -> list[str]:
     return argv[:i] + argv[i + len(items):]
 
 
-@needs_bwrap
+@needs_basic_bwrap
 @pytest.mark.skipif(not (CMD_EXE.is_file() and Path("/init").is_file()), reason="no /init or cmd.exe here (not WSL)")
-@pytest.mark.parametrize("kind", ["evaluation", "htb"])
+@pytest.mark.parametrize("kind", [pytest.param("evaluation", marks=needs_bwrap), "htb"])
 def test_interop_blocked(tmp_path, monkeypatch, kind):
     """No Windows program starts from inside a view, evaluation or Hack The Box (015-judge.md)."""
     if kind == "htb":
@@ -280,9 +280,9 @@ print(f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}", api)
 """
 
 
-@needs_bwrap
+@needs_basic_bwrap
 @pytest.mark.skipif(not Path(sandbox.KVM).exists(), reason="no /dev/kvm on this host")
-@pytest.mark.parametrize("kind", ["evaluation", "htb"])
+@pytest.mark.parametrize("kind", [pytest.param("evaluation", marks=needs_bwrap), "htb"])
 def test_kvm_closed(tmp_path, monkeypatch, kind):
     """/dev/kvm in a view, evaluation or Hack The Box, is /dev/null: opening it and asking the KVM API version fails.
     Outside the view the same call succeeds where this user may open the device (mode 0666, as WSL can leave it)."""
