@@ -559,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="a refusal follow-up: rerun only what the named Claude lanes refused in EVAL_ID (its own evaluation)")
     p.add_argument("--no-retries", action="store_true",
                    help="a new evaluation: every attempt that ended is the result (refusal, provider error, limit); frozen")
-    p.add_argument("--account-slot", type=int, default=0, metavar="N",
+    p.add_argument("--account-slot", type=int, default=None, metavar="N",
                    help="a new evaluation: take slot N (> 0) of each declared account's lock, to run beside another "
                         "evaluation on the same account (frozen; both draw on its cap)")
     p.set_defaults(func=_eval)

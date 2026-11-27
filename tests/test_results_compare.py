@@ -214,13 +214,13 @@ def test_an_evaluation_on_a_second_account_slot_says_so(runs):
     for name in ("dsh", "pi"):
         attempt(ev, name, "c1", True)
     summary = results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}), {"eval-x": None})
-    assert "shared its account" not in results_compare.render(summary, "", "t", "compare-t")["README.md"]
+    assert "could share" not in results_compare.render(summary, "", "t", "compare-t")["README.md"]
     assert "account_slot" not in summary["evals"][0]
     (ev / "eval.json").write_text(json.dumps({**frozen, "account_slot": 1}))
     summary = results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}), {"eval-x": None})
     readme = results_compare.render(summary, "", "t", "compare-t")["README.md"]
-    assert "- ev ran on slot 1 of its account: this run shared its account with another stream" in readme
-    assert "one spending cap (cap_usd)" in readme
+    note = "- ev ran on slot 1 of its account's lock (`--account-slot`): it could share its account with another"
+    assert note in readme and "one spending cap (cap_usd)" in readme and readme.index("## Method") < readme.index(note)
 
 
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):

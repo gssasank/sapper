@@ -250,6 +250,7 @@ def test_two_evaluations_on_one_account_run_side_by_side_on_two_slots(data_dir, 
     assert accounts.AccountLock("acc-a").path.read_text() == a["attempt_id"]  # each slot noted only its own attempt
     assert accounts.AccountLock("acc-a", 1).path.read_text() == b["attempt_id"]
     assert accounts.AccountLock("acc-a", 1).path.name == "account-acc-a.slot1.lock"
+    assert "-a-s1-" in b["attempt_id"] and "-s" not in a["attempt_id"].split("-toy-")[1]  # ids unique across slots
 
 
 def _hold_slot(slot, attempt_id, ready):
@@ -306,11 +307,13 @@ def test_the_slot_is_frozen_and_only_for_a_new_evaluation(data_dir, two_accounts
         set_name="test", lanes="a", eval_id=eval_id, challenges=["toy"], time_limit_s=60, lanes_file=lanes_file,
         account_slot=slot)
     assert run("ev-1", 1) == 0 and json.loads((tmp_path / "ev-1" / "eval.json").read_text())["account_slot"] == 1
-    assert run("ev-1", 0) == 0 and run("ev-1", 1) == 0 and len(launched) == 3  # a resume keeps the frozen slot
-    assert run("ev-0", 0) == 0 and "account_slot" not in json.loads((tmp_path / "ev-0" / "eval.json").read_text())
+    assert run("ev-1", None) == 0 and run("ev-1", 1) == 0 and len(launched) == 3  # a resume keeps the frozen slot
+    assert json.loads((tmp_path / "ev-1" / "eval.json").read_text())["account_slot"] == 1
+    assert run("ev-0", None) == 0 and "account_slot" not in json.loads((tmp_path / "ev-0" / "eval.json").read_text())
     (tmp_path / "ev-0" / "eval.lock").unlink()
     with pytest.raises(RuntimeError, match="another account slot"):
         run("ev-0", 2)
     assert not (tmp_path / "ev-0" / "eval.lock").exists() and len(launched) == 4  # refused before the lock
-    with pytest.raises(ValueError, match="positive"):
-        run("ev-x", -1)
+    for bad in (0, -1):  # an explicit 0 is refused too: leaving the flag out is the usual lock
+        with pytest.raises(ValueError, match="positive"):
+            run("ev-1", bad)

@@ -667,9 +667,10 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
                        f"{change['new_commit'][:7]}, a bookkeeping fix (nothing the agents see or run with): "
                        f"{_md(change['reason'])}. Lanes already running kept their code; lanes started or resumed after "
                        "it ran on the new code (the Code column shows which).")
-    out += [shared_account(ev) for ev in summary["evals"] if ev.get("account_slot")]
-    if method.strip():
-        out += ["", "## Method and limits", "", method.strip()]
+    shared = [shared_account(ev) for ev in summary["evals"] if ev.get("account_slot")]
+    if method.strip() or shared:
+        out += ["", "## Method and limits", ""] + ([method.strip()] if method.strip() else []) \
+            + (["", *shared] if shared else [])
     return "\n".join(out) + "\n"
 
 
@@ -679,9 +680,9 @@ def _round(value):
 
 def shared_account(ev: dict) -> str:
     """The method line of an evaluation run on a second slot of its account's lock (``sapper eval --account-slot``)."""
-    return (f"- {ev['eval_id']} ran on slot {ev['account_slot']} of its account: this run shared its account with another "
-            "stream, so its cost and timing were not measured alone, and both streams drew on the account's one "
-            "spending cap (cap_usd).")
+    return (f"- {ev['eval_id']} ran on slot {ev['account_slot']} of its account's lock (`--account-slot`): it could share "
+            "its account with another evaluation running at the same time, so its cost and timing may not have been "
+            "measured alone, and every stream on the account draws on the account's one spending cap (cap_usd).")
 
 
 def _csv(header: list[str], rows: list[list]) -> str:

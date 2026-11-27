@@ -625,7 +625,8 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             log_event(eval_dir, name, "freeze_mismatch", challenge=cid, reason=str(error))
             say(name, f"STOPPED: {error}")
             return f"freeze mismatch: {error}"
-        attempt_id = new_attempt_id(cid, name)
+        slot = frozen.get("account_slot")  # an id unique beside another evaluation on the same account
+        attempt_id = new_attempt_id(cid, f"{name}-s{slot}" if slot else name)
         if ACCOUNT_LOCK is not None:
             try:  # the previous attempt's leftovers gone first, then this attempt noted
                 ACCOUNT_LOCK.running(attempt_id)
@@ -1075,9 +1076,9 @@ def _retries_off(frozen_path: Path, eval_id: str) -> None:
         raise RuntimeError(f"{eval_id} was frozen with retries; --no-retries applies only to a new evaluation")
 
 
-def _same_slot(frozen_path: Path, eval_id: str, account_slot: int) -> None:
+def _same_slot(frozen_path: Path, eval_id: str, account_slot: int | None) -> None:
     """--account-slot on an existing evaluation: refused unless it is the frozen slot (a resume without it keeps it)."""
-    if account_slot and frozen_path.is_file() and json.loads(frozen_path.read_text()).get("account_slot", 0) != account_slot:
+    if account_slot is not None and frozen_path.is_file() and json.loads(frozen_path.read_text()).get("account_slot", 0) != account_slot:
         raise RuntimeError(f"{eval_id} was frozen with another account slot; --account-slot applies to a new evaluation")
 
 
@@ -1092,9 +1093,9 @@ def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
 
 def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str] | None, time_limit_s: int | None,
          lanes_file: Path | None, accept_code_change_reason: str | None = None, followup_of: str | None = None,
-         retries: bool = True, account_slot: int = 0) -> int:
-    if account_slot < 0:
-        raise ValueError("--account-slot is 0 (the default) or a positive number")
+         retries: bool = True, account_slot: int | None = None) -> int:
+    if account_slot is not None and account_slot < 1:  # None: not given (slot 0, or the frozen slot on a resume)
+        raise ValueError("--account-slot takes a positive number (leave it out for the account's usual lock)")
     if time_limit_s is None:
         time_limit_s = TOOLS_TIME_LIMIT_S if set_name == "tools" else 7200
     if set_name == "tools":
@@ -1165,7 +1166,7 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         only = None if lanes == "all" else [n.strip() for n in lanes.split(",") if n.strip()]
         frozen = create(eval_dir, set_name=set_name, eval_id=eval_id, challenges=challenges,
                         time_limit_s=time_limit_s, lanes_file=(lanes_file or LANES_FILE).resolve(), followup=followup,
-                        only=only, retries=retries, account_slot=account_slot)
+                        only=only, retries=retries, account_slot=account_slot or 0)
         print(f"frozen {eval_id} at {frozen['freeze']['commit'][:12]} in {eval_dir}", flush=True)
         if followup:
             print(f"refusal follow-up of {followup_of}: " + ", ".join(
