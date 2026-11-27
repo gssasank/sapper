@@ -249,7 +249,7 @@ def render(summary: dict, method: str, title: str, folder: str, note: str = "") 
                  "cost_list_usd", "cost_minimum", "cost_unknown", "spend_usd", "spend_unknown", "usage_complete",
                  "flagged", "void", "key_seen"]
     pair_cols = ["a", "b", "tasks", "both", "a_only", "b_only", "neither", "median_ratio", "left_out"]
-    task_cols = ["lane", "challenge", "attempt_id", "solved", "capped_s", "end_reason", "stopped_by", "refused",
+    task_cols = ["lane", "challenge", "attempt_id", "solved", "void", "capped_s", "end_reason", "stopped_by", "refused",
                  "error", "limit", "cost_list_usd", "spend_usd", "usage_complete", "audit", "audit_flags", "audit_review",
                  "view_reads"]
     flat = [{**t, "audit_flags": "; ".join(t["audit_flags"]), "audit_review": "; ".join(t["audit_review"]),

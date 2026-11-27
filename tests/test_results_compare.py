@@ -203,7 +203,7 @@ def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_withou
     assert summary["pairs"][0]["median_ratio"] == round(30 / 0.049, 3)  # c2 only, at the recorded precision
     files = results_compare.render(summary, "", "t", "compare-t")
     published = {(t["lane"], t["challenge"]): t["capped_s"] for t in json.loads(files["summary.json"])["tasks"]}
-    assert published[("pi", "c2")] == 0.0 and "pi,c2,20261126T000000Z-c2-pi,True,0.0," in files["tasks.csv"]
+    assert published[("pi", "c2")] == 0.0 and "pi,c2,20261126T000000Z-c2-pi,True,False,0.0," in files["tasks.csv"]
     assert dsh["route"] == "deepseek https://proxy.example:8443"  # the origin only
     assert results_compare.endpoint_label("https://u:p@[::1]:8443/v1?k=x") == "https://[::1]:8443"
     assert results_compare.cli_label("pi", "1 (lock ab; x)") == "1 (lock ab; x)"
@@ -241,6 +241,9 @@ def test_a_void_attempt_leaves_the_pair_and_the_solved_count(runs):
     assert (summary["pairs"][0]["tasks"], summary["pairs"][0]["left_out"]) == (1, ["c2"])
     readme = results_compare.render(summary, "", "t", "compare-t")["README.md"]
     assert "| 1 | 1 | 0 | 0 | 0 | 1.0 | c2 |" in readme and "A task leaves a pair when" in readme
+    tasks_csv = results_compare.render(summary, "", "t", "compare-t")["tasks.csv"]
+    assert tasks_csv.splitlines()[0].startswith("lane,challenge,attempt_id,solved,void,")
+    assert "dsh,c2,20261126T000000Z-c2-dsh,True,True," in tasks_csv
 
 
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):
