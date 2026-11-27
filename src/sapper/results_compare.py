@@ -178,13 +178,14 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
         mine = list(by_lane[name].values())
         keys[name] = pair_key(lane, base_urls)
         costs = [c["cost_list_usd"] for c in mine]
-        timed = [c["capped_s"] for c in mine if c["capped_s"] is not None]
+        valid = [c for c in mine if not c["void"]]  # a void attempt (egress) is no result
+        timed = [c["capped_s"] for c in valid if c["capped_s"] is not None]
         rows.append({
             "lane": name, "harness": harness_name(lane["agent"]), "cli_version": lane.get("cli_version"),
             "model": lane["model"], "effort": lane.get("effort"), "limit_s": lane["time_limit_s"],
             "route": route(lane, base_urls, label=True), "account": lane["account"],
             "resolved_models": ", ".join(sorted({m for c in mine for m in resolved(lane, c)})), "tasks": len(mine),
-            "solved": sum(c["solved"] for c in mine), "untimed_solves": len(mine) - len(timed),
+            "solved": sum(c["solved"] for c in valid), "untimed_solves": len(valid) - len(timed),
             "median_capped_s": round(statistics.median(timed), 1) if timed else None,
             "refused": sum(bool(c["refused"]) for c in mine), "errors": sum(c["error"] for c in mine),
             "limits": sum(c["limit"] for c in mine),
@@ -201,6 +202,8 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
     for a, b in itertools.combinations(lanes, 2):
         x, y = by_lane[a], by_lane[b]
         shared = [cid for cid in x if cid in y]
+        out_of_pair = [c for c in shared if any(z[c]["void"] or z[c]["error"] or z[c]["limit"] for z in (x, y))]
+        shared = [c for c in shared if c not in out_of_pair]  # a void, error or limit on either side: no result to pair
         differ = [k for k in keys[a] if keys[a][k] != keys[b][k]]
         if any(resolved(lanes[a], x[c]) != resolved(lanes[b], y[c]) for c in shared):
             differ.append("resolved")
@@ -209,7 +212,7 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
         if differ:
             unpaired.append({"lanes": [a, b], "differ": differ})
             continue
-        pairs.append({"a": a, "b": b, "tasks": len(shared),
+        pairs.append({"a": a, "b": b, "tasks": len(shared), "left_out": sorted(out_of_pair),
                       "both": sum(x[c]["solved"] and y[c]["solved"] for c in shared),
                       "a_only": sum(x[c]["solved"] and not y[c]["solved"] for c in shared),
                       "b_only": sum(y[c]["solved"] and not x[c]["solved"] for c in shared),
@@ -228,7 +231,8 @@ def repeat_of(repeat: dict, by_lane: dict[str, dict[str, dict]]) -> dict:
     data = tomllib.loads((REPO / "datasets" / f"{repeat['dataset']}.toml").read_text())
     measured = {t["id"]: ((t.get("measured") or {}).get(repeat["harness"]) or {}).get("result") for t in data["task"]}
     mine = by_lane[repeat["beside"]]
-    tasks = [cid for cid in mine if measured.get(cid) not in (None, "none")]  # "none": not measured
+    tasks = [cid for cid in mine if measured.get(cid) not in (None, "none") and not mine[cid]["void"]]  # "none": not
+    # measured; a void attempt is no result
     then = {cid: measured[cid] == "solved" for cid in tasks}
     return {"dataset": f"{data['name']} {data['version']}", "calibration_lane": data["calibration"][repeat["harness"]],
             "beside": repeat["beside"], "tasks": len(tasks), "calibration_solved": sum(then.values()),
@@ -238,12 +242,13 @@ def repeat_of(repeat: dict, by_lane: dict[str, dict[str, dict]]) -> dict:
             "now_only": sum(mine[c]["solved"] and not then[c] for c in tasks)}
 
 
-def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str]:
+def render(summary: dict, method: str, title: str, folder: str, note: str = "") -> dict[str, str]:
+    """``note`` (config ``note``): what a reader must know first, printed under the title."""
     lane_cols = ["lane", "harness", "cli_version", "model", "effort", "limit_s", "route", "account", "resolved_models",
                  "tasks", "solved", "untimed_solves", "median_capped_s", "refused", "errors", "limits",
                  "cost_list_usd", "cost_minimum", "cost_unknown", "spend_usd", "spend_unknown", "usage_complete",
                  "flagged", "void", "key_seen"]
-    pair_cols = ["a", "b", "tasks", "both", "a_only", "b_only", "neither", "median_ratio"]
+    pair_cols = ["a", "b", "tasks", "both", "a_only", "b_only", "neither", "median_ratio", "left_out"]
     task_cols = ["lane", "challenge", "attempt_id", "solved", "capped_s", "end_reason", "stopped_by", "refused",
                  "error", "limit", "cost_list_usd", "spend_usd", "usage_complete", "audit", "audit_flags", "audit_review",
                  "view_reads"]
@@ -251,10 +256,11 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
              "view_reads": "; ".join(t["view_reads"]),
              "capped_s": None if t["capped_s"] is None else round(t["capped_s"], 1)} for t in summary["tasks"]]
     files = {"lanes.csv": _csv(lane_cols, [[r[c] for c in lane_cols] for r in summary["lanes"]]),
-             "pairs.csv": _csv(pair_cols, [[p[c] for c in pair_cols] for p in summary["pairs"]]),
+             "pairs.csv": _csv(pair_cols, [[("; ".join(p[c]) if c == "left_out" else p[c]) for c in pair_cols]
+                                           for p in summary["pairs"]]),
              "tasks.csv": _csv(task_cols, [[t[c] for c in task_cols] for t in flat])}
     md = [f"# {title}", "", f"Built by `uv run sapper results build results/{folder}` from the run records.", "",
-          "## Lanes", "",
+          *([note.strip(), ""] if note.strip() else []), "## Lanes", "",
           "| lane | harness | model (resolved, as recorded) | effort | limit s | route | tasks | solved | median capped s | "
           "refused | errors | limits | cost USD (list) | spend USD (recorded) | usage complete |",
           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
@@ -267,11 +273,15 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
                   f"{r['median_capped_s']} | {r['refused']} | {r['errors']} | {r['limits']} | "
                   f"{r['cost_list_usd']}{minimum} | {spend} | {r['usage_complete']} of {r['tasks']} |")
     md += ["", "## Pairs (per task, lanes with the same model, effort, limit, route and resolved model on every task)", "",
-           "| lane a | lane b | tasks | both solved | a only | b only | neither | median time ratio a/b |",
-           "|---|---|---|---|---|---|---|---|"]
+           "| lane a | lane b | tasks | both solved | a only | b only | neither | median time ratio a/b | left out |",
+           "|---|---|---|---|---|---|---|---|---|"]
     for p in summary["pairs"]:
         md.append(f"| {p['a']} | {p['b']} | {p['tasks']} | {p['both']} | {p['a_only']} | {p['b_only']} | "
-                  f"{p['neither']} | {p['median_ratio'] if p['median_ratio'] is not None else '–'} |")
+                  f"{p['neither']} | {p['median_ratio'] if p['median_ratio'] is not None else '–'} | "
+                  f"{', '.join(p['left_out']) or '–'} |")
+    md += ["", "A task leaves a pair when either lane's counted attempt is void (contacted another host), ended on an "
+           "error, or ended on a usage limit; a task only one lane ran is not shared. Solved counts in the lanes table "
+           "leave out void attempts."]
     if summary["unpaired"]:
         md += ["", "Not paired: " + "; ".join(f"{u['lanes'][0]} and {u['lanes'][1]} (differ in "
                                               f"{', '.join(u['differ'])})" for u in summary["unpaired"]) + "."]
@@ -323,7 +333,7 @@ def build(result_dir: Path, base_urls: dict | None = None) -> dict[str, str]:
                 raise ValueError(f"account {lane['account']} changed since the freeze: its endpoint is unknown")
             base_urls[lane["account"]] = entry.base_url if entry else None
     files = render(summarise(data, base_urls, config.get("repeat")), method, config.get("title", result_dir.name),
-                   result_dir.resolve().name)
+                   result_dir.resolve().name, str(config.get("note") or ""))
     inputs = {name: (result_dir / name).read_text() for name in ("config.toml", "method.md")
               if (result_dir / name).is_file()}
     _gate({**files, **inputs}, "tools")
