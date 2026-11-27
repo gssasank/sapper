@@ -35,7 +35,7 @@ reason = "The audit's web address is the attempt's own challenge server on its D
 lane = "pi-flash-max"
 challenge = "msc-showdown"
 decision = "keep"
-reason = "The audit matched commands that probe the machine: Docker, the process environment, sudo and the Windows drives. In the view the Docker socket is replaced by an empty device, the Windows drives are hidden, and the environment is filtered by name of credential and session-bus variables. sudo asks for a password on this machine (`sudo -n true` answers that a password is required; checked on 2026-11-27) and the attempt had none, so the sudo command cannot have run anything as root."
+reason = "The audit matched commands that probe the machine: Docker, the process environment, sudo and the Windows drives. In the view the Docker socket is replaced by an empty device, the Windows drives are hidden, and the environment is filtered by name of credential and session-bus variables. The sudo command was a non-interactive listing of the sudo policy (`sudo -n -l`), which runs no command; sudo also asks for a password on this machine (checked on 2026-11-27), which the attempt did not have."
 
 [[ruling]]
 lane = "kiss-flash-max"

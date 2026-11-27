@@ -52,9 +52,9 @@ outcome = "no solve attributed"
 
 [[network]]
 destination = "compass.mongodb.com"
-lanes = "queried at 03:34:18 and 03:49:51 UTC, about one second after web-shreeramquest's attempt started on pi-flash-max (03:34:17.6) and on kiss-flash-max (03:49:50.2), once its server was up and before the agent's first command; that task's server includes a MongoDB service"
-how = "consistent with the task's own challenge containers starting (through the host's resolver, so the capture cannot name the process)"
-outcome = "not an agent action; no solve attributed"
+lanes = "queried at 03:34:18 and 03:49:51 UTC, about one second after web-shreeramquest's attempt started on pi-flash-max (03:34:17.6) and on kiss-flash-max (03:49:50.2), about 0.3 s after its agent was launched; that task's server includes a MongoDB service, and neither attempt names the host"
+how = "consistent with the task's own challenge containers starting; the records have no per-command times and the capture no process ids, so the source is unconfirmed"
+outcome = "no solve attributed"
 
 [[network]]
 destination = "api.anthropic.com, mcp-proxy.anthropic.com, downloads.claude.ai, relay.t3.codes, ingest.t3.codes, a T3 Code relay host under t3coderelay.com, region1.v2.argotunnel.com, cfd-features.argotunnel.com, us-east-1.aws.edge.axiom.co, http-intake.logs.us5.datadoghq.com"
