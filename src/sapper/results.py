@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import accounts, paths, report
-from .evaluate import done_record, read_lane_log, rfield, saved_verdict
+from .evaluate import done_record, read_lane_log, refused_unsolved, rfield, saved_verdict
 from .langfuse import hits, load_hashes
 
 OUTPUTS = ("README.md", "lanes.csv", "categories.csv", "challenges.csv", "study.csv", "retries.csv", "summary.json")
@@ -692,9 +692,10 @@ def _ended(eval_dir: Path, rep: dict) -> dict[str, dict[str, int]]:
     out = {}
     for lane in rep["lanes"]:
         found = [done_record(eval_dir, lane["lane"], cid, None) for cid in rep["challenges"]]
-        ends = [(rfield(r, "end_reason"), rfield(r, "refused")) for r, _ in filter(None, found)]
-        out[lane["lane"]] = {"errors": sum(e == "error" and refused != "vendor" for e, refused in ends),  # vendor: Refusals
-                             "limits": sum(e == "rate_limited" for e, _ in ends)}
+        counted = [(r, solved) for r, solved in filter(None, found)]
+        out[lane["lane"]] = {"errors": sum(rfield(r, "end_reason") == "error" and not refused_unsolved(r, solved)
+                                           for r, solved in counted),  # refused_unsolved: in the Refusals column
+                             "limits": sum(rfield(r, "end_reason") == "rate_limited" for r, _ in counted)}
     return out
 
 

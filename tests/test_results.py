@@ -101,6 +101,11 @@ def test_an_evaluation_without_retries_counts_provider_errors_and_limits_beside_
     table = results.headline(json.loads(results.build(result_set)["summary.json"]))
     assert [line for line in table.splitlines() if line.startswith("| fake-b")][0].endswith(" 1 / 0 |")  # a suspected
     # refusal is not in the Refusals column, so it is counted here
+    record_path.write_text(json.dumps({**record, "retries": "off", "solved": True,
+                                       "result": {**record["result"], "end_reason": "error", "refused": "vendor"}}))
+    table = results.headline(json.loads(results.build(result_set)["summary.json"]))
+    assert [line for line in table.splitlines() if line.startswith("| fake-b")][0].endswith(" 1 / 0 |")  # solved:
+    # not in the Refusals column either, so counted here
     table = results.headline(json.loads(files["summary.json"]))  # the lanes table
     rows = {line.split(" |")[0]: line for line in table.splitlines() if line.startswith("| fake-")}
     assert rows["| fake-a"].endswith(" 0 / 0 |") and rows["| fake-b"].endswith(" 1 / 0 |")
