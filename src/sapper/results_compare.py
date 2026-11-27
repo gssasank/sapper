@@ -295,7 +295,7 @@ def render(summary: dict, method: str, title: str, folder: str) -> dict[str, str
     md += [f"- `{e['eval_id']}` at `{e['commit'][:12]}`: {e['challenges']} tasks, limit {e['time_limit_s']} s, "
            f"retries {e['retries']}" for e in summary["evals"]]
     shared = [shared_account(e) for e in summary["evals"] if e.get("account_slot")]
-    md += ["", "## Method", "", method.strip(), ""] + ([*shared, ""] if shared else [])
+    md += ["", "## Method", ""] + ([*shared, ""] if shared else []) + [method.strip(), ""]  # the note first
     files["README.md"] = "\n".join(md) + "\n"
     published = [{**t, "capped_s": None if t["capped_s"] is None else round(t["capped_s"], 1)} for t in summary["tasks"]]
     files["summary.json"] = json.dumps({**summary, "tasks": published,  # rounded as in tasks.csv

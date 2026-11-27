@@ -71,7 +71,7 @@ def test_an_evaluation_on_a_second_account_slot_is_named_in_the_method(result_se
     note = ("- ev-results ran on slot 1 of its account's lock (`--account-slot`): it could share its account with another "
             "evaluation running at the same time, so its cost and timing may not have been measured alone, and every "
             "stream on the account draws on the account's one spending cap (cap_usd).")
-    assert note in readme and readme.index("## Method and limits") < readme.index(note)
+    assert note in readme and readme.index("## Method and limits") < readme.index(note) < readme.index("One run per lane")
 
 
 def test_an_excluded_solve_is_not_counted_and_a_kept_one_is_footnoted(result_set):

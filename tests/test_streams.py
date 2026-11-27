@@ -250,7 +250,7 @@ def test_two_evaluations_on_one_account_run_side_by_side_on_two_slots(data_dir, 
     assert accounts.AccountLock("acc-a").path.read_text() == a["attempt_id"]  # each slot noted only its own attempt
     assert accounts.AccountLock("acc-a", 1).path.read_text() == b["attempt_id"]
     assert accounts.AccountLock("acc-a", 1).path.name == "account-acc-a.slot1.lock"
-    assert "-a-s1-" in b["attempt_id"] and "-s" not in a["attempt_id"].split("-toy-")[1]  # ids unique across slots
+    assert b["attempt_id"].startswith("s1-2") and a["attempt_id"].startswith("2")  # ids can never be equal across slots
 
 
 def _hold_slot(slot, attempt_id, ready):
@@ -262,27 +262,29 @@ def _hold_slot(slot, attempt_id, ready):
     time.sleep(60)
 
 
-def test_a_slot_kills_only_what_its_own_dead_holder_left(data_dir, two_accounts):
-    holders = []
-    for slot, attempt_id in ((0, "att-slot-zero"), (1, "att-slot-one")):
+@pytest.mark.parametrize("dies, lives", [(1, 0), (0, 1)])
+def test_a_slot_neither_waits_for_kills_nor_is_killed_by_the_other(data_dir, two_accounts, dies, lives):
+    ids = {0: "att-slot-zero", 1: "att-slot-one"}
+    holders = {}
+    for slot, attempt_id in ids.items():
         ready = FORK.Event()
-        holders.append(FORK.Process(target=_hold_slot, args=(slot, attempt_id, ready)))
-        holders[-1].start()
+        holders[slot] = FORK.Process(target=_hold_slot, args=(slot, attempt_id, ready))
+        holders[slot].start()
         assert ready.wait(10)
     deadline = time.monotonic() + 5
-    while not (procs.marked("att-slot-zero") and procs.marked("att-slot-one")) and time.monotonic() < deadline:
+    while not all(procs.marked(i) for i in ids.values()) and time.monotonic() < deadline:
         time.sleep(0.05)
-    (zero,), (one,) = procs.marked("att-slot-zero"), procs.marked("att-slot-one")
-    os.kill(holders[1].pid, signal.SIGKILL)  # slot 1's stream dies; slot 0's keeps running
-    holders[1].join(10)
-    lock = accounts.AccountLock("acc-a", 1)
-    assert lock.acquire(wait_s=0.1) == [one]  # slot 0 is still held: slot 1 does not wait for it
-    assert procs.marked("att-slot-zero") == [zero]  # never killed, and slot 0's file never written
-    assert accounts.AccountLock("acc-a").path.read_text() == "att-slot-zero"
+    (dead_child,), (live_child,) = procs.marked(ids[dies]), procs.marked(ids[lives])
+    os.kill(holders[dies].pid, signal.SIGKILL)  # one slot's stream dies; the other's keeps running
+    holders[dies].join(10)
+    lock = accounts.AccountLock("acc-a", dies)
+    assert lock.acquire(wait_s=0.1) == [dead_child]  # the other slot is still held: no wait for it
+    assert procs.marked(ids[lives]) == [live_child]  # the other slot's attempt is never killed
+    assert accounts.AccountLock("acc-a", lives).path.read_text() == ids[lives]  # nor its file written
     lock.release()
-    os.kill(holders[0].pid, signal.SIGKILL)
-    holders[0].join(10)
-    procs.kill_marked("att-slot-zero")
+    os.kill(holders[lives].pid, signal.SIGKILL)
+    holders[lives].join(10)
+    procs.kill_marked(ids[lives])
 
 
 def test_the_slot_is_frozen_and_only_for_a_new_evaluation(data_dir, two_accounts, tmp_path, monkeypatch):
@@ -314,6 +316,10 @@ def test_the_slot_is_frozen_and_only_for_a_new_evaluation(data_dir, two_accounts
     with pytest.raises(RuntimeError, match="another account slot"):
         run("ev-0", 2)
     assert not (tmp_path / "ev-0" / "eval.lock").exists() and len(launched) == 4  # refused before the lock
-    for bad in (0, -1):  # an explicit 0 is refused too: leaving the flag out is the usual lock
-        with pytest.raises(ValueError, match="positive"):
+    for bad in (0, -1, 10):  # an explicit 0 is refused too: leaving the flag out is the usual lock
+        with pytest.raises(ValueError, match="1 to 9"):
             run("ev-1", bad)
+    lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\n')  # its built-in account: no lock
+    with pytest.raises(ValueError, match="declared account"):
+        run("ev-builtin", 1)
+    assert not (tmp_path / "ev-builtin" / "eval.json").exists()

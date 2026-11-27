@@ -668,9 +668,9 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
                        f"{_md(change['reason'])}. Lanes already running kept their code; lanes started or resumed after "
                        "it ran on the new code (the Code column shows which).")
     shared = [shared_account(ev) for ev in summary["evals"] if ev.get("account_slot")]
-    if method.strip() or shared:
-        out += ["", "## Method and limits", ""] + ([method.strip()] if method.strip() else []) \
-            + (["", *shared] if shared else [])
+    if method.strip() or shared:  # the note first, under the generated heading (method.md may hold its own headings)
+        out += ["", "## Method and limits", ""] + ([*shared, ""] if shared else []) \
+            + ([method.strip()] if method.strip() else [])
     return "\n".join(out) + "\n"
 
 
