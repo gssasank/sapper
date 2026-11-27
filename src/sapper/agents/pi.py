@@ -11,6 +11,9 @@ install telemetry and analytics off) and ``models.json``, which names the accoun
 and never in Pi's environment: a bash call that prints its environment does not print it (the spike checked).
 ``PI_OFFLINE=1``. A kit with an MCP server is refused (Pi takes no MCP here).
 
+**View.** The subscription logins ``~/.claude``, ``~/.claude.json`` and ``~/.codex`` are hidden, as KISS's view hides
+them (``LOGINS``; judge ruling 2026-11-27, A2).
+
 **Outcome.** Pi exits 0 after a provider error too, so the outcome comes from the stream: the last assistant
 message's ``stopReason`` and ``errorMessage``. A 429 or a usage-limit text is ``rate_limited``; a content-filter
 error is a vendor refusal, as the DeepSeek adapter classifies it; anything else is an ``error``. Usage per assistant
@@ -40,6 +43,7 @@ FLAGS = ["--mode", "json", "-p", "--no-session", "--no-context-files", "--no-ski
          "--no-extensions", "--no-mcp", "--no-themes", "-na"]
 SETTINGS = {"enableInstallTelemetry": False, "enableAnalytics": False, "retry": {"enabled": False}}
 EFFORTS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+LOGINS = (".claude", ".claude.json", ".codex")  # under the home folder, hidden in Pi's view
 
 
 def placeholder_usage(message: dict) -> bool:
@@ -206,7 +210,7 @@ class PiAdapter:
         read_end, write_end = os.pipe()
         os.write(write_end, key.encode())
         os.close(write_end)
-        launch = sandbox.wrap(spec, data=((read_end, KEY_IN_VIEW),)) + argv
+        launch = sandbox.wrap(spec, data=((read_end, KEY_IN_VIEW),), hide=tuple(Path.home() / n for n in LOGINS)) + argv
         notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
         stream = PiStream(str(spec.workdir))
         transcript = spec.log_dir / INFO.transcript

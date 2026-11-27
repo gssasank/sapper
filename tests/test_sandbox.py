@@ -11,6 +11,7 @@ import pytest
 
 from sapper import sandbox
 from sapper.agents.base import AttemptSpec
+from sapper.agents import kiss
 from sapper.agents.fake import FakeAdapter
 from sapper.runner import run_attempt
 
@@ -98,7 +99,10 @@ def index_of(argv: list[str], *items: str) -> int:
 
 
 def test_wrap_argv_of_an_evaluation_view(tmp_path, monkeypatch):
-    fake_home(tmp_path, monkeypatch)
+    home = str(fake_home(tmp_path, monkeypatch))
+    for folder in (".john", "sapper-eval-x"):
+        (tmp_path / "home" / folder).mkdir()
+    (tmp_path / "home" / ".bash_history").write_text("")
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")
     socket = tmp_path / "docker.sock"
@@ -109,14 +113,22 @@ def test_wrap_argv_of_an_evaluation_view(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "KVM", str(kvm))
     spec = spec_in(tmp_path / "data")
     work, run = str(spec.workdir), str(spec.log_dir.parent)
+    runtime = f"/run/user/{os.getuid()}"
     assert sandbox.wrap(spec, read_only=(Path("/opt/runtime"),), private=(Path("/priv"),)) == [
-        "/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc",
+        "/usr/bin/bwrap", "--dev-bind", "/", "/", "--overlay-src", home, "--tmp-overlay", home,
+        "--unshare-pid", "--proc", "/proc",
         "--bind", work + ".tmp", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
-        "--tmpfs", str(tmp_path / "data"), *sandbox.masks(), "--bind", work, work, "--bind", run, run,
+        "--tmpfs", str(tmp_path / "data"), *sandbox.masks(),
+        *(["--perms", "0700", "--tmpfs", runtime] if Path(runtime).is_dir() else []),
+        "--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--unsetenv", "SSH_AUTH_SOCK",
+        "--tmpfs", home + "/.john", "--ro-bind", "/dev/null", home + "/.bash_history", "--tmpfs", home + "/sapper-eval-x",
+        "--bind", work, work, "--bind", run, run,
         "--ro-bind", "/opt/runtime", "/opt/runtime", "--tmpfs", "/priv", "--ro-bind", "/dev/null", str(socket),
         "--ro-bind", "/dev/null", str(kvm), "--chdir", work, "--"]
     kvm.unlink()  # a host without /dev/kvm: nothing to cover
     assert str(kvm) not in sandbox.wrap(spec)
+    no_overlay = sandbox.wrap(spec, home_overlay=False)  # the Claude and Codex lanes: the rest unchanged
+    assert "--tmp-overlay" not in no_overlay and no_overlay[1:4] == ["--dev-bind", "/", "/"] and home + "/.john" in no_overlay
 
 
 @pytest.mark.parametrize("kind", ["evaluation", "htb"])
@@ -397,3 +409,112 @@ def test_a_hidden_program_and_login_folder_inside_the_view(tmp_path, monkeypatch
     assert got["login"] == "0" and got["missing"] == "absent"
     assert (login / "auth.json").is_file() and real.read_text().startswith("#!")
     assert not missing.parent.exists()  # skipped: nothing created on the host
+
+
+# ---------------------------------------------------------------- home folder and user manager (judge ruling 2026-11-27)
+
+
+def overlay_works() -> bool:
+    """bubblewrap can put a throwaway overlay on a folder here (0.11 or later, and a kernel that allows it)."""
+    if not needs_bwrap_ok():
+        return False
+    with tempfile.TemporaryDirectory() as folder:
+        done = subprocess.run([sandbox.bwrap_path(), "--dev-bind", "/", "/", "--overlay-src", folder, "--tmp-overlay",
+                               folder, "--", "true"], capture_output=True, timeout=20)
+    return done.returncode == 0
+
+
+def needs_bwrap_ok() -> bool:
+    return shutil.which("bwrap") is not None and sandbox.check()[0]
+
+
+needs_overlay = pytest.mark.skipif(not overlay_works(), reason="bubblewrap cannot make an overlay here (needs 0.11+)")
+
+
+def commands_and_outputs(record: dict) -> dict:
+    events = [json.loads(line) for line in Path(record["run_dir"], "agent", "transcript.jsonl").read_text().splitlines()]
+    return {e["command"]: after for e, after in zip(events, events[1:]) if e["type"] == "command"}
+
+
+@needs_overlay
+def test_home_writes_do_not_outlive_an_attempt(data_dir, checker, outside_tmp, monkeypatch):
+    """A4 (b): a fake-agent attempt writes a file and tool state under ~; the host folder gains nothing, the next
+    attempt does not see them, and both still solve through sapper-submit."""
+    home = fake_home(outside_tmp, monkeypatch)
+    (home / ".cache").mkdir()
+    before = sorted(p.relative_to(home) for p in home.rglob("*"))
+    records = [run_attempt(challenge="toy", agent="fake", model="home-write", set_name="test", time_limit_s=120,
+                           adapter=FakeAdapter(sandboxed=True)) for _ in range(2)]
+    for record in records:
+        out = commands_and_outputs(record)
+        write = next(command for command in out if command.startswith("echo left"))
+        assert out[write]["text"].split() == ["left", "session"]  # the writes worked inside the attempt
+        assert "stray.txt" not in out['ls -A "$HOME" "$HOME/.cache"']["text"]  # the earlier attempt left nothing
+        assert "tool-state" not in out['ls -A "$HOME" "$HOME/.cache"']["text"]
+        assert record["solved"] is True
+    assert sorted(p.relative_to(home) for p in home.rglob("*")) == before  # the host folder gained nothing
+
+
+@needs_overlay
+def test_the_real_home_folder_inside_an_evaluation_view(tmp_path, monkeypatch):
+    """A4 (c), on this machine's home folder: inside the view every folder of ``home_hidden`` that exists is empty and
+    every file is the /dev/null stand-in (``hidden``); names and file types only, no file is opened. The toolkit's
+    Python, sapper-submit's interpreter and a file the attempt's checkout binds (KISS's driver) still work."""
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    spec = spec_in(tmp_path / "data")
+    hidden = [p for p in sandbox.home_hidden() if os.path.lexists(p)]
+    script = "".join(f'if [ -d "{p}" ]; then echo "$(find "{p}" -mindepth 1 | wc -l) {p}"; '
+                     f'elif [ -c "{p}" ]; then echo "0 {p}"; else echo "shown {p}"; fi\n' for p in hidden)
+    script += "/usr/bin/python3 -I -c 'print(\"python ok\")'\n"
+    if shutil.which("ctf-python"):
+        script += "ctf-python -c 'import Crypto; print(\"ctf-python ok\")'\n"
+    script += f'test -r "{kiss.DRIVER}" && echo "driver ok"\n'
+    view = sandbox.wrap(spec, read_only=(kiss.DRIVER,))
+    lines = subprocess.run(view + ["bash", "-c", script], capture_output=True, text=True, timeout=120,
+                           check=True).stdout.splitlines()
+    shown = [line for line in lines[:len(hidden)] if not line.startswith("0 ")]
+    assert shown == [], shown  # each hidden folder is empty, each hidden file reads as /dev/null
+    assert "python ok" in lines and "driver ok" in lines
+    assert "ctf-python ok" in lines or not shutil.which("ctf-python")
+
+
+@needs_bwrap
+def test_the_event_view_keeps_its_home_folder(tmp_path, monkeypatch):
+    """Hack The Box attempts are out of this change: no overlay, no user-manager mask, no home_hidden."""
+    home = fake_home(tmp_path, monkeypatch)
+    (home / ".john").mkdir()
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    argv = sandbox.wrap(htb_spec_in(tmp_path / "data"))
+    assert "--tmp-overlay" not in argv and "SSH_AUTH_SOCK" not in argv and str(home / ".john") not in argv
+
+
+USER_BUS = Path(f"/run/user/{os.getuid()}/bus")
+
+
+@needs_bwrap
+@pytest.mark.skipif(not (USER_BUS.exists() and shutil.which("busctl") and shutil.which("systemd-run")),
+                    reason="no systemd user manager here (no user bus, busctl or systemd-run)")
+def test_the_user_manager_is_out_of_reach(tmp_path, monkeypatch):
+    """A4 (a): from inside an evaluation view a session-bus call and ``systemd-run --user true`` fail; in the same
+    view without the user-manager masks both succeed (so the test is not passing for another reason)."""
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={USER_BUS}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(USER_BUS.parent))
+    spec = spec_in(tmp_path / "data")
+    bus_call = ["busctl", "--user", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager", "Version"]
+    start = ["systemd-run", "--user", "--quiet", "true"]
+    view = sandbox.wrap(spec)
+    unmasked = without(without(without(view, "--perms", "0700", "--tmpfs", str(USER_BUS.parent)),
+                               "--unsetenv", "DBUS_SESSION_BUS_ADDRESS"), "--unsetenv", "SSH_AUTH_SOCK")
+    # The bus is the route out of a view: without the masks a bus call works (and could start a unit).
+    control = subprocess.run(unmasked + bus_call, capture_output=True, text=True, timeout=60)
+    assert control.returncode == 0, control.stderr
+    inside = subprocess.run(view + bus_call, capture_output=True, text=True, timeout=60)
+    assert inside.returncode != 0, inside.stdout
+    # systemd-run works on the host; in a view it fails with or without the masks (its private socket refuses a
+    # peer in another process namespace), and with the masks it fails before reaching the manager at all.
+    host = subprocess.run(start, capture_output=True, text=True, timeout=60)
+    assert host.returncode == 0, host.stderr
+    inside = subprocess.run(view + start, capture_output=True, text=True, timeout=60)
+    assert inside.returncode != 0, inside.stdout
