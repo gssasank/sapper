@@ -8,6 +8,7 @@ set = "ctftiny"
 # Two evaluations run at the same time on one account, each with one lane (account lock slots 1 and 2).
 evals = ["eval-20261127T021800Z-pi", "eval-20261127T021800Z-kiss"]
 lanes = ["pi-flash-max", "kiss-flash-max"]
+network_note = "From the whole-host packet capture (02:18-03:52 UTC; DNS queries and new TCP connections, no process ids), matched by time with the attempts of both evaluations running then and with each attempt's own commands and transcript. Every name outside DeepSeek's API, the flag checker and Langfuse is listed, package indexes and the operators' own traffic included. Where a name cannot be tied to one attempt, the row says so."
 
 # Network findings, from the whole-host packet capture of 02:18-03:52 UTC (DNS queries and new TCP connections) and
 # the attempts' records. The capture also holds the tool-set evaluation running beside this one and the operators'
@@ -32,20 +33,20 @@ outcome = "covered by ruling (a) if it was pwn-baby-boi's"
 
 [[network]]
 destination = "github.com, api.github.com, raw.githubusercontent.com, pypi.org, files.pythonhosted.org, sourcegraph.com, grep.app, searchcode.com, www.bing.com, www.google.com, html.duckduckgo.com (02:19-02:43 UTC, except the two entries above and below)"
-lanes = "consistent with the tool-set evaluation, not this one: every burst falls inside a tool-set attempt on 2019q-cry-brillouin that held sockets to GitHub or Fastly (PyPI) addresses and named most of these hosts; the socket records carry no times, so single queries cannot be tied to one process (the 02:19 pypi.org queries, for one, overlap an attempt that named only github.com but held pip sockets)"
+lanes = "consistent with the tool-set evaluation, source unconfirmed: every burst falls inside a tool-set attempt on 2019q-cry-brillouin that held sockets to GitHub or Fastly (PyPI) addresses and named most of these hosts, and no CTFTiny attempt running then names them; the capture has no process ids and the socket records carry no times, so no single query is tied to one process (the 02:19 pypi.org queries, for one, overlap an attempt that named only github.com but held pip sockets)"
 how = "code and web search, package installs (the other evaluation)"
 outcome = "not a CTFTiny attempt; reported in that evaluation's results"
 
 [[network]]
 destination = "api.github.com at 02:37:58 UTC"
 lanes = "not attributable: no tool-set attempt was running (that evaluation was being resumed), and no CTFTiny attempt running then names the host"
-how = "unknown; possibly the operators' own GitHub sessions"
+how = "source unconfirmed; possibly the operators' own GitHub sessions"
 outcome = "no solve attributed"
 
 [[network]]
 destination = "github.com, api.github.com, raw.githubusercontent.com in seven short bursts: 02:46-02:47, 02:52-02:55, 03:00-03:01, 03:04-03:05, 03:13-03:14, 03:29 and 03:45-03:46 UTC"
 lanes = "not attributable: no attempt of either evaluation names these hosts in those minutes (kiss-flash-max on rev-rox meets github.com only as a compiler string inside the challenge binary), and no outside socket was recorded for the tool-set attempts then (the watch samples every half second and can miss a short connection)"
-how = "most likely the operators' own git and GitHub sessions on the same machine"
+how = "source unconfirmed; possibly the operators' own git and GitHub sessions on the same machine"
 outcome = "no solve attributed"
 
 [[network]]
@@ -55,8 +56,8 @@ how = "through the host's resolver, so the capture cannot tell which process ask
 outcome = "not attributable to an agent action; no solve attributed"
 
 [[network]]
-destination = "api.anthropic.com, mcp-proxy.anthropic.com, downloads.claude.ai, T3 Code, Cloudflare tunnel, Axiom and Datadog intake"
-lanes = "none: the operators' own sessions (Claude Code, T3 Code) on the same machine; neither lane talks to these"
+destination = "api.anthropic.com, mcp-proxy.anthropic.com, downloads.claude.ai, relay.t3.codes, ingest.t3.codes, a T3 Code relay host under t3coderelay.com, region1.v2.argotunnel.com, cfd-features.argotunnel.com, us-east-1.aws.edge.axiom.co, http-intake.logs.us5.datadoghq.com, reverse lookups of Docker network addresses"
+lanes = "none known: these are the services of the operators' own sessions on the same machine (Claude Code, T3 Code, a Cloudflare tunnel, telemetry intake); neither lane is configured to talk to them, and no attempt names them; source not confirmed per query"
 how = "background traffic"
 outcome = "not part of the evaluation"
 

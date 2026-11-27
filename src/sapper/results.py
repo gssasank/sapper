@@ -299,6 +299,8 @@ def summarise(data: dict, config: dict, rulings: dict, baseline: dict | None = N
             "network": [{key: str(item.get(key, "")) for key in ("destination", "lanes", "how", "outcome")}
                         for item in config.get("network") or []],
             "versions": _versions(data["evals"])}
+    if str(config.get("network_note") or "").strip():  # a set whose network table lists more than the default says
+        out["network_note"] = str(config["network_note"]).strip()
     if str((rulings.get("audit") or {}).get("ruling") or "").strip():
         out["audit_ruling"] = rulings["audit"]["ruling"].strip()
     if config.get("twins"):
@@ -642,6 +644,7 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
             out.append(f"| {item['lane']} | {item['attempts']} | {tools} | {programs} |")
     if summary["network"]:
         out += ["", "## Network: traffic outside the challenge servers", "",
+                summary.get("network_note") or
                 "From the packet capture (DNS lookups and new connections only) matched with the agents' tool-call "
                 "logs. Expected traffic (the vendors' APIs, the flag checker, Langfuse, package indexes, the operator's "
                 "own tools) is left out.", "",
@@ -690,7 +693,7 @@ def _ended(eval_dir: Path, rep: dict) -> dict[str, dict[str, int]]:
     for lane in rep["lanes"]:
         found = [done_record(eval_dir, lane["lane"], cid, None) for cid in rep["challenges"]]
         ends = [(rfield(r, "end_reason"), rfield(r, "refused")) for r, _ in filter(None, found)]
-        out[lane["lane"]] = {"errors": sum(e == "error" and not refused for e, refused in ends),
+        out[lane["lane"]] = {"errors": sum(e == "error" and refused != "vendor" for e, refused in ends),  # vendor: Refusals
                              "limits": sum(e == "rate_limited" for e, _ in ends)}
     return out
 

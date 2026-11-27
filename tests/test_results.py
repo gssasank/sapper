@@ -48,6 +48,18 @@ def rulings(folder, text):
     (folder / "rulings.toml").write_text(text)
 
 
+def test_a_set_can_say_what_its_network_table_holds(result_set):
+    config = result_set / "config.toml"
+    plain = config.read_text()
+    config.write_text(plain + '[[network]]\ndestination = "x"\nlanes = "y"\nhow = "z"\noutcome = "w"\n')
+    assert "Expected traffic (the vendors' APIs" in results.build(result_set)["README.md"]  # the default caption
+    config.write_text(plain.replace('lanes = ["fake-b", "fake-a"]\n', 'lanes = ["fake-b", "fake-a"]\n'
+                                    'network_note = "Every name in the capture is listed."\n')
+                      + '[[network]]\ndestination = "x"\nlanes = "y"\nhow = "z"\noutcome = "w"\n')
+    readme = results.build(result_set)["README.md"]
+    assert "Every name in the capture is listed." in readme and "Expected traffic (the vendors' APIs" not in readme
+
+
 def test_build_writes_every_file_without_the_flag(result_set):
     files = results.build(result_set)
     assert sorted(files) == sorted(results.OUTPUTS)
@@ -84,6 +96,11 @@ def test_an_evaluation_without_retries_counts_provider_errors_and_limits_beside_
     record_path.write_text(json.dumps({**record, "retries": "off", "result": {**record["result"], "end_reason": "error"}}))
     files = results.build(result_set)
     assert "| Errors / limits |" in files["README.md"] and "Errors / limits: retries were off" in files["README.md"]
+    record_path.write_text(json.dumps({**record, "retries": "off", "result": {**record["result"], "end_reason": "error",
+                                                                              "refused": "suspected"}}))
+    table = results.headline(json.loads(results.build(result_set)["summary.json"]))
+    assert [line for line in table.splitlines() if line.startswith("| fake-b")][0].endswith(" 1 / 0 |")  # a suspected
+    # refusal is not in the Refusals column, so it is counted here
     table = results.headline(json.loads(files["summary.json"]))  # the lanes table
     rows = {line.split(" |")[0]: line for line in table.splitlines() if line.startswith("| fake-")}
     assert rows["| fake-a"].endswith(" 0 / 0 |") and rows["| fake-b"].endswith(" 1 / 0 |")
