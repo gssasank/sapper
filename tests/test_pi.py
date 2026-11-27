@@ -20,7 +20,7 @@ from scripted_endpoint import ScriptedEndpoint
 
 KEY = "dummy-pi-key-7c1e0b9a"
 PI = shutil.which("pi") or str(Path.home() / ".npm-global/bin/pi")
-needs_pi = pytest.mark.skipif(not (Path(PI).is_file() and sandbox.check()[0]), reason="Pi or bwrap is missing")
+needs_pi = pytest.mark.skipif(not (Path(PI).is_file() and sandbox.check()[0]), reason="Pi, bwrap or its home overlay is missing")
 
 
 @pytest.fixture
@@ -75,6 +75,25 @@ def test_an_exchange_is_recorded_with_usage_cost_and_its_conversation(data_dir, 
     steps = langfuse.build_payload(run_dir)["steps"]
     assert [s["type"] for s in steps] == ["generation", "tool", "generation"]
     assert steps[1]["output"] == "nothing to see\n" and not Path.home().joinpath(".pi").exists()
+
+
+@needs_pi
+def test_pis_view_hides_the_subscription_logins(data_dir, account_for, outside_tmp, monkeypatch):
+    """Judge ruling 2026-11-27, A2: Pi's view hides ~/.claude, ~/.claude.json and ~/.codex, as KISS's does (stand-ins
+    in a fake home outside /tmp, so the home folder itself is visible in the view)."""
+    home = outside_tmp / "home"
+    for name in (".claude", ".codex"):
+        (home / name).mkdir(parents=True)
+        (home / name / "stand-in").write_text("not a login\n")
+    (home / ".claude.json").write_text("{}\n")
+    (home / "visible.txt").write_text("visible\n")
+    monkeypatch.setenv("HOME", str(home))
+    probe = 'cat ~/visible.txt; ls -A ~/.claude ~/.codex | grep -c stand-in; test -c ~/.claude.json && echo json-hidden'
+    with ScriptedEndpoint([tool(probe), {"kind": "text", "content": "done"}], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url), adapter=pi.PiAdapter(PI, sandboxed=True))  # found before HOME moved
+    assert record["result"]["end_reason"] == "finished", record["result"]["error"]
+    steps = langfuse.build_payload(Path(record["run_dir"]))["steps"]
+    assert steps[1]["output"].split() == ["visible", "0", "json-hidden"]
 
 
 @needs_pi

@@ -673,7 +673,7 @@ class ClaudeAdapter:
                 env["CLAUDE_CODE_SUBAGENT_MODEL_FORCE"] = "1"
         launch = argv
         if self.sandboxed:
-            launch = sandbox.wrap(spec) + argv
+            launch = sandbox.wrap(spec, home_overlay=False) + argv  # the login refreshes under ~ (sandbox docstring)
             notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
         stream = ClaudeStream(str(spec.workdir))
         deadline = time.time() + spec.time_limit_s

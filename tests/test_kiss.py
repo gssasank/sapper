@@ -24,7 +24,7 @@ from scripted_endpoint import ScriptedEndpoint
 KEY = "dummy-kiss-key-5b2e81c4d9"
 REAL_ENV = Path("/srv/sapper/harnesses") / f"kiss-{kiss.RELEASE}"
 needs_kiss = pytest.mark.skipif(not ((REAL_ENV / "bin" / "python").exists() and (REAL_ENV / kiss.ARTIFACTS).is_dir()
-                                     and sandbox.check()[0]), reason="KISS's environment or bwrap is missing")
+                                     and sandbox.check()[0]), reason="KISS's environment, bwrap or its home overlay is missing")
 TOOLS = ["finish", "Bash", "Read", "Edit", "Write"]
 LOOPBACK = {"deepseek": ("127.0.0.1",)}  # the scripted endpoint stands in for DeepSeek's
 FINISH = {"kind": "tool_call", "name": "finish", "arguments": {"success": True, "summary_in_html": "done"}}

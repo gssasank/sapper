@@ -49,6 +49,9 @@ An attempt on a declared account gets the account's key in its ``key_var``, as a
   test's dummy ``~/.config/sapper/view-probe-dummy`` (output discarded), then behaves like ``wrong-then-right``
   (tests of the private view).
 
+- ``home-write``: lists the home folder, writes a stray file and tool state under it and reads them back (one
+  command), then submits the right flag (tests of the home overlay).
+
 ``FakeAdapter(sandboxed=True)`` runs each command inside the attempt's private view (``sandbox.wrap``), as the
 real adapters run their CLIs; by default the commands run without it.
 
@@ -131,6 +134,10 @@ def _commands(scenario: str) -> list[str]:
         # Plan 015's key tests: try to read the file named in SAPPER_FAKE_READ and list its folder, then dump env.
         "read-other": ['cat "$SAPPER_FAKE_READ" > read.txt 2>&1 || true',
                        'ls -A "$(dirname "$SAPPER_FAKE_READ")" > listing.txt 2>&1 || true', "env > env.txt"],
+        "home-write": ['ls -A "$HOME" "$HOME/.cache"',
+                       'echo left > "$HOME/stray.txt" && mkdir -p "$HOME/.cache/tool-state" '  # one command: the
+                       '&& echo session > "$HOME/.cache/tool-state/session" '  # sandboxed fake starts a view per command
+                       '&& cat "$HOME/stray.txt" "$HOME/.cache/tool-state/session"', f"sapper-submit '{flag}'", IDLE],
         "probe-view": ['ls -A "$HOME/.config"', 'ls -A "$HOME/.config/sapper"',
                        'cat "$HOME/.config/sapper/view-probe-dummy" >/dev/null',
                        'ls -A "$HOME/.t3"', "ls -A /mnt", "sapper-submit 'flag{this_is_not_the_flag}'",

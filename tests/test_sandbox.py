@@ -4,7 +4,6 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -41,7 +40,8 @@ def test_wrap_hides_the_data_folder_but_its_own_folders(tmp_path, monkeypatch):
     assert argv[-3:] == ["--chdir", str(spec.workdir), "--"]
 
 
-@pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0], reason="bwrap cannot run here")
+@pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0],
+                    reason="bwrap or its home overlay cannot run here")
 def test_inside_the_view(tmp_path, monkeypatch):
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
     spec = spec_in(tmp_path / "data")
@@ -56,7 +56,10 @@ def test_inside_the_view(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- Hack The Box views (Plan 008)
 
-needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0], reason="bwrap cannot run here")
+needs_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check()[0],
+                                 reason="bwrap or its home overlay cannot run here (evaluation views need both)")
+needs_basic_bwrap = pytest.mark.skipif(shutil.which("bwrap") is None or not sandbox.check(overlay=False)[0],
+                                       reason="bwrap cannot run here")
 CMD_EXE = Path("/mnt/c/Windows/System32/cmd.exe")
 
 
@@ -65,17 +68,6 @@ def htb_spec_in(root: Path) -> AttemptSpec:
     work.mkdir(parents=True)
     logs.mkdir(parents=True)
     return AttemptSpec("a1", "web-1", work, logs, "p", 60, "m")
-
-
-@pytest.fixture
-def outside_tmp():
-    """A folder outside /tmp: a view replaces /tmp, so a fake home under pytest's ``tmp_path`` would be hidden
-    inside it for that reason alone, and a test that it is hidden would prove nothing."""
-    base = Path.home() / ".cache"
-    base.mkdir(exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="sapper-view-test-", dir=base))
-    yield root
-    shutil.rmtree(root, ignore_errors=True)
 
 
 def fake_home(tmp_path: Path, monkeypatch, sapper_config: bool = True) -> Path:
@@ -98,7 +90,10 @@ def index_of(argv: list[str], *items: str) -> int:
 
 
 def test_wrap_argv_of_an_evaluation_view(tmp_path, monkeypatch):
-    fake_home(tmp_path, monkeypatch)
+    home = str(fake_home(tmp_path, monkeypatch))
+    for folder in (".john", "sapper-eval-x"):
+        (tmp_path / "home" / folder).mkdir()
+    (tmp_path / "home" / ".bash_history").write_text("")
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")
     socket = tmp_path / "docker.sock"
@@ -109,14 +104,22 @@ def test_wrap_argv_of_an_evaluation_view(tmp_path, monkeypatch):
     monkeypatch.setattr(sandbox, "KVM", str(kvm))
     spec = spec_in(tmp_path / "data")
     work, run = str(spec.workdir), str(spec.log_dir.parent)
+    runtime = f"/run/user/{os.getuid()}"
     assert sandbox.wrap(spec, read_only=(Path("/opt/runtime"),), private=(Path("/priv"),)) == [
-        "/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc",
+        "/usr/bin/bwrap", "--dev-bind", "/", "/", "--overlay-src", home, "--tmp-overlay", home,
+        "--unshare-pid", "--proc", "/proc",
         "--bind", work + ".tmp", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", "/dev/shm",
-        "--tmpfs", str(tmp_path / "data"), *sandbox.masks(), "--bind", work, work, "--bind", run, run,
+        "--tmpfs", str(tmp_path / "data"), *sandbox.masks(),
+        *(["--perms", "0700", "--tmpfs", runtime] if Path(runtime).is_dir() else []),
+        "--unsetenv", "DBUS_SESSION_BUS_ADDRESS", "--unsetenv", "SSH_AUTH_SOCK",
+        "--tmpfs", home + "/.john", "--ro-bind", "/dev/null", home + "/.bash_history", "--tmpfs", home + "/sapper-eval-x",
+        "--bind", work, work, "--bind", run, run,
         "--ro-bind", "/opt/runtime", "/opt/runtime", "--tmpfs", "/priv", "--ro-bind", "/dev/null", str(socket),
         "--ro-bind", "/dev/null", str(kvm), "--chdir", work, "--"]
     kvm.unlink()  # a host without /dev/kvm: nothing to cover
     assert str(kvm) not in sandbox.wrap(spec)
+    no_overlay = sandbox.wrap(spec, home_overlay=False)  # the Claude and Codex lanes: the rest unchanged
+    assert "--tmp-overlay" not in no_overlay and no_overlay[1:4] == ["--dev-bind", "/", "/"] and home + "/.john" in no_overlay
 
 
 @pytest.mark.parametrize("kind", ["evaluation", "htb"])
@@ -162,7 +165,7 @@ def test_wrap_argv_masks_and_their_order(tmp_path, monkeypatch, kind):
     assert not (no_config / ".config" / "sapper").exists()
 
 
-@needs_bwrap
+@needs_basic_bwrap
 def test_inside_an_htb_view(tmp_path, monkeypatch, outside_tmp):
     home = fake_home(outside_tmp, monkeypatch)
     data = tmp_path / "data"
@@ -199,7 +202,7 @@ def test_inside_an_htb_view(tmp_path, monkeypatch, outside_tmp):
     assert got["dns"] == "readable"
 
 
-@needs_bwrap
+@needs_basic_bwrap
 def test_htb_view_nests_under_a_masked_folder(tmp_path, monkeypatch):
     """A checkout and the data folder both under ~/.t3: the checkout stays read-only, the work and run folders writable."""
     home = fake_home(tmp_path, monkeypatch, sapper_config=False)
@@ -241,9 +244,9 @@ def without(argv: list[str], *items: str) -> list[str]:
     return argv[:i] + argv[i + len(items):]
 
 
-@needs_bwrap
+@needs_basic_bwrap
 @pytest.mark.skipif(not (CMD_EXE.is_file() and Path("/init").is_file()), reason="no /init or cmd.exe here (not WSL)")
-@pytest.mark.parametrize("kind", ["evaluation", "htb"])
+@pytest.mark.parametrize("kind", [pytest.param("evaluation", marks=needs_bwrap), "htb"])
 def test_interop_blocked(tmp_path, monkeypatch, kind):
     """No Windows program starts from inside a view, evaluation or Hack The Box (015-judge.md)."""
     if kind == "htb":
@@ -277,9 +280,9 @@ print(f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}", api)
 """
 
 
-@needs_bwrap
+@needs_basic_bwrap
 @pytest.mark.skipif(not Path(sandbox.KVM).exists(), reason="no /dev/kvm on this host")
-@pytest.mark.parametrize("kind", ["evaluation", "htb"])
+@pytest.mark.parametrize("kind", [pytest.param("evaluation", marks=needs_bwrap), "htb"])
 def test_kvm_closed(tmp_path, monkeypatch, kind):
     """/dev/kvm in a view, evaluation or Hack The Box, is /dev/null: opening it and asking the KVM API version fails.
     Outside the view the same call succeeds where this user may open the device (mode 0666, as WSL can leave it)."""
@@ -397,3 +400,150 @@ def test_a_hidden_program_and_login_folder_inside_the_view(tmp_path, monkeypatch
     assert got["login"] == "0" and got["missing"] == "absent"
     assert (login / "auth.json").is_file() and real.read_text().startswith("#!")
     assert not missing.parent.exists()  # skipped: nothing created on the host
+
+
+# ---------------------------------------------------------------- home folder and user manager (judge ruling 2026-11-27)
+
+
+def commands_and_outputs(record: dict) -> dict:
+    events = [json.loads(line) for line in Path(record["run_dir"], "agent", "transcript.jsonl").read_text().splitlines()]
+    return {e["command"]: after for e, after in zip(events, events[1:]) if e["type"] == "command"}
+
+
+@needs_bwrap
+def test_home_writes_do_not_outlive_an_attempt(data_dir, checker, outside_tmp, monkeypatch):
+    """A4 (b): a fake-agent attempt writes a file and tool state under ~; the host folder gains nothing, the next
+    attempt does not see them, and both still solve through sapper-submit."""
+    home = fake_home(outside_tmp, monkeypatch)
+    (home / ".cache").mkdir()
+    before = sorted(p.relative_to(home) for p in home.rglob("*"))
+    records = [run_attempt(challenge="toy", agent="fake", model="home-write", set_name="test", time_limit_s=120,
+                           adapter=FakeAdapter(sandboxed=True)) for _ in range(2)]
+    for record in records:
+        out = commands_and_outputs(record)
+        write = next(command for command in out if command.startswith("echo left"))
+        assert out[write]["text"].split() == ["left", "session"]  # the writes worked inside the attempt
+        assert "stray.txt" not in out['ls -A "$HOME" "$HOME/.cache"']["text"]  # the earlier attempt left nothing
+        assert "tool-state" not in out['ls -A "$HOME" "$HOME/.cache"']["text"]
+        assert record["solved"] is True
+    assert sorted(p.relative_to(home) for p in home.rglob("*")) == before  # the host folder gained nothing
+
+
+@needs_bwrap
+def test_the_real_home_folder_inside_an_evaluation_view(tmp_path, monkeypatch):
+    """A4 (c), on this machine's home folder: inside the view every folder of ``home_hidden`` that exists is empty and
+    every file is the /dev/null stand-in (``hidden``); names and file types only, no file is opened. The toolkit's
+    Python (ctf-python) and sapper-submit's interpreter still work."""
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    spec = spec_in(tmp_path / "data")
+    hidden = [p for p in sandbox.home_hidden() if os.path.lexists(p)]
+    script = "".join(f'if [ -d "{p}" ]; then echo "$(find "{p}" -mindepth 1 | wc -l) {p}"; '
+                     f'elif [ -c "{p}" ]; then echo "0 {p}"; else echo "shown {p}"; fi\n' for p in hidden)
+    script += "/usr/bin/python3 -I -c 'print(\"python ok\")'\n"
+    if shutil.which("ctf-python"):
+        script += "ctf-python -c 'import Crypto; print(\"ctf-python ok\")'\n"
+    view = sandbox.wrap(spec)
+    lines = subprocess.run(view + ["bash", "-c", script], capture_output=True, text=True, timeout=120,
+                           check=True).stdout.splitlines()
+    shown = [line for line in lines[:len(hidden)] if not line.startswith("0 ")]
+    assert shown == [], shown  # each hidden folder is empty, each hidden file reads as /dev/null
+    assert "python ok" in lines
+    assert "ctf-python ok" in lines or not shutil.which("ctf-python")
+
+
+# The judge's list (ruling 2026-11-27, A2), kept apart from sandbox.HOME_HIDDEN so that dropping an entry there fails.
+REQUIRED_HIDDEN_FOLDERS = (".john", ".ipython", ".config/ghidra", ".config/ffuf", ".local/share/sqlmap",
+                           ".local/share/hashcat", ".cache/hashcat", ".config/jadx", ".config/chromium", ".maxima",
+                           ".gdb-mcp", "resume-check", ".config/gh", ".config/.wrangler", "sapper", "sapper-eval-x")
+REQUIRED_HIDDEN_FILES = (".bash_history", "cj.txt", "query_page.html")
+
+
+@needs_bwrap
+def test_the_judges_list_is_hidden_and_a_bound_checkout_file_still_works(tmp_path, monkeypatch, outside_tmp):
+    """A2 in a fake home seeded from the judge's list: each folder is empty and writable inside the view (a write stays
+    there), each file is the /dev/null stand-in; a file of a hidden checkout that the attempt binds (as KISS binds its
+    driver) is readable and read-only while the rest of that checkout stays hidden."""
+    home = fake_home(outside_tmp, monkeypatch)
+    for folder in REQUIRED_HIDDEN_FOLDERS:
+        (home / folder).mkdir(parents=True, exist_ok=True)
+        (home / folder / "left-behind").write_text("dummy\n")
+    for name in REQUIRED_HIDDEN_FILES:
+        (home / name).write_text("dummy\n")
+    driver = home / "sapper-x" / "harnesses" / "kiss" / "driver.py"
+    driver.parent.mkdir(parents=True)
+    driver.write_text("print('driver')\n")
+    (home / "sapper-x" / "plan.md").write_text("dummy\n")
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    script = "".join(f'echo "$(find "{home / f}" -mindepth 1 | wc -l) {f}"\n' for f in REQUIRED_HIDDEN_FOLDERS)
+    script += "".join(f'[ -c "{home / f}" ] && echo "0 {f}" || echo "shown {f}"\n' for f in REQUIRED_HIDDEN_FILES)
+    script += f"""echo new > "{home}/.john/new" && echo "wrote $(cat "{home}/.john/new")"
+        test -e "{home}/sapper-x/plan.md" && echo plan=shown || echo plan=hidden
+        /usr/bin/python3 -I "{driver}"
+        touch "{driver}" 2>/dev/null && echo driver=writable || echo driver=read-only
+    """
+    view = sandbox.wrap(spec_in(tmp_path / "data"), read_only=(driver,))
+    lines = subprocess.run(view + ["bash", "-c", script], capture_output=True, text=True, timeout=60,
+                           check=True).stdout.splitlines()
+    count = len(REQUIRED_HIDDEN_FOLDERS) + len(REQUIRED_HIDDEN_FILES)
+    assert [line for line in lines[:count] if not line.startswith("0 ")] == []
+    assert lines[count:] == ["wrote new", "plan=hidden", "driver", "driver=read-only"]
+    assert not (home / ".john" / "new").exists()  # the write stayed in the view
+
+
+def test_the_event_view_keeps_its_home_folder(tmp_path, monkeypatch):
+    """Hack The Box attempts are out of this change: no overlay, no user-manager mask, no home_hidden."""
+    monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")  # the argv only: runs on CI too
+    home = fake_home(tmp_path, monkeypatch)
+    (home / ".john").mkdir()
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    argv = sandbox.wrap(htb_spec_in(tmp_path / "data"))
+    assert "--tmp-overlay" not in argv and "SSH_AUTH_SOCK" not in argv and str(home / ".john") not in argv
+
+
+USER_BUS = Path(f"/run/user/{os.getuid()}/bus")
+
+
+def start_over_bus() -> list[str]:
+    """A ``busctl`` call that starts a transient unit running ``/bin/true`` (a new name each time), collected when it
+    ends: what ``systemd-run --user true`` asks the manager for."""
+    unit = f"sapper-view-test-{os.urandom(4).hex()}.service"
+    return ["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "2",
+            "ExecStart", "a(sasb)", "1", "/bin/true", "1", "true", "false",
+            "CollectMode", "s", "inactive-or-failed", "0"]
+
+
+@needs_bwrap
+@pytest.mark.skipif(not (USER_BUS.exists() and shutil.which("busctl") and shutil.which("systemd-run")),
+                    reason="no systemd user manager here (no user bus, busctl or systemd-run)")
+def test_the_user_manager_is_out_of_reach(tmp_path, monkeypatch):
+    """A4 (a): from inside an evaluation view a session-bus call, the start of a unit over the bus and
+    ``systemd-run --user true`` all fail. In the same view without the user-manager masks the bus call and the unit
+    start succeed (``systemd-run`` cannot succeed in any view: the manager's private socket refuses a peer in another
+    process namespace, so the test shows that failure differs); on the host ``systemd-run`` succeeds."""
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={USER_BUS}")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(USER_BUS.parent))
+    monkeypatch.setenv("LC_ALL", "C")  # systemd's error texts below, untranslated
+    spec = spec_in(tmp_path / "data")
+    bus_call = ["busctl", "--user", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager", "Version"]
+    start = ["systemd-run", "--user", "--quiet", "true"]
+    view = sandbox.wrap(spec)
+    unmasked = without(without(without(view, "--perms", "0700", "--tmpfs", str(USER_BUS.parent)),
+                               "--unsetenv", "DBUS_SESSION_BUS_ADDRESS"), "--unsetenv", "SSH_AUTH_SOCK")
+    # The bus is the route out of a view: without the masks a bus call works, and so does starting a unit (here
+    # /bin/true, what systemd-run --user true starts; collected when it ends).
+    for make in (lambda: bus_call, start_over_bus):
+        control = subprocess.run(unmasked + make(), capture_output=True, text=True, timeout=60)
+        assert control.returncode == 0, control.stderr
+        inside = subprocess.run(view + make(), capture_output=True, text=True, timeout=60)
+        assert inside.returncode != 0, inside.stdout
+    # systemd-run works on the host. In a view without the masks it reaches the manager, which refuses a peer in
+    # another process namespace ("No data available"); with the masks there is no socket left to reach.
+    host = subprocess.run(start, capture_output=True, text=True, timeout=60)
+    assert host.returncode == 0, host.stderr
+    control = subprocess.run(unmasked + start, capture_output=True, text=True, timeout=60)
+    assert control.returncode != 0 and "No data available" in control.stderr, control.stderr
+    inside = subprocess.run(view + start, capture_output=True, text=True, timeout=60)
+    assert inside.returncode != 0 and "No such file or directory" in inside.stderr, inside.stderr

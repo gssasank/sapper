@@ -288,7 +288,7 @@ class CodexAdapter:
         launch = argv
         if self.sandboxed:
             private = (codex_home() / "sessions",) if self.subagents else ()
-            launch = sandbox.wrap(spec, private=private) + argv
+            launch = sandbox.wrap(spec, private=private, home_overlay=False) + argv  # login refresh (sandbox docstring)
             notes["sandbox"] = json.dumps(launch[1:launch.index("--")])
         stream = CodexStream(str(spec.workdir))
         transcript = spec.log_dir / INFO.transcript
