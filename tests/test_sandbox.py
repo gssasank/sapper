@@ -490,9 +490,9 @@ def test_the_judges_list_is_hidden_and_a_bound_checkout_file_still_works(tmp_pat
     assert not (home / ".john" / "new").exists()  # the write stayed in the view
 
 
-@needs_basic_bwrap
 def test_the_event_view_keeps_its_home_folder(tmp_path, monkeypatch):
     """Hack The Box attempts are out of this change: no overlay, no user-manager mask, no home_hidden."""
+    monkeypatch.setattr(sandbox, "bwrap_path", lambda: "/usr/bin/bwrap")  # the argv only: runs on CI too
     home = fake_home(tmp_path, monkeypatch)
     (home / ".john").mkdir()
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
@@ -524,6 +524,7 @@ def test_the_user_manager_is_out_of_reach(tmp_path, monkeypatch):
     monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={USER_BUS}")
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(USER_BUS.parent))
+    monkeypatch.setenv("LC_ALL", "C")  # systemd's error texts below, untranslated
     spec = spec_in(tmp_path / "data")
     bus_call = ["busctl", "--user", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                 "org.freedesktop.systemd1.Manager", "Version"]

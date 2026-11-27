@@ -38,10 +38,11 @@ the toolkit, the network), except:
 
 - a throwaway overlay on the home folder (``--overlay-src <home> --tmp-overlay <home>``, first, so every mask and
   bind lands on it): the attempt reads the home folder and can write to it, and nothing it writes there outlives it
-  or reaches another attempt. Its writes live in memory until the attempt ends. Claude and Codex lanes do not get it
-  (``home_overlay=False``): their subscription logins refresh under ``~/.claude``, ``~/.claude.json`` and
-  ``~/.codex``, and Claude Code's large tool outputs under ``~/.claude/projects`` are read by the audit afterwards;
-  that those writes survive a partial overlay has not been shown;
+  or reaches another attempt. Its writes live in memory until the attempt ends, and a folder that already exists in
+  the home folder cannot be renamed ("Invalid cross-device link"; files and new folders can). Claude and Codex
+  lanes do not get it (``home_overlay=False``): their subscription logins refresh under ``~/.claude``,
+  ``~/.claude.json`` and ``~/.codex``, and Claude Code's large tool outputs under ``~/.claude/projects`` are read by
+  the audit afterwards; that those writes survive a partial overlay has not been shown;
 - ``home_hidden``: what the home folder already holds that an attempt must not read (tool state earlier attempts
   wrote, stray files they left in ``~``, the owner's shell history, editor and logins, every checkout ``~/sapper*``),
   hidden like ``hide`` (a hidden folder is an empty writable tmpfs, so the tools keep working);
@@ -112,12 +113,13 @@ HOME_HIDDEN = (
     # tool state written by attempts: password pots, tool sessions keyed by server address, decompiler logs, histories
     ".john", ".ipython", ".maxima", ".sage", ".gdb-mcp", ".java/.userPrefs", ".config/ghidra", ".config/ffuf",
     ".config/jadx", ".cache/jadx", ".config/chromium", ".cache/chromium", ".local/share/sqlmap",
-    ".local/share/hashcat", ".cache/hashcat",
+    ".local/share/hashcat", ".cache/hashcat", ".cache/.pwntools-cache-3.13", ".cache/.pwntools-cache-3.14",
+    ".cache/claude-cli-nodejs", ".local/state/claude", ".npm/_logs",
     # stray files attempts left in ~ (2026-11-26)
     "cj.txt", "cj2.txt", "query_page.html", "mt.py", "mt_test.py", "mtselftest.py", "__pycache__",
     # the owner's history, editor, logins and experiments
     ".bash_history", ".wget-hsts", "resume-check", ".config/gh", ".cache/gh", ".local/state/gh", ".config/.wrangler",
-    ".docker", ".npmrc", ".zed_server", ".config/zed", ".local/share/zed", ".cache/zed",
+    ".docker", ".npmrc", ".zed_server", ".config/zed", ".local/share/zed", ".cache/zed", ".local/bin/htb-mcp-direct",
 )
 HOME_HIDDEN_GLOBS = ("sapper*", ".cache/sapper-review.*")  # every checkout (plans, results, this sandbox's notes)
 
