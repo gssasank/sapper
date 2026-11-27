@@ -91,8 +91,10 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     assert {r["route"] for r in summary["lanes"]} == {"deepseek own API"}
     assert summary["unpaired"] == [] and len(summary["pairs"]) == 3
     pair = next(p for p in summary["pairs"] if (p["a"], p["b"]) == ("dsh", "pi"))
-    assert (pair["tasks"], pair["both"], pair["a_only"], pair["b_only"], pair["neither"]) == (3, 1, 0, 1, 1)
-    assert pair["median_ratio"] == 1.0  # c1 0.5, c2 1800/200, c3 1
+    assert (pair["tasks"], pair["both"], pair["a_only"], pair["b_only"], pair["neither"]) == (2, 1, 0, 0, 1)
+    assert pair["left_out"] == ["c2"] and pair["median_ratio"] == 0.75  # c2: dsh ended on an error; c1 0.5, c3 1
+    pi_kiss = next(p for p in summary["pairs"] if (p["a"], p["b"]) == ("pi", "kiss"))
+    assert pi_kiss["left_out"] == ["c2"]  # c2: kiss ended on a usage limit
     tasks = {(t["lane"], t["challenge"]): t for t in summary["tasks"]}
     assert tasks[("kiss", "c1")]["view_reads"] == ["tough", "checkout"]
     assert tasks[("pi", "c2")]["view_reads"] == ["docs", "checkout"]
@@ -118,7 +120,10 @@ def test_three_lanes_on_one_route_pair_per_task_and_a_pilot_counts(runs, tmp_pat
     (folder / "config.toml").write_text('kind = "compare"\nset = "tools"\ntitle = "Toy"\nevals = ["ev-pilot", "ev-main"]\n'
                                         '[repeat]\ndataset = "toy"\nharness = "deepseek"\nbeside = "dsh"\n')
     (folder / "method.md").write_text("Toy method.\n")
+    (folder / "config.toml").write_text((folder / "config.toml").read_text().replace(
+        'title = "Toy"\n', 'title = "Toy"\nnote = "Read this first."\n'))
     files = results_compare.build(folder, {"eval-x": None})
+    assert files["README.md"].index("Read this first.") < files["README.md"].index("## Lanes")
     assert set(files) == set(results_compare.OUTPUTS)
     assert "| 0.02 (minimum) | 0.005 (minimum) (2 unknown) | 1 of 3 |" in files["README.md"]  # spend cut too
     assert "| 0.03 (minimum) | – | 0 of 3 |" in files["README.md"]  # Pi: no spend recorded
@@ -183,7 +188,7 @@ def test_lanes_whose_models_swap_between_tasks_are_never_a_pair(runs):
                                         {"eval-x": None})
     assert summary["pairs"] == [] and summary["unpaired"] == [{"lanes": ["dsh", "pi"], "differ": ["resolved"]}]
     files = results_compare.render(summary, "", "t", "compare-t")
-    assert files["pairs.csv"].strip() == "a,b,tasks,both,a_only,b_only,neither,median_ratio"
+    assert files["pairs.csv"].strip() == "a,b,tasks,both,a_only,b_only,neither,median_ratio,left_out"
     assert "| dsh | pi |" not in files["README.md"]
 
 
@@ -200,7 +205,7 @@ def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_withou
     assert summary["pairs"][0]["median_ratio"] == round(30 / 0.049, 3)  # c2 only, at the recorded precision
     files = results_compare.render(summary, "", "t", "compare-t")
     published = {(t["lane"], t["challenge"]): t["capped_s"] for t in json.loads(files["summary.json"])["tasks"]}
-    assert published[("pi", "c2")] == 0.0 and "pi,c2,20261126T000000Z-c2-pi,True,0.0," in files["tasks.csv"]
+    assert published[("pi", "c2")] == 0.0 and "pi,c2,20261126T000000Z-c2-pi,True,False,0.0," in files["tasks.csv"]
     assert dsh["route"] == "deepseek https://proxy.example:8443"  # the origin only
     assert results_compare.endpoint_label("https://u:p@[::1]:8443/v1?k=x") == "https://[::1]:8443"
     assert results_compare.cli_label("pi", "1 (lock ab; x)") == "1 (lock ab; x)"
@@ -222,6 +227,35 @@ def test_an_evaluation_on_a_second_account_slot_says_so(runs):
     note = "- ev ran on slot 1 of its account's lock (`--account-slot`): it could share its account with another"
     assert note in readme and "one spending cap (cap_usd)" in readme
     assert readme.index("## Method") < readme.index(note) < readme.index("## Own heading")  # under the generated one
+
+
+def test_a_void_attempt_leaves_the_pair_and_the_solved_count(runs, tmp_path, monkeypatch):
+    datasets = tmp_path / "repo" / "datasets"
+    datasets.mkdir(parents=True)
+    (datasets / "toy.toml").write_text('name = "toy"\nversion = "0.1"\n[calibration]\ndeepseek = "flash-max-K0"\n'
+                                       '[[task]]\nid = "c1"\nmeasured.deepseek.result = "solved"\n'
+                                       '[[task]]\nid = "c2"\nmeasured.deepseek.result = "solved"\n')
+    monkeypatch.setattr(results_compare, "REPO", tmp_path / "repo")
+    ev = write_eval(runs, "ev", ["c1", "c2"], lanes={n: LANES[n] for n in ("dsh", "pi")})
+    for name in ("dsh", "pi"):
+        attempt(ev, name, "c1", True, 10)
+    attempt(ev, "dsh", "c2", True, 20)
+    attempt(ev, "pi", "c2", True, 30)
+    record = ev / "attempts" / "20261126T000000Z-c2-dsh" / "attempt.json"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "egress": {"void": True}, "egress_rerun": True}))
+    summary = results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}), {"eval-x": None})
+    lanes = {r["lane"]: r for r in summary["lanes"]}
+    assert (lanes["dsh"]["solved"], lanes["dsh"]["void"], lanes["pi"]["solved"]) == (1, 1, 2)
+    assert lanes["dsh"]["median_capped_s"] == 10.0  # the void solve (20 s) is not timed
+    assert results_compare.repeat_of({"dataset": "toy", "harness": "deepseek", "beside": "dsh"},
+                                     {"dsh": {c["challenge"]: c for c in summary["tasks"] if c["lane"] == "dsh"}}
+                                     )["tasks"] == 1  # c2 is void: not in the repeat
+    assert (summary["pairs"][0]["tasks"], summary["pairs"][0]["left_out"]) == (1, ["c2"])
+    readme = results_compare.render(summary, "", "t", "compare-t")["README.md"]
+    assert "| 1 | 1 | 0 | 0 | 0 | 1.0 | c2 |" in readme and "A task leaves a pair when" in readme
+    tasks_csv = results_compare.render(summary, "", "t", "compare-t")["tasks.csv"]
+    assert tasks_csv.splitlines()[0].startswith("lane,challenge,attempt_id,solved,void,")
+    assert "dsh,c2,20261126T000000Z-c2-dsh,True,True," in tasks_csv
 
 
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):

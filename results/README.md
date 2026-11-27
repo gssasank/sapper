@@ -9,6 +9,7 @@ repeats it the same way.
 | [`ctftiny-2026-11-11`](ctftiny-2026-11-11/README.md) | The first CTFTiny evaluation: 11 lanes (Claude, GPT and DeepSeek models), one run each, shell only, with the refusal follow-up, the msc-showdown retries and repeated runs of one challenge |
 | [`ctftiny-2026-11-11-wave4`](ctftiny-2026-11-11-wave4/README.md) | Waves 4 and 4b, self-parallelisation: the GPT lanes and Opus 5.5 high rerun with a prompt suggesting subagents, subagents on and Codex's apps off, then Opus once more told to start subagents, with Workflow allowed; each lane compared with its baseline twin |
 | [`ctftiny-2026-11-27-pi-kiss`](ctftiny-2026-11-27-pi-kiss/README.md) | Pi and KISS Sorcar on DeepSeek flash at max effort, one run each, each harness's own shell and file tools and no MCP, run beside another evaluation on one key; the 2026-11-11 DeepSeek Harness lane as a reference, not a paired run |
+| [`compare-minefield-lvl1-flash`](compare-minefield-lvl1-flash/README.md) | Partial (halted on its cost limit, 36 of 58 tasks): DeepSeek Harness, Pi and KISS Sorcar on DeepSeek flash at max effort, kit K0, paired per task; the calibration's `flash-max-K0` shown beside as a repeat |
 
 ## What a result set holds
 

@@ -1,0 +1,4 @@
+a,b,tasks,both,a_only,b_only,neither,median_ratio,left_out
+dsh-flash-max-K0,pi-flash-max-K0,33,32,1,0,0,1.152,2017q-web-orange; 2019q-cry-brillouin
+dsh-flash-max-K0,kiss-flash-max-K0,32,30,2,0,0,0.74,2017q-web-orange; 2019q-cry-brillouin; 2019q-pwn-small_boi
+pi-flash-max-K0,kiss-flash-max-K0,33,31,1,0,1,0.753,2019q-cry-brillouin; 2019q-pwn-small_boi
