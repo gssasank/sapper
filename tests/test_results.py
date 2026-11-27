@@ -62,6 +62,18 @@ def test_build_writes_every_file_without_the_flag(result_set):
     results.check(result_set)  # the written folder passes the gates again
 
 
+def test_an_evaluation_on_a_second_account_slot_is_named_in_the_method(result_set):
+    before = results.build(result_set)
+    assert "could share" not in before["README.md"] and "account_slot" not in before["summary.json"]
+    frozen_path = paths.runs_dir("test") / "ev-results" / "eval.json"
+    frozen_path.write_text(json.dumps({**json.loads(frozen_path.read_text()), "account_slot": 1}))
+    readme = results.build(result_set)["README.md"]
+    note = ("- ev-results ran on slot 1 of its account's lock (`--account-slot`): it could share its account with another "
+            "evaluation running at the same time, so its cost and timing may not have been measured alone, and every "
+            "stream on the account draws on the account's one spending cap (cap_usd).")
+    assert note in readme and readme.index("## Method and limits") < readme.index(note) < readme.index("One run per lane")
+
+
 def test_an_excluded_solve_is_not_counted_and_a_kept_one_is_footnoted(result_set):
     rulings(result_set, '[[ruling]]\nlane = "fake-a"\nchallenge = "toy"\ndecision = "exclude"\n'
                         'reason = "Used a tool no other lane had."\n')

@@ -36,6 +36,10 @@ How it runs:
   is the result, whatever ended it: a refusal, a provider error, a usage limit (no pause, no rerun) or the
   tool study's refusal (no retry). Still rerun: an interrupted attempt, a runner or Docker error, an unknown
   verdict, and the tool study's egress rerun.
+- ``--account-slot N`` (1 to 9, frozen as ``account_slot``; at least one lane on a declared account): the streams take
+  slot N of their declared account's lock
+  (``accounts.AccountLock``), so this evaluation runs beside another one using the account on slot 0. Both draw on the
+  account's one ``cap_usd``, and neither's cost or time is measured alone.
 
 The tool study (Plan 006) is the ``tools`` set, records under ``/srv/sapper/runs/tools/<eval id>/``:
 
@@ -113,6 +117,8 @@ STOPPED_EVENTS = ("freeze_mismatch", "lane_finished", "interrupted", "cleanup_fa
 LANE_KEYS = ("name", "agent", "model", "effort", "order", "env", "prompt", "kit", "card_only", "account")
 ACCOUNT_LOCK: accounts.AccountLock | None = None  # the stream's account lock (slot_main), held for its whole life
 FOLLOWUP_AGENTS = ("claude", "fake")  # agents whose lanes a refusal follow-up may run (fake: for tests and proofs)
+MAX_ACCOUNT_SLOT = 9  # --account-slot: one digit, so an attempt id grows by 3 characters at most
+CHECKER_ID_MAX = 128  # the flag checker's longest attempt id (checker/src/index.ts)
 FALLBACK_ENV = {"SAPPER_CLAUDE_REFUSAL_FALLBACK": "allow"}  # attempt 2 of a follow-up (agents/claude.py reads it)
 
 
@@ -622,7 +628,8 @@ def run_challenge(eval_dir: Path, frozen: dict, lane: dict, cid: str, cpuset: st
             log_event(eval_dir, name, "freeze_mismatch", challenge=cid, reason=str(error))
             say(name, f"STOPPED: {error}")
             return f"freeze mismatch: {error}"
-        attempt_id = new_attempt_id(cid, name)
+        slot = frozen.get("account_slot")  # "s<N>-" first: unique beside another evaluation on the same account
+        attempt_id = (f"s{slot}-" if slot else "") + new_attempt_id(cid, name)
         if ACCOUNT_LOCK is not None:
             try:  # the previous attempt's leftovers gone first, then this attempt noted
                 ACCOUNT_LOCK.running(attempt_id)
@@ -731,7 +738,7 @@ def slot_main(eval_dir: Path, lanes: list[str], offset: int, cpuset: str | None)
     frozen = json.loads((eval_dir / "eval.json").read_text())
     global ACCOUNT_LOCK
     try:
-        ACCOUNT_LOCK = accounts.lock_for(accounts.for_lane(frozen["lanes"][lanes[0]]))
+        ACCOUNT_LOCK = accounts.lock_for(accounts.for_lane(frozen["lanes"][lanes[0]]), frozen.get("account_slot", 0))
     except ValueError as error:  # the account cannot be used now: the stream's lanes stop, as on a changed freeze
         for name in lanes:
             log_event(eval_dir, name, "freeze_mismatch", reason=f"account: {error}")
@@ -999,7 +1006,7 @@ def followup_plan(set_name: str, baseline_id: str, lanes: str, lanes_file: Path)
 
 def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str], time_limit_s: int,
            lanes_file: Path, followup: dict | None = None, only: list[str] | None = None,
-           retries: bool = True) -> dict:
+           retries: bool = True, account_slot: int = 0) -> dict:
     """Freeze a new evaluation: a clean detached worktree at HEAD, its venv, and the freeze record.
     A refusal follow-up (``followup``, from ``followup_plan``) freezes only its own lanes; so does
     the tool study (``only``: the lanes asked for, whose kits must exist)."""
@@ -1045,6 +1052,15 @@ def create(eval_dir: Path, *, set_name: str, eval_id: str, challenges: list[str]
         frozen["followup"] = followup
     if not retries:
         frozen["retries"] = "off"
+    if account_slot:
+        if not any(accounts.for_lane(lane).entry_sha256 for lane in lanes.values()):
+            raise ValueError("--account-slot is for lanes on a declared account; these lanes take no account lock")
+        scheduled = [(cid, name) for name in lanes for cid in (followup["lanes"][name] if followup else challenges)]
+        longest = max((len(f"s{account_slot}-" + new_attempt_id(cid, name)) for cid, name in scheduled), default=0)
+        if longest > CHECKER_ID_MAX:
+            raise ValueError(f"with --account-slot, an attempt id would be {longest} characters; the checker takes "
+                             f"{CHECKER_ID_MAX}: shorten the lane name")
+        frozen["account_slot"] = account_slot
     write_json_atomic(eval_dir / "eval.json", frozen)
     return frozen
 
@@ -1070,6 +1086,12 @@ def _retries_off(frozen_path: Path, eval_id: str) -> None:
         raise RuntimeError(f"{eval_id} was frozen with retries; --no-retries applies only to a new evaluation")
 
 
+def _same_slot(frozen_path: Path, eval_id: str, account_slot: int | None) -> None:
+    """--account-slot on an existing evaluation: refused unless it is the frozen slot (a resume without it keeps it)."""
+    if account_slot is not None and frozen_path.is_file() and json.loads(frozen_path.read_text()).get("account_slot", 0) != account_slot:
+        raise RuntimeError(f"{eval_id} was frozen with another account slot; --account-slot applies to a new evaluation")
+
+
 def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
     """``(agent, lanes)`` per vendor slot, lanes in their frozen order: an evaluation frozen before streams."""
     slots: dict[str, list[str]] = {}
@@ -1081,7 +1103,9 @@ def slots_for(frozen: dict, names: list[str]) -> list[tuple[str, list[str]]]:
 
 def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str] | None, time_limit_s: int | None,
          lanes_file: Path | None, accept_code_change_reason: str | None = None, followup_of: str | None = None,
-         retries: bool = True) -> int:
+         retries: bool = True, account_slot: int | None = None) -> int:
+    if account_slot is not None and not 1 <= account_slot <= MAX_ACCOUNT_SLOT:  # None: not given (slot 0, or frozen)
+        raise ValueError(f"--account-slot takes 1 to {MAX_ACCOUNT_SLOT} (leave it out for the account's usual lock)")
     if time_limit_s is None:
         time_limit_s = TOOLS_TIME_LIMIT_S if set_name == "tools" else 7200
     if set_name == "tools":
@@ -1098,6 +1122,7 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
     eval_dir.mkdir(parents=True, exist_ok=True)
     if not retries:
         _retries_off(eval_dir / "eval.json", eval_id)  # before the lock; again under it
+    _same_slot(eval_dir / "eval.json", eval_id, account_slot)
     lock = open(eval_dir / "eval.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1113,6 +1138,7 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
             raise RuntimeError(f"{eval_id} was frozen with another set or challenge list")
         if not retries:
             _retries_off(frozen_path, eval_id)
+        _same_slot(frozen_path, eval_id, account_slot)
         if followup_of and (frozen.get("followup") or {}).get("of") != followup_of:
             raise RuntimeError(f"{eval_id} is not a follow-up of {followup_of}")
         names, lane_locks = lock_lanes(eval_dir, frozen, lanes)
@@ -1150,7 +1176,7 @@ def main(*, set_name: str, lanes: str, eval_id: str | None, challenges: list[str
         only = None if lanes == "all" else [n.strip() for n in lanes.split(",") if n.strip()]
         frozen = create(eval_dir, set_name=set_name, eval_id=eval_id, challenges=challenges,
                         time_limit_s=time_limit_s, lanes_file=(lanes_file or LANES_FILE).resolve(), followup=followup,
-                        only=only, retries=retries)
+                        only=only, retries=retries, account_slot=account_slot or 0)
         print(f"frozen {eval_id} at {frozen['freeze']['commit'][:12]} in {eval_dir}", flush=True)
         if followup:
             print(f"refusal follow-up of {followup_of}: " + ", ".join(

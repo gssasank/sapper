@@ -208,6 +208,22 @@ def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_withou
         == "2026.11.18 (without composio, srt)"
 
 
+def test_an_evaluation_on_a_second_account_slot_says_so(runs):
+    ev = write_eval(runs, "ev", ["c1"], lanes={n: LANES[n] for n in ("dsh", "pi")})
+    frozen = json.loads((ev / "eval.json").read_text())
+    for name in ("dsh", "pi"):
+        attempt(ev, name, "c1", True)
+    summary = results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}), {"eval-x": None})
+    assert "could share" not in results_compare.render(summary, "", "t", "compare-t")["README.md"]
+    assert "account_slot" not in summary["evals"][0]
+    (ev / "eval.json").write_text(json.dumps({**frozen, "account_slot": 1}))
+    summary = results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}), {"eval-x": None})
+    readme = results_compare.render(summary, "## Own heading\n\nText.", "t", "compare-t")["README.md"]
+    note = "- ev ran on slot 1 of its account's lock (`--account-slot`): it could share its account with another"
+    assert note in readme and "one spending cap (cap_usd)" in readme
+    assert readme.index("## Method") < readme.index(note) < readme.index("## Own heading")  # under the generated one
+
+
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):
     write_eval(runs, "ev-a", ["c1"])
     write_eval(runs, "ev-b", ["c2"], commit="d" * 40)

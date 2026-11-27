@@ -220,3 +220,120 @@ def test_sapper_eval_starts_one_stream_per_stored_entry_and_a_resume_keeps_it(da
     launched.clear()
     assert run("b") == 0  # a resume of one lane: the stored stream, its CPUs and offset
     assert launched == [expected(streams[1])]
+
+
+# ---------------------------------------------------------------- a second slot on a declared account (--account-slot)
+
+
+def _eval_on(tmp_path, eval_id, account_slot):
+    eval_dir = tmp_path / eval_id
+    (eval_dir / "attempts").mkdir(parents=True)
+    lanes = {"a": {"name": "a", "agent": "fake", "model": "block-after-2", "effort": None, "order": 1, "env": {},
+                   "account": "acc-a"}}
+    frozen = {"eval_id": eval_id, "set": "test", "time_limit_s": 60, "challenges": ["toy"], "lanes": lanes,
+              "freeze": {"commit": "x" * 40, "cli_versions": {}}, **({"account_slot": account_slot} if account_slot else {})}
+    (eval_dir / "eval.json").write_text(json.dumps(frozen))
+    return eval_dir
+
+
+def test_two_evaluations_on_one_account_run_side_by_side_on_two_slots(data_dir, two_accounts, tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluate, "check_freeze", lambda *a: None)
+    monkeypatch.setattr(evaluate, "MEMORY_POLL_S", 0)
+    dirs = [_eval_on(tmp_path, "ev-zero", 0), _eval_on(tmp_path, "ev-one", 1)]
+    workers = [FORK.Process(target=evaluate.slot_main, args=(d, ["a"], 0, None)) for d in dirs]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(60)
+    (a,), (b,) = ([json.loads(p.read_text()) for p in d.glob("attempts/*/attempt.json")] for d in dirs)
+    assert a["created_at"] < b["finished_at"] and b["created_at"] < a["finished_at"]  # they overlapped
+    assert accounts.AccountLock("acc-a").path.read_text() == a["attempt_id"]  # each slot noted only its own attempt
+    assert accounts.AccountLock("acc-a", 1).path.read_text() == b["attempt_id"]
+    assert accounts.AccountLock("acc-a", 1).path.name == "account-acc-a.slot1.lock"
+    assert b["attempt_id"].startswith("s1-2") and a["attempt_id"].startswith("2")  # ids can never be equal across slots
+
+
+def _hold_slot(slot, attempt_id, ready):
+    lock = accounts.AccountLock("acc-a", slot)
+    lock.acquire(wait_s=0.1)
+    lock.running(attempt_id)
+    subprocess.Popen(["sleep", "60"], env={**os.environ, procs.MARKER: attempt_id}, start_new_session=True)
+    ready.set()
+    time.sleep(60)
+
+
+@pytest.mark.parametrize("dies, lives", [(1, 0), (0, 1)])
+def test_a_slot_neither_waits_for_kills_nor_is_killed_by_the_other(data_dir, two_accounts, dies, lives):
+    ids = {0: "att-slot-zero", 1: "att-slot-one"}
+    holders = {}
+    for slot, attempt_id in ids.items():
+        ready = FORK.Event()
+        holders[slot] = FORK.Process(target=_hold_slot, args=(slot, attempt_id, ready))
+        holders[slot].start()
+        assert ready.wait(10)
+    deadline = time.monotonic() + 5
+    while not all(procs.marked(i) for i in ids.values()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    (dead_child,), (live_child,) = procs.marked(ids[dies]), procs.marked(ids[lives])
+    os.kill(holders[dies].pid, signal.SIGKILL)  # one slot's stream dies; the other's keeps running
+    holders[dies].join(10)
+    lock = accounts.AccountLock("acc-a", dies)
+    assert lock.acquire(wait_s=0.1) == [dead_child]  # the other slot is still held: no wait for it
+    assert procs.marked(ids[lives]) == [live_child]  # the other slot's attempt is never killed
+    assert accounts.AccountLock("acc-a", lives).path.read_text() == ids[lives]  # nor its file written
+    lock.release()
+    os.kill(holders[lives].pid, signal.SIGKILL)
+    holders[lives].join(10)
+    procs.kill_marked(ids[lives])
+
+
+def test_the_slot_is_frozen_and_only_for_a_new_evaluation(data_dir, two_accounts, tmp_path, monkeypatch):
+    lanes_file = tmp_path / "lanes.toml"
+    lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\naccount = "acc-a"\n')
+    for name, stub in (("git", lambda _repo, *args: "x" * 40 if args[0] == "rev-parse" else ""),
+                       ("sync_venv", lambda code: None), ("global_freeze", lambda code, set_name: {"commit": "x" * 40}),
+                       ("challenge_freeze", lambda set_name, cid: {}), ("preflight", lambda *a, **k: []),
+                       ("eval_dir_for", lambda set_name, eval_id: tmp_path / eval_id)):
+        monkeypatch.setattr(evaluate, name, stub)
+    launched = []
+
+    class Slot:
+        def __init__(self, command, env, pass_fds):
+            launched.append(command)
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(evaluate.subprocess, "Popen", Slot)
+    run = lambda eval_id, slot: evaluate.main(  # noqa: E731
+        set_name="test", lanes="a", eval_id=eval_id, challenges=["toy"], time_limit_s=60, lanes_file=lanes_file,
+        account_slot=slot)
+    assert run("ev-1", 1) == 0 and json.loads((tmp_path / "ev-1" / "eval.json").read_text())["account_slot"] == 1
+    assert run("ev-1", None) == 0 and run("ev-1", 1) == 0 and len(launched) == 3  # a resume keeps the frozen slot
+    assert json.loads((tmp_path / "ev-1" / "eval.json").read_text())["account_slot"] == 1
+    assert run("ev-0", None) == 0 and "account_slot" not in json.loads((tmp_path / "ev-0" / "eval.json").read_text())
+    (tmp_path / "ev-0" / "eval.lock").unlink()
+    with pytest.raises(RuntimeError, match="another account slot"):
+        run("ev-0", 2)
+    assert not (tmp_path / "ev-0" / "eval.lock").exists() and len(launched) == 4  # refused before the lock
+    for bad in (0, -1, 10):  # an explicit 0 is refused too: leaving the flag out is the usual lock
+        with pytest.raises(ValueError, match="1 to 9"):
+            run("ev-1", bad)
+    lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\n')  # its built-in account: no lock
+    with pytest.raises(ValueError, match="declared account"):
+        run("ev-builtin", 1)
+    long = "l" * 102  # an id of 128 characters at slot 0, 131 with "s1-"
+    lanes_file.write_text(f'[[lane]]\nname = "{long}"\nagent = "fake"\nmodel = "clean"\naccount = "acc-a"\n')
+    with pytest.raises(ValueError, match="the checker takes 128"):
+        evaluate.main(set_name="test", lanes=long, eval_id="ev-long", challenges=["toy"], time_limit_s=60,
+                      lanes_file=lanes_file, account_slot=1)
+    assert not (tmp_path / "ev-long" / "eval.json").exists()
+    lanes_file.write_text('[[lane]]\nname = "a"\nagent = "fake"\nmodel = "clean"\naccount = "acc-a"\n')
+    assert evaluate.main(set_name="test", lanes="a", eval_id="ev-empty", challenges=[], time_limit_s=60,
+                         lanes_file=lanes_file, account_slot=1) == 0  # no task: frozen as before, no length check
+    followup = {"lanes": {"a": ["toy"]}}  # a follow-up checks only its own lanes' tasks
+    (tmp_path / "ev-f").mkdir()
+    frozen = evaluate.create(tmp_path / "ev-f", set_name="test", eval_id="ev-f", challenges=["toy", "x" * 120],
+                             time_limit_s=60, lanes_file=lanes_file, followup=followup, account_slot=1)
+    assert frozen["account_slot"] == 1
+    assert not (tmp_path / "ev-builtin" / "eval.json").exists()

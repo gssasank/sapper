@@ -160,7 +160,8 @@ def collect(config: dict) -> dict:
                       "cli_versions": frozen["freeze"].get("cli_versions") or {},
                       "amendments": [{key: a[key] for key in ("at", "old_commit", "new_commit", "reason")}
                                      for a in frozen.get("amendments") or []],
-                      "lanes": [lane["lane"] for lane in rep["lanes"]]})
+                      "lanes": [lane["lane"] for lane in rep["lanes"]],
+                      **({"account_slot": frozen["account_slot"]} if frozen.get("account_slot") else {})})
         for lane in rep["lanes"]:
             if lane["lane"] in lanes:
                 raise ValueError(f"lane {lane['lane']} appears in two evaluations")
@@ -666,13 +667,22 @@ def markdown(summary: dict, method: str, result_dir_name: str) -> str:
                        f"{change['new_commit'][:7]}, a bookkeeping fix (nothing the agents see or run with): "
                        f"{_md(change['reason'])}. Lanes already running kept their code; lanes started or resumed after "
                        "it ran on the new code (the Code column shows which).")
-    if method.strip():
-        out += ["", "## Method and limits", "", method.strip()]
+    shared = [shared_account(ev) for ev in summary["evals"] if ev.get("account_slot")]
+    if method.strip() or shared:  # the note first, under the generated heading (method.md may hold its own headings)
+        out += ["", "## Method and limits", ""] + ([*shared, ""] if shared else []) \
+            + ([method.strip()] if method.strip() else [])
     return "\n".join(out) + "\n"
 
 
 def _round(value):
     return None if value is None else round(value, 1)
+
+
+def shared_account(ev: dict) -> str:
+    """The method line of an evaluation run on a second slot of its account's lock (``sapper eval --account-slot``)."""
+    return (f"- {ev['eval_id']} ran on slot {ev['account_slot']} of its account's lock (`--account-slot`): it could share "
+            "its account with another evaluation running at the same time, so its cost and timing may not have been "
+            "measured alone, and every stream on the account draws on the account's one spending cap (cap_usd).")
 
 
 def _csv(header: list[str], rows: list[list]) -> str:

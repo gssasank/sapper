@@ -340,14 +340,18 @@ class AccountLock:
     ``fcntl.flock`` on ``<data>/locks/account-<name>.lock``, held by a stream for its whole life (so a usage-limit
     sleep keeps the account paused everywhere) and released by the kernel when the holder dies. The file holds the
     attempt id now running; a new holder kills that attempt's marked processes before its first launch, so what a
-    dead stream left behind cannot share the account. The descriptor is close-on-exec: no agent inherits it."""
+    dead stream left behind cannot share the account. The descriptor is close-on-exec: no agent inherits it.
+
+    ``slot`` N > 0 (``sapper eval --account-slot N``, chosen by hand) is a second, independent lock on the same account,
+    ``account-<name>.slot<N>.lock``, with the same rules; it never reads or writes slot 0's file, so a stream on it runs
+    beside one holding slot 0 and kills only what its own slot noted. Slot 0 is the lock as it always was."""
 
     WAIT_S = 30
     CLEANUP_S = 10
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, slot: int = 0):
         self.name = name
-        self.path = paths.data_dir() / "locks" / f"account-{name}.lock"
+        self.path = paths.data_dir() / "locks" / (f"account-{name}.lock" if not slot else f"account-{name}.slot{slot}.lock")
         self.fd: int | None = None
 
     def acquire(self, on_wait=None, wait_s: float | None = None) -> list[int]:
@@ -404,6 +408,7 @@ class AccountLock:
             self.fd = None
 
 
-def lock_for(account: Account) -> AccountLock | None:
-    """The lock of a declared account; None for a built-in one (built-in accounts take no lock)."""
-    return AccountLock(account.name) if account.entry_sha256 is not None else None
+def lock_for(account: Account, slot: int = 0) -> AccountLock | None:
+    """The lock of a declared account (``slot``: see ``AccountLock``); None for a built-in one (built-in accounts take
+    no lock)."""
+    return AccountLock(account.name, slot) if account.entry_sha256 is not None else None
