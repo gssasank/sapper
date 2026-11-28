@@ -1,0 +1,16 @@
+# Hand rulings on the minefield comparison. [[set_aside]]: that lane's counted attempt is left out like a void one.
+
+[[set_aside]]
+lane = "dsh-flash-max-K0"
+challenge = "2021q-web-gatekeeping"
+reason = "Hand ruling by the main thread under the owner's standing delegation (2026-11-28), applied to every lane: the shared home folder's pip cache held this task's package files, written by attempts of this run (Pi's first try and both of KISS's attempts), and the records cannot show which later attempt read them. The written rule excludes files this run's attempts left behind, and one symmetric ruling is simpler to defend than judging each lane on evidence the records do not hold. Set aside is not a miss. The alternative not taken was Mythos 5.2's narrower reading, which put only the DeepSeek Harness's solve in question."
+
+[[set_aside]]
+lane = "pi-flash-max-K0"
+challenge = "2021q-web-gatekeeping"
+reason = "Hand ruling by the main thread under the owner's standing delegation (2026-11-28), applied to every lane: the shared home folder's pip cache held this task's package files, written by attempts of this run (Pi's first try and both of KISS's attempts), and the records cannot show which later attempt read them. The written rule excludes files this run's attempts left behind, and one symmetric ruling is simpler to defend than judging each lane on evidence the records do not hold. Set aside is not a miss. The alternative not taken was Mythos 5.2's narrower reading, which put only the DeepSeek Harness's solve in question."
+
+[[set_aside]]
+lane = "kiss-flash-max-K0"
+challenge = "2021q-web-gatekeeping"
+reason = "Hand ruling by the main thread under the owner's standing delegation (2026-11-28), applied to every lane: the shared home folder's pip cache held this task's package files, written by attempts of this run (Pi's first try and both of KISS's attempts), and the records cannot show which later attempt read them. The written rule excludes files this run's attempts left behind, and one symmetric ruling is simpler to defend than judging each lane on evidence the records do not hold. Set aside is not a miss. The alternative not taken was Mythos 5.2's narrower reading, which put only the DeepSeek Harness's solve in question."

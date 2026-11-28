@@ -258,6 +258,30 @@ def test_a_void_attempt_leaves_the_pair_and_the_solved_count(runs, tmp_path, mon
     assert "dsh,c2,20261126T000000Z-c2-dsh,True,True," in tasks_csv
 
 
+def test_a_set_aside_ruling_leaves_the_attempt_out_like_a_void_one(runs):
+    ev = write_eval(runs, "ev", ["c1", "c2"], lanes={n: LANES[n] for n in ("dsh", "pi")})
+    for name in ("dsh", "pi"):
+        attempt(ev, name, "c1", True, 10)
+        attempt(ev, name, "c2", True, 20)
+    data = results_compare.collect({"set": "tools", "evals": ["ev"]})
+    ruling = [{"lane": "dsh", "challenge": "c2", "reason": "Shared cache."}]
+    summary = results_compare.summarise(data, {"eval-x": None}, None, ruling)
+    lanes = {r["lane"]: r for r in summary["lanes"]}
+    assert (lanes["dsh"]["solved"], lanes["dsh"]["void"], lanes["pi"]["solved"]) == (1, 1, 2)
+    assert summary["pairs"][0]["left_out"] == ["c2"] and summary["set_aside"][0]["challenge"] == "c2"
+    files = results_compare.render(summary, "", "t", "compare-t")
+    assert "## Set aside by hand ruling" in files["README.md"] and "- dsh c2: Shared cache." in files["README.md"]
+    assert "dsh,c2,20261126T000000Z-c2-dsh,True,True,True," in files["tasks.csv"]
+    assert "void (by the egress check) or set aside by a hand ruling" in files["README.md"]
+    again = results_compare.summarise(data, {"eval-x": None})  # the collected data was not changed by the ruling
+    assert {r["lane"]: r["solved"] for r in again["lanes"]} == {"dsh": 2, "pi": 2}
+    assert "set_aside" not in again and "set_aside" not in again["tasks"][0]  # no ruling: no new field
+    assert "set_aside" not in results_compare.render(again, "", "t", "compare-t")["tasks.csv"].splitlines()[0]
+    with pytest.raises(ValueError, match="names no counted attempt"):
+        results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}), {"eval-x": None}, None,
+                                  [{"lane": "kiss", "challenge": "c9", "reason": "x"}])
+
+
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):
     write_eval(runs, "ev-a", ["c1"])
     write_eval(runs, "ev-b", ["c2"], commit="d" * 40)
