@@ -205,7 +205,7 @@ def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_withou
     assert summary["pairs"][0]["median_ratio"] == round(30 / 0.049, 3)  # c2 only, at the recorded precision
     files = results_compare.render(summary, "", "t", "compare-t")
     published = {(t["lane"], t["challenge"]): t["capped_s"] for t in json.loads(files["summary.json"])["tasks"]}
-    assert published[("pi", "c2")] == 0.0 and "pi,c2,20261126T000000Z-c2-pi,True,False,0.0," in files["tasks.csv"]
+    assert published[("pi", "c2")] == 0.0 and "pi,c2,20261126T000000Z-c2-pi,True,False,False,0.0," in files["tasks.csv"]
     assert dsh["route"] == "deepseek https://proxy.example:8443"  # the origin only
     assert results_compare.endpoint_label("https://u:p@[::1]:8443/v1?k=x") == "https://[::1]:8443"
     assert results_compare.cli_label("pi", "1 (lock ab; x)") == "1 (lock ab; x)"
@@ -256,6 +256,25 @@ def test_a_void_attempt_leaves_the_pair_and_the_solved_count(runs, tmp_path, mon
     tasks_csv = results_compare.render(summary, "", "t", "compare-t")["tasks.csv"]
     assert tasks_csv.splitlines()[0].startswith("lane,challenge,attempt_id,solved,void,")
     assert "dsh,c2,20261126T000000Z-c2-dsh,True,True," in tasks_csv
+
+
+def test_a_set_aside_ruling_leaves_the_attempt_out_like_a_void_one(runs):
+    ev = write_eval(runs, "ev", ["c1", "c2"], lanes={n: LANES[n] for n in ("dsh", "pi")})
+    for name in ("dsh", "pi"):
+        attempt(ev, name, "c1", True, 10)
+        attempt(ev, name, "c2", True, 20)
+    data = results_compare.collect({"set": "tools", "evals": ["ev"]})
+    ruling = [{"lane": "dsh", "challenge": "c2", "reason": "Shared cache."}]
+    summary = results_compare.summarise(data, {"eval-x": None}, None, ruling)
+    lanes = {r["lane"]: r for r in summary["lanes"]}
+    assert (lanes["dsh"]["solved"], lanes["dsh"]["void"], lanes["pi"]["solved"]) == (1, 1, 2)
+    assert summary["pairs"][0]["left_out"] == ["c2"] and summary["set_aside"][0]["challenge"] == "c2"
+    files = results_compare.render(summary, "", "t", "compare-t")
+    assert "## Set aside by hand ruling" in files["README.md"] and "- dsh c2: Shared cache." in files["README.md"]
+    assert "dsh,c2,20261126T000000Z-c2-dsh,True,True,True," in files["tasks.csv"]
+    with pytest.raises(ValueError, match="names no counted attempt"):
+        results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}), {"eval-x": None}, None,
+                                  [{"lane": "kiss", "challenge": "c9", "reason": "x"}])
 
 
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):

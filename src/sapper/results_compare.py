@@ -4,7 +4,9 @@ A comparison result set is a tracked folder ``results/compare-<name>/`` whose ``
 ``kind = "compare"``, ``set = "tools"`` and ``evals = [...]``. Every evaluation must have the same freeze
 except its task list (commit, lanes, CLI versions, accounts, prices, locks, prompt, benchmark revision,
 limit, retries), and none may carry a code amendment, so a pilot and the rest of the run read as one run. ``[repeat]`` (optional) names a dataset file whose calibration result for one harness is
-shown beside one lane as a repeat, never pooled with it. ``method.md`` is copied into the README.
+shown beside one lane as a repeat, never pooled with it. ``method.md`` is copied into the README. ``rulings.toml``
+(optional) holds ``[[set_aside]]`` hand rulings (lane, challenge, reason): that counted attempt is left out like a
+void one.
 
 Per lane and task the counted attempt is scored (``evaluate.done_record``): solved, its capped time (the
 solve time, or the limit when unsolved), how it ended, cost at list price and whether its usage is complete.
@@ -167,9 +169,19 @@ def _median_ratio(ratios: list[float]) -> float | None:
     return round(statistics.median(ratios), 3) if ratios else None
 
 
-def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = None) -> dict:
+def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = None,
+              set_aside: list[dict] | None = None) -> dict:
+    """``set_aside`` (``rulings.toml`` ``[[set_aside]]``: lane, challenge, reason): a hand ruling that leaves a lane's
+    counted attempt out like a void one (not a miss: out of the lane's solves, the pairs and the repeat)."""
     base_urls = base_urls or {}
     lanes, cells = data["lanes"], data["cells"]
+    rulings = {(r["lane"], r["challenge"]): str(r["reason"]).strip() for r in set_aside or []}
+    for cell in cells:
+        cell["set_aside"] = (cell["lane"], cell["challenge"]) in rulings
+        cell["void"] = cell["void"] or cell["set_aside"]  # out of every count, as a void attempt is
+    unknown = set(rulings) - {(c["lane"], c["challenge"]) for c in cells}
+    if unknown:
+        raise ValueError(f"a set-aside ruling names no counted attempt: {sorted(unknown)}")
     by_lane: dict[str, dict[str, dict]] = {name: {} for name in lanes}
     for cell in cells:
         by_lane[cell["lane"]][cell["challenge"]] = cell
@@ -220,6 +232,7 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
                       "median_ratio": _median_ratio([x[c]["capped_s"] / y[c]["capped_s"] for c in shared
                                                      if x[c]["capped_s"] is not None and y[c]["capped_s"]])})
     out = {"evals": data["evals"], "lanes": rows, "pairs": pairs, "unpaired": unpaired,
+           "set_aside": [{"lane": lane, "challenge": cid, "reason": reason} for (lane, cid), reason in rulings.items()],
            "tasks": sorted(cells, key=lambda c: (c["lane"], c["challenge"]))}
     if repeat:
         out["repeat"] = repeat_of(repeat, by_lane)
@@ -249,7 +262,7 @@ def render(summary: dict, method: str, title: str, folder: str, note: str = "") 
                  "cost_list_usd", "cost_minimum", "cost_unknown", "spend_usd", "spend_unknown", "usage_complete",
                  "flagged", "void", "key_seen"]
     pair_cols = ["a", "b", "tasks", "both", "a_only", "b_only", "neither", "median_ratio", "left_out"]
-    task_cols = ["lane", "challenge", "attempt_id", "solved", "void", "capped_s", "end_reason", "stopped_by", "refused",
+    task_cols = ["lane", "challenge", "attempt_id", "solved", "void", "set_aside", "capped_s", "end_reason", "stopped_by", "refused",
                  "error", "limit", "cost_list_usd", "spend_usd", "usage_complete", "audit", "audit_flags", "audit_review",
                  "view_reads"]
     flat = [{**t, "audit_flags": "; ".join(t["audit_flags"]), "audit_review": "; ".join(t["audit_review"]),
@@ -292,6 +305,11 @@ def render(summary: dict, method: str, title: str, folder: str, note: str = "") 
                f"{r['tasks']} tasks: {r['calibration_solved']} solved then, {r['now_solved']} now; both {r['both']}, "
                f"then only {r['calibration_only']}, now only {r['now_only']}."]
     flagged = [t for t in summary["tasks"] if t["audit_flags"] or t["audit_review"] or t["view_reads"]]
+    if summary.get("set_aside"):
+        md += ["", "## Set aside by hand ruling", "",
+               "Left out like a void attempt (not a miss): out of the lane's solves, the pairs and the repeat. The "
+               "`void` columns count them with the void attempts.", ""]
+        md += [f"- {r['lane']} {r['challenge']}: {r['reason']}" for r in summary["set_aside"]]
     md += ["", "## Audit notes and reads outside the task", "",
            "The path classes are found by pattern matching on command text, not by parsing the shell, so a class can "
            "list an attempt that only names such a path inside a quoted string; the labels are leads for a reader to "
@@ -319,7 +337,7 @@ def build(result_dir: Path, base_urls: dict | None = None) -> dict[str, str]:
     accounts file (only the endpoint, never a key), and only from an entry unchanged since the freeze."""
     if not result_dir.resolve().name.startswith("compare-"):
         raise ValueError("a comparison result set lives in results/compare-<name>/")
-    config, _, method = _load(result_dir)
+    config, rulings, method = _load(result_dir)
     if config.get("set") != "tools":
         raise ValueError("a comparison reads the tools set (set = \"tools\")")
     data = collect(config)
@@ -332,9 +350,9 @@ def build(result_dir: Path, base_urls: dict | None = None) -> dict[str, str]:
             if lane.get("account_entry") and (entry is None or entry.entry_sha256 != lane["account_entry"]):
                 raise ValueError(f"account {lane['account']} changed since the freeze: its endpoint is unknown")
             base_urls[lane["account"]] = entry.base_url if entry else None
-    files = render(summarise(data, base_urls, config.get("repeat")), method, config.get("title", result_dir.name),
+    files = render(summarise(data, base_urls, config.get("repeat"), rulings.get("set_aside")), method, config.get("title", result_dir.name),
                    result_dir.resolve().name, str(config.get("note") or ""))
-    inputs = {name: (result_dir / name).read_text() for name in ("config.toml", "method.md")
+    inputs = {name: (result_dir / name).read_text() for name in ("config.toml", "rulings.toml", "method.md")
               if (result_dir / name).is_file()}
     _gate({**files, **inputs}, "tools")
     for name, text in files.items():

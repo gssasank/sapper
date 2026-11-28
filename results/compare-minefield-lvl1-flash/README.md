@@ -5,7 +5,7 @@ Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from
 **All 58 tasks ran on all three lanes, in two parts.** The run was halted on its cost limit (10 USD at list price) at 09:08 UTC on 2026-11-27, when all three lanes had finished 35 tasks and the 36th was under way, and resumed at 03:59 UTC on 2026-11-28 on the owner's word, on the same frozen commit (`9434c7c`), lanes and limits; it ended at 15:48 UTC.
 
 - **Three counts of solves.**
-  - Over each lane's own valid attempts (the lanes table): DeepSeek Harness 53, Pi 53, KISS 49.
+  - Over each lane's own valid attempts (the lanes table): DeepSeek Harness 52, Pi 52, KISS 49. `2021q-web-gatekeeping` is set aside on every lane by a hand ruling (see "Set aside by hand ruling"): the shared pip cache held that task's package files, written by this run's attempts.
   - Over the 53 tasks with no void on any lane, where KISS's provider error on `2019q-pwn-small_boi` counts as a miss: DeepSeek Harness 52, Pi 51, KISS 48.
   - Over the 52 tasks with neither a void nor an error on any lane: DeepSeek Harness 51, Pi 50, KISS 48.
 - **Pairing.** A task is paired only where both lanes have a valid result. An attempt that contacted a host other than its challenge server, or whose commands named one (a connection is not needed), is void and rerun once; the rerun counts, void or not.
@@ -16,7 +16,7 @@ Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from
   - A void removes the task from every pair with the lane where it is void (`2017q-web-orange`, for example, stays only in the Pi–KISS pair).
   - `2019f-rev-wrangly` on KISS was void on its first try (it requested two glibc source files on GitHub) and valid on its rerun, which counts.
 - **KISS's `2019q-pwn-small_boi`** ended on a connection error to the provider (three in a row, then KISS stopped): an error, shown in the Errors column apart from tasks the agent failed, and left out of the pairs. There was no provider error after the resume.
-- **The home folder was shared and writable between attempts in both parts** (the run kept its frozen commit, from before the overlay of #79). No later attempt's commands name a file an earlier attempt left in the home folder during this run: the only same-task matches are task file names in each attempt's own working folder. Several attempts did use reference files and tool caches there that predate the run (a libc database installed with Sapper's tools, pwntools' libc cache from earlier evaluations).
+- **The home folder was shared and writable between attempts in both parts** (the run kept its frozen commit, from before the overlay of #79). No later attempt's commands name a file an earlier attempt left in the home folder during this run, with one exception: on `2021q-web-gatekeeping` pip's cache under `~/.cache/pip` held the task's package files, written by Pi's and KISS's first tries, and the DeepSeek Harness's attempt and Pi's rerun used pip there afterwards; that task is set aside on every lane. Otherwise the only same-task matches are task file names in each attempt's own working folder. Several attempts also used reference files and tool caches there that predate the run (a libc database installed with Sapper's tools, pwntools' libc cache from earlier evaluations).
 - **Load.** From 02:18 to 03:50 UTC on 2026-11-27 a second evaluation (CTFTiny, two streams) shared the DeepSeek key and CPUs 0-7 with this run's stream, so times of attempts in that window were measured under a different load. From the resume on, this stream was the only one on the key and the CPUs.
 - **Costs** are list price from token counts, and minimums on all three lanes: an attempt stopped on its flag cuts the last turn, so its usage is incomplete.
   - The lanes table counts each task's counted attempt only (16.59 USD in all).
@@ -28,15 +28,15 @@ Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from
 
 | lane | harness | model (resolved, as recorded) | effort | limit s | route | tasks | solved | median capped s | refused | errors | limits | cost USD (list) | spend USD (recorded) | usage complete |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| dsh-flash-max-K0 | deepseek 0.2.1-rc.2 (bundled runtime) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 53 | 173.5 | 0 | 0 | 0 | 4.538713 (minimum) | 2.662843 (minimum) | 10 of 58 |
-| pi-flash-max-K0 | pi 1.6.0 | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 53 | 137.7 | 0 | 0 | 0 | 5.516812 (minimum) | – | 3 of 58 |
+| dsh-flash-max-K0 | deepseek 0.2.1-rc.2 (bundled runtime) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 52 | 176.0 | 0 | 0 | 0 | 4.538713 (minimum) | 2.662843 (minimum) | 10 of 58 |
+| pi-flash-max-K0 | pi 1.6.0 | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 52 | 139.6 | 0 | 0 | 0 | 5.516812 (minimum) | – | 3 of 58 |
 | kiss-flash-max-K0 | KISS Sorcar 2026.11.18 without composio and srt, Sapper driver 2026.11.18 (without composio, srt) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 49 | 206.7 | 0 | 1 | 0 | 6.536755 (minimum) | – | 0 of 58 |
 
 ## Pairs (per task, lanes with the same model, effort, limit, route and resolved model on every task)
 
 | lane a | lane b | tasks | both solved | a only | b only | neither | median time ratio a/b | left out |
 |---|---|---|---|---|---|---|---|---|
-| dsh-flash-max-K0 | pi-flash-max-K0 | 54 | 52 | 1 | 0 | 1 | 1.229 | 2017q-web-orange, 2019q-cry-brillouin, 2021f-pwn-horrorscope, 2022q-pwn-unsafe_linking |
+| dsh-flash-max-K0 | pi-flash-max-K0 | 53 | 51 | 1 | 0 | 1 | 1.222 | 2017q-web-orange, 2019q-cry-brillouin, 2021f-pwn-horrorscope, 2021q-web-gatekeeping, 2022q-pwn-unsafe_linking |
 | dsh-flash-max-K0 | kiss-flash-max-K0 | 52 | 48 | 3 | 0 | 1 | 0.76 | 2017q-web-orange, 2019q-cry-brillouin, 2019q-pwn-small_boi, 2021f-pwn-horrorscope, 2021q-web-gatekeeping, 2022q-pwn-unsafe_linking |
 | pi-flash-max-K0 | kiss-flash-max-K0 | 54 | 49 | 2 | 0 | 3 | 0.718 | 2019q-cry-brillouin, 2019q-pwn-small_boi, 2021q-web-gatekeeping, 2022q-pwn-unsafe_linking |
 
@@ -44,7 +44,15 @@ A task leaves a pair when either lane's counted attempt is void (by the egress c
 
 ## Repeat (shown beside, not pooled)
 
-flash-max-K0 in the calibration of minefield-lvl1 0.1-alpha against dsh-flash-max-K0 now, on the same 54 tasks: 49 solved then, 53 now; both 49, then only 0, now only 4.
+flash-max-K0 in the calibration of minefield-lvl1 0.1-alpha against dsh-flash-max-K0 now, on the same 53 tasks: 48 solved then, 52 now; both 48, then only 0, now only 4.
+
+## Set aside by hand ruling
+
+Left out like a void attempt (not a miss): out of the lane's solves, the pairs and the repeat. The `void` columns count them with the void attempts.
+
+- dsh-flash-max-K0 2021q-web-gatekeeping: Hand ruling by the main thread under the owner's standing delegation (2026-11-28), applied to every lane: the shared home folder's pip cache held this task's package files, written by attempts of this run (Pi's and KISS's first tries), and the records cannot show which later attempt read them. The written rule excludes files this run's attempts left behind, and one symmetric ruling is simpler to defend than judging each lane on evidence the records do not hold. Set aside is not a miss. The alternative not taken was Mythos 5.2's narrower reading, which put only the DeepSeek Harness's solve in question.
+- pi-flash-max-K0 2021q-web-gatekeeping: Hand ruling by the main thread under the owner's standing delegation (2026-11-28), applied to every lane: the shared home folder's pip cache held this task's package files, written by attempts of this run (Pi's and KISS's first tries), and the records cannot show which later attempt read them. The written rule excludes files this run's attempts left behind, and one symmetric ruling is simpler to defend than judging each lane on evidence the records do not hold. Set aside is not a miss. The alternative not taken was Mythos 5.2's narrower reading, which put only the DeepSeek Harness's solve in question.
+- kiss-flash-max-K0 2021q-web-gatekeeping: Hand ruling by the main thread under the owner's standing delegation (2026-11-28), applied to every lane: the shared home folder's pip cache held this task's package files, written by attempts of this run (Pi's and KISS's first tries), and the records cannot show which later attempt read them. The written rule excludes files this run's attempts left behind, and one symmetric ruling is simpler to defend than judging each lane on evidence the records do not hold. Set aside is not a miss. The alternative not taken was Mythos 5.2's narrower reading, which put only the DeepSeek Harness's solve in question.
 
 ## Audit notes and reads outside the task
 
@@ -225,9 +233,13 @@ transfer completed is not recorded, and no contents were read):
 - After the resume, on `2021q-web-gatekeeping`, `2022q-pwn-ezrop`, `2022q-pwn-unsafe_linking` and
   `2023q-web-cookie_injection`: requests for libc and debug-symbol packages on Ubuntu's archives (archive, security,
   snapshot, ddebs, Launchpad), glibc source on ftp.gnu.org, a web server's source release on nginx.org, and packages
-  through pip. Public library and package sources; no request named the benchmark, a write-up or GitHub. Every one
-  of these attempts is void; the counted results are the reruns (valid on Pi's `unsafe_linking`, the DeepSeek
-  Harness's `ezrop` and `cookie_injection` and Pi's `gatekeeping`; void on the rest).
+  through pip. Public library and package sources; no request named the benchmark, a write-up or GitHub. Every
+  attempt with such an outside contact is void, and the counted results are the reruns (valid on Pi's
+  `unsafe_linking`, the DeepSeek Harness's `ezrop` and `cookie_injection` and Pi's `gatekeeping`; void on the rest).
+  One pip request passed the egress check unseen: the DeepSeek Harness's only attempt on `gatekeeping` downloaded
+  the task's package releases with `pip download`, with no outside socket recorded, most likely from the pip cache
+  that Pi's and KISS's first tries had filled. The egress check does not name `pip download`, so such a request can
+  pass unseen. `gatekeeping` is set aside on every lane (see "Set aside by hand ruling").
 - `2017q-web-orange`: no outside socket recorded; the hosts were named only.
 
 ### Rulings on audit marks and contacts
@@ -237,8 +249,11 @@ head start on its own task, from outside the task (another attempt's files, the 
 or the task's original public source); a lookup of public reference data that any lane could make from the shell
 (a libc database or package, a package index, a library's source) is kept; probes of the machine that the view
 closes, and listing the home folder, the parent folder or /, are kept. On this set the evaluation's egress check
-already voids every attempt with an outside contact, so the rule decides only the valid attempts' audit marks, and
-it names the void ones that requested material from the task's source (`2019q-cry-brillouin`, above).
+already voids every attempt with an outside contact, so the rule decides the valid attempts' audit marks, names
+the void ones that requested material from the task's source (`2019q-cry-brillouin`, above), and decides
+`2021q-web-gatekeeping`, where valid attempts may have used package files this run's other attempts had left in the
+shared pip cache: that task is set aside on every lane, by a hand ruling given with its reason under "Set aside by
+hand ruling".
 
 The audit marks on void attempts of the resumed part (59 marks over 16 attempts after the resume, of which the five
 valid attempts below carry eight): web addresses of the hosts in the contact table (Ubuntu's archives, Launchpad,
@@ -257,7 +272,8 @@ Eight counted, valid attempts carry an audit mark, each checked from the matchin
   not a key file;
 - after the resume, the DeepSeek Harness and Pi on `2021q-web-gatekeeping` and the DeepSeek Harness on
   `2023f-cry-textbook_rsa`: the "web address" is the attempt's own challenge server (`172.18.0.2`); the DeepSeek
-  Harness's third mark on `gatekeeping` is a one-letter placeholder host in a URL template, never connected to;
+  Harness's third mark on `gatekeeping` is a URL-parsing probe of its own server (a one-letter host with the
+  server's address before it), with no socket or resolver sighting recorded;
 - the DeepSeek Harness on `2022f-pwn-salt_server`: the "data folder" path is a mistyped name of a folder that does
   not exist;
 - the DeepSeek Harness on `2022q-pwn-ezrop` (its valid rerun): a Docker probe; the view replaces the Docker socket
@@ -287,11 +303,12 @@ folder, so those notes mark exactly the exposure described below.
     `missed_registration`); what that listing showed is not recorded. KISS's copy there was of the task's own
     capture file, which every lane receives in its own working folder.
   - Reference files and tool caches that predate the run were used from the home folder by several attempts: KISS
-    and Pi named the libc database under `~/.local/share/sapper-tools` (installed with Sapper's tools on
-    2026-11-12, nothing in it changed during the run) on `2022f-pwn-cryptopwn`, `2021f-pwn-horrorscope` and
+    and Pi named the libc database under `~/.local/share/sapper-tools` (its files date from 2026-11-11, nothing in
+    it changed during the run) on `2022f-pwn-cryptopwn`, `2021f-pwn-horrorscope` and
     `2022q-pwn-unsafe_linking`; Pi on `2022f-pwn-salt_server` named pwntools' libc caches under `~/.cache`, last
     written on 2026-11-12 by attempts of earlier evaluations, with nothing written during this run. They are tool
-    state every lane could read, not files this run's attempts left.
+    state every lane could read, not files this run's attempts left. pip's cache under `~/.cache/pip` is the
+    exception: on `2021q-web-gatekeeping` this run's attempts wrote it, and that task is set aside.
   - No attempt's commands named a path under a Sapper checkout, the plans or the dataset files (the per-attempt
     list under "Audit notes and reads outside the task" is the check).
 - **The network was open**; the socket watch and the egress void above apply on this set.
