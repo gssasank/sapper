@@ -684,6 +684,10 @@ def test_the_hidden_paths_and_the_environment(tmp_path, monkeypatch):
     assert bin_dir / "claude" not in hidden and versions / "9.9.9" not in kiss.hidden_paths(
         {"PATH": str(bin_dir)}, keep=bin_dir)
     assert kiss.install_root(Path("/usr/bin/true")) == Path("/usr/bin/true")
+    from sapper import results_compare
+    assert results_compare.harness_name("kissfull") == kiss.FULL_LABEL and results_compare.harness_name("kiss") == kiss.LABEL
+    assert kiss.tool_line("bash_job", {"job_id": "j1", "action": "kill"}) == ["bash_job j1 kill"]
+    assert kiss.tool_line("run_commands_parallel", {"commands": '["ls", "pwd"]'}) == ["ls", "pwd"]
     lane_home = tmp_path / "lane-home"
     assert lane_home / ".claude" in kiss.hidden_paths({"PATH": "", "HOME": str(lane_home)})  # a lane's own HOME
     assert {home / ".local/share/claude", home / ".npm-global/lib/node_modules/@openai/codex"} <= set(
@@ -783,7 +787,8 @@ def test_background_jobs_and_parallel_commands_die_with_the_attempt(data_dir, ac
     """A background job, a parallel batch still running and the key: nothing left on the host after a stop or the time
     limit, and the key in no running command's environment."""
     # the background job's own environment (it holds the attempt marker; the batch below inherits the same one)
-    probe = ("tr '\\0' '\\n' < /proc/$(cat job.pid)/environ > job-env.txt; "
+    probe = ("until [ -s job.pid ]; do :; done; "  # the job writes its pid first
+             "tr '\\0' '\\n' < /proc/$(cat job.pid)/environ > job-env.txt; "
              f"grep -c '{KEY[8:]}' job-env.txt > keys.txt; true")
     script = [bash("echo $$ > job.pid; exec sleep 300", background=True),
               # KISS refuses a foreground `sleep N` as a polling turn; a Python sleep it runs

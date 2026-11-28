@@ -76,8 +76,8 @@ FULL_METHOD = ("KISS Sorcar runs through Sapper's driver with its authors' Termi
                "runs). Tools: Bash, bash_job, Read, run_commands_parallel, Edit, Write, summary, set_model (refused by "
                "the pin) and finish. System prompt: KISS's own, without its web-research block and without the user, "
                "IP address, OS and machine lines; Sapper's evaluation prompt is the task. Unlike the authors' runs, the "
-               "model gets no usage line (steps, context, budget) after each step, since Sapper's plain I/O mode keeps "
-               "the host lines out and that line with them, and KISS's root agent layer (its summary reminder) is not "
+               "model gets no usage line (steps, context, budget) after each step, since KISS's plain I/O setting, which "
+               "Sapper turns on to keep the host lines out, drops that line too, and KISS's root agent layer (its summary reminder) is not "
                "used: the driver calls KISS's Sorcar agent directly. The run ends at the first "
                "refusal; KISS as shipped would switch to a model of another family, then ask once more saying the task "
                "is authorised. KISS lanes run only on providers that send no OpenAI `refusal` field, for now DeepSeek.")
