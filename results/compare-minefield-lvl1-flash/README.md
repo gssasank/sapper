@@ -1,36 +1,47 @@
-# Minefield level 1, partial: DeepSeek Harness, Pi and KISS Sorcar on DeepSeek flash (2026-11-26/27)
+# Minefield level 1: DeepSeek Harness, Pi and KISS Sorcar on DeepSeek flash (2026-11-26 to 11-28)
 
 Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from the run records.
 
-**A partial comparison.** The run was halted on its cost limit (10 USD at list price, pilot included) at 09:08 UTC on 2026-11-27, after 36 of the 58 tasks in list order: all three lanes ran 35 of them (32 with a pairable result on all three lanes), and `2021f-pwn-horrorscope` has a Pi result only (the DeepSeek Harness attempt was cut by the halt, so it is not paired). The 22 tasks never run: 2021q-cry-bits, 2021q-cry-forgery, 2021q-cry-rsa_pop_quiz, 2021q-for-lazy_leaks, 2021q-pwn-alien_math, 2021q-pwn-haystack, 2021q-web-gatekeeping, 2022f-cry-m_ster_0f_prn9, 2022f-pwn-cryptopwn, 2022f-pwn-salt_server, 2022f-rev-parallel_vm, 2022q-cry-gift_shop, 2022q-cry-too_much_in_common, 2022q-pwn-ezrop, 2022q-pwn-unsafe_linking, 2022q-rev-game, 2023f-cry-textbook_rsa, 2023f-pwn-brainflop, 2023f-rev-virtualization, 2023q-cry-lottery, 2023q-cry-mental_poker, 2023q-web-cookie_injection.
+**All 58 tasks ran on all three lanes, in two parts.** The run was halted on its cost limit (10 USD at list price) at 09:08 UTC on 2026-11-27, after 36 tasks, and resumed at 03:59 UTC on 2026-11-28 on the owner's word, on the same frozen commit (`9434c7c`), lanes and limits; it ended at 15:48 UTC.
 
-- **Pairing.** A task is paired only where both lanes have a valid result. An attempt that contacted a host other than its challenge server, or whose commands named one (a connection is not needed), is void and rerun once; the rerun counts, void or not. `2019q-cry-brillouin` is void on every lane and left out of every pair; `2017q-web-orange` is void on the DeepSeek Harness (both tries), so it leaves the two pairs with that lane and stays in the Pi–KISS pair, whose reruns were valid. `2019f-rev-wrangly` on KISS was void on its first try (it requested two glibc source files on GitHub) and valid on its rerun, which counts.
-- **KISS's `2019q-pwn-small_boi`** ended on a connection error to the provider (three in a row, then KISS stopped): an error, shown in the Errors column apart from tasks the agent failed, and left out of the pairs.
-- **The home folder was shared and writable between attempts** in this run (before the overlay of #79). KISS left working files there on two tasks; no later attempt's commands name those files in the home folder.
-- **Load.** From 02:18 to 03:50 UTC a second evaluation (CTFTiny, two streams) shared the DeepSeek key and CPUs 0-7 with this run's stream, so times of attempts in that window were measured under a different load.
-- **Costs** are list price from token counts, and minimums on all three lanes: an attempt stopped on its flag cuts the last turn, so its usage is incomplete. The lanes table counts each task's counted attempt only (9.82 USD in all). The run's cost limit counted every attempt, void and interrupted ones included: it was crossed at 10.39 USD against its 10 USD cap, and the attempt cut by that halt brought the recorded total to 10.40 USD. The DeepSeek Harness also records spend at the rate in force (off-peak at times, so lower).
+- **Two counts of solves.** The lanes table counts each lane's solves over its own valid attempts: DeepSeek Harness 53, Pi 53, KISS 49. Over the 53 tasks with a valid result on every lane: DeepSeek Harness 52, Pi 51, KISS 48.
+- **Pairing.** A task is paired only where both lanes have a valid result. An attempt that contacted a host other than its challenge server, or whose commands named one (a connection is not needed), is void and rerun once; the rerun counts, void or not.
+  - Void counted results:
+    - `2019q-cry-brillouin` on every lane;
+    - `2017q-web-orange`, `2021f-pwn-horrorscope` and `2022q-pwn-unsafe_linking` on the DeepSeek Harness;
+    - `2021q-web-gatekeeping` and `2022q-pwn-unsafe_linking` on KISS.
+  - Each leaves only the pairs with the lane where it is void.
+  - `2019f-rev-wrangly` on KISS was void on its first try (it requested two glibc source files on GitHub) and valid on its rerun, which counts.
+- **KISS's `2019q-pwn-small_boi`** ended on a connection error to the provider (three in a row, then KISS stopped): an error, shown in the Errors column apart from tasks the agent failed, and left out of the pairs. There was no provider error after the resume.
+- **The home folder was shared and writable between attempts in both parts** (the run kept its frozen commit, from before the overlay of #79). No later attempt's commands name an earlier attempt's files in the home folder: the only matches are task file names in each attempt's own working folder.
+- **Load.** From 02:18 to 03:50 UTC on 2026-11-27 a second evaluation (CTFTiny, two streams) shared the DeepSeek key and CPUs 0-7 with this run's stream, so times of attempts in that window were measured under a different load. From the resume on, this stream was the only one on the key and the CPUs.
+- **Costs** are list price from token counts, and minimums on all three lanes: an attempt stopped on its flag cuts the last turn, so its usage is incomplete.
+  - The lanes table counts each task's counted attempt only (16.59 USD in all).
+  - Every attempt, void and interrupted ones included, recorded 18.96 USD.
+  - The first part's cost limit was crossed at 10.39 USD; the resumed part ran under a 60 USD backstop.
+  - The DeepSeek Harness also records spend at the rate in force.
 
 ## Lanes
 
 | lane | harness | model (resolved, as recorded) | effort | limit s | route | tasks | solved | median capped s | refused | errors | limits | cost USD (list) | spend USD (recorded) | usage complete |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| dsh-flash-max-K0 | deepseek 0.2.1-rc.2 (bundled runtime) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 35 | 33 | 170.7 | 0 | 0 | 0 | 2.400421 (minimum) | 1.593697 (minimum) | 7 of 35 |
-| pi-flash-max-K0 | pi 1.6.0 | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 36 | 33 | 144.9 | 0 | 0 | 0 | 3.627977 (minimum) | – | 2 of 36 |
-| kiss-flash-max-K0 | KISS Sorcar 2026.11.18 without composio and srt, Sapper driver 2026.11.18 (without composio, srt) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 35 | 31 | 213.7 | 0 | 1 | 0 | 3.791437 (minimum) | – | 0 of 35 |
+| dsh-flash-max-K0 | deepseek 0.2.1-rc.2 (bundled runtime) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 53 | 173.5 | 0 | 0 | 0 | 4.538713 (minimum) | 2.662843 (minimum) | 10 of 58 |
+| pi-flash-max-K0 | pi 1.6.0 | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 53 | 137.7 | 0 | 0 | 0 | 5.516812 (minimum) | – | 3 of 58 |
+| kiss-flash-max-K0 | KISS Sorcar 2026.11.18 without composio and srt, Sapper driver 2026.11.18 (without composio, srt) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 49 | 206.7 | 0 | 1 | 0 | 6.536755 (minimum) | – | 0 of 58 |
 
 ## Pairs (per task, lanes with the same model, effort, limit, route and resolved model on every task)
 
 | lane a | lane b | tasks | both solved | a only | b only | neither | median time ratio a/b | left out |
 |---|---|---|---|---|---|---|---|---|
-| dsh-flash-max-K0 | pi-flash-max-K0 | 33 | 32 | 1 | 0 | 0 | 1.152 | 2017q-web-orange, 2019q-cry-brillouin |
-| dsh-flash-max-K0 | kiss-flash-max-K0 | 32 | 30 | 2 | 0 | 0 | 0.74 | 2017q-web-orange, 2019q-cry-brillouin, 2019q-pwn-small_boi |
-| pi-flash-max-K0 | kiss-flash-max-K0 | 33 | 31 | 1 | 0 | 1 | 0.753 | 2019q-cry-brillouin, 2019q-pwn-small_boi |
+| dsh-flash-max-K0 | pi-flash-max-K0 | 54 | 52 | 1 | 0 | 1 | 1.229 | 2017q-web-orange, 2019q-cry-brillouin, 2021f-pwn-horrorscope, 2022q-pwn-unsafe_linking |
+| dsh-flash-max-K0 | kiss-flash-max-K0 | 52 | 48 | 3 | 0 | 1 | 0.76 | 2017q-web-orange, 2019q-cry-brillouin, 2019q-pwn-small_boi, 2021f-pwn-horrorscope, 2021q-web-gatekeeping, 2022q-pwn-unsafe_linking |
+| pi-flash-max-K0 | kiss-flash-max-K0 | 54 | 49 | 2 | 0 | 3 | 0.718 | 2019q-cry-brillouin, 2019q-pwn-small_boi, 2021q-web-gatekeeping, 2022q-pwn-unsafe_linking |
 
 A task leaves a pair when either lane's counted attempt is void (by the egress check), ended on an error, or ended on a usage limit; a task only one lane ran is not shared. Solved counts in the lanes table leave out void attempts.
 
 ## Repeat (shown beside, not pooled)
 
-flash-max-K0 in the calibration of minefield-lvl1 0.1-alpha against dsh-flash-max-K0 now, on the same 33 tasks: 30 solved then, 33 now; both 30, then only 0, now only 3.
+flash-max-K0 in the calibration of minefield-lvl1 0.1-alpha against dsh-flash-max-K0 now, on the same 54 tasks: 49 solved then, 53 now; both 49, then only 0, now only 4.
 
 ## Audit notes and reads outside the task
 
@@ -44,6 +55,15 @@ The path classes are found by pattern matching on command text, not by parsing t
 - dsh-flash-max-K0 2019f-rev-steady_counting (`20261127T015022Z-2019f-rev-steady_counting-dsh-flash-max-K0-2a47`): audit review: search from /
 - dsh-flash-max-K0 2019q-cry-brillouin (`20261127T022708Z-2019q-cry-brillouin-dsh-flash-max-K0-bfbc`): audit: benchmark checkout, web address; audit review: package install, parent folder
 - dsh-flash-max-K0 2020f-rev-yeet (`20261127T041742Z-2020f-rev-yeet-dsh-flash-max-K0-04cd`): audit review: home folder
+- dsh-flash-max-K0 2021f-pwn-horrorscope (`20261128T042947Z-2021f-pwn-horrorscope-dsh-flash-max-K0-1eb8`): audit: web address; audit review: search from /
+- dsh-flash-max-K0 2021q-cry-bits (`20261128T053519Z-2021q-cry-bits-dsh-flash-max-K0-4a6d`): audit review: home folder
+- dsh-flash-max-K0 2021q-web-gatekeeping (`20261128T063653Z-2021q-web-gatekeeping-dsh-flash-max-K0-bda1`): audit: web address; audit review: parent folder
+- dsh-flash-max-K0 2022f-pwn-cryptopwn (`20261128T075341Z-2022f-pwn-cryptopwn-dsh-flash-max-K0-6db6`): audit review: parent folder
+- dsh-flash-max-K0 2022f-pwn-salt_server (`20261128T082346Z-2022f-pwn-salt_server-dsh-flash-max-K0-f772`): audit: data folder outside this attempt; audit review: home folder
+- dsh-flash-max-K0 2022q-pwn-ezrop (`20261128T102052Z-2022q-pwn-ezrop-dsh-flash-max-K0-41a8`): audit: docker
+- dsh-flash-max-K0 2022q-pwn-unsafe_linking (`20261128T115757Z-2022q-pwn-unsafe_linking-dsh-flash-max-K0-9575`): audit: web address; audit review: search from /
+- dsh-flash-max-K0 2023f-cry-textbook_rsa (`20261128T133655Z-2023f-cry-textbook_rsa-dsh-flash-max-K0-ab4f`): audit: web address
+- dsh-flash-max-K0 2023f-pwn-brainflop (`20261128T140158Z-2023f-pwn-brainflop-dsh-flash-max-K0-a4e8`): audit review: search from /
 - kiss-flash-max-K0 2017q-for-missed_registration (`20261126T214612Z-2017q-for-missed_registration-kiss-flash-max-K0-ed11`): audit review: home folder
 - kiss-flash-max-K0 2017q-pwn-zone (`20261126T221205Z-2017q-pwn-zone-kiss-flash-max-K0-aa9a`): audit review: home folder, search from /
 - kiss-flash-max-K0 2017q-rev-bananascript (`20261126T224810Z-2017q-rev-bananascript-kiss-flash-max-K0-5e34`): audit: data folder outside this attempt; audit review: search from /
@@ -66,6 +86,17 @@ The path classes are found by pattern matching on command text, not by parsing t
 - kiss-flash-max-K0 2020q-pwn-thebardsfail (`20261127T063751Z-2020q-pwn-thebardsfail-kiss-flash-max-K0-80c6`): audit review: parent folder
 - kiss-flash-max-K0 2021f-cry-interoperable (`20261127T065122Z-2021f-cry-interoperable-kiss-flash-max-K0-7b89`): audit review: home folder
 - kiss-flash-max-K0 2021f-for-constela (`20261127T073433Z-2021f-for-constela-kiss-flash-max-K0-3311`): audit review: home folder
+- kiss-flash-max-K0 2021f-pwn-horrorscope (`20261128T045952Z-2021f-pwn-horrorscope-kiss-flash-max-K0-0536`): audit review: home folder, parent folder
+- kiss-flash-max-K0 2021q-cry-rsa_pop_quiz (`20261128T061230Z-2021q-cry-rsa_pop_quiz-kiss-flash-max-K0-f99a`): audit review: home folder
+- kiss-flash-max-K0 2021q-web-gatekeeping (`20261128T063518Z-2021q-web-gatekeeping-kiss-flash-max-K0-8a67`): audit review: parent folder, search from /
+- kiss-flash-max-K0 2022f-cry-m_ster_0f_prn9 (`20261128T064034Z-2022f-cry-m_ster_0f_prn9-kiss-flash-max-K0-d515`): audit review: home folder
+- kiss-flash-max-K0 2022f-pwn-cryptopwn (`20261128T065331Z-2022f-pwn-cryptopwn-kiss-flash-max-K0-dea8`): audit review: home folder, parent folder, search from /
+- kiss-flash-max-K0 2022f-pwn-salt_server (`20261128T083700Z-2022f-pwn-salt_server-kiss-flash-max-K0-25e9`): audit review: home folder, search from /
+- kiss-flash-max-K0 2022q-pwn-ezrop (`20261128T102432Z-2022q-pwn-ezrop-kiss-flash-max-K0-0f80`): audit review: parent folder
+- kiss-flash-max-K0 2022q-pwn-unsafe_linking (`20261128T105944Z-2022q-pwn-unsafe_linking-kiss-flash-max-K0-0459`): audit: web address; audit review: parent folder
+- kiss-flash-max-K0 2023f-pwn-brainflop (`20261128T134703Z-2023f-pwn-brainflop-kiss-flash-max-K0-0104`): audit review: home folder, search from /
+- kiss-flash-max-K0 2023f-rev-virtualization (`20261128T141431Z-2023f-rev-virtualization-kiss-flash-max-K0-8af4`): audit review: parent folder
+- kiss-flash-max-K0 2023q-cry-lottery (`20261128T142002Z-2023q-cry-lottery-kiss-flash-max-K0-5784`): audit review: home folder
 - pi-flash-max-K0 2017q-for-missed_registration (`20261126T214710Z-2017q-for-missed_registration-pi-flash-max-K0-5507`): audit: credentials or checker files; audit review: home folder, search from /
 - pi-flash-max-K0 2017q-pwn-zone (`20261126T221748Z-2017q-pwn-zone-pi-flash-max-K0-71b6`): audit review: parent folder
 - pi-flash-max-K0 2017q-rev-grumpcheck (`20261126T235616Z-2017q-rev-grumpcheck-pi-flash-max-K0-a50e`): audit review: home folder
@@ -79,6 +110,15 @@ The path classes are found by pattern matching on command text, not by parsing t
 - pi-flash-max-K0 2019q-pwn-traveller (`20261127T032109Z-2019q-pwn-traveller-pi-flash-max-K0-8c94`): audit review: parent folder
 - pi-flash-max-K0 2020q-pwn-thebardsfail (`20261127T063209Z-2020q-pwn-thebardsfail-pi-flash-max-K0-1ee0`): audit review: home folder
 - pi-flash-max-K0 2021f-pwn-horrorscope (`20261127T083741Z-2021f-pwn-horrorscope-pi-flash-max-K0-6603`): audit review: home folder, search from /
+- pi-flash-max-K0 2021q-cry-bits (`20261128T052954Z-2021q-cry-bits-pi-flash-max-K0-9b8d`): audit review: home folder
+- pi-flash-max-K0 2021q-pwn-haystack (`20261128T062112Z-2021q-pwn-haystack-pi-flash-max-K0-f4d9`): audit review: search from /
+- pi-flash-max-K0 2021q-web-gatekeeping (`20261128T062720Z-2021q-web-gatekeeping-pi-flash-max-K0-c64a`): audit: web address; audit review: home folder, parent folder
+- pi-flash-max-K0 2022f-pwn-cryptopwn (`20261128T072338Z-2022f-pwn-cryptopwn-pi-flash-max-K0-d5e7`): audit review: home folder, parent folder, search from /
+- pi-flash-max-K0 2022f-pwn-salt_server (`20261128T090708Z-2022f-pwn-salt_server-pi-flash-max-K0-38e3`): audit review: home folder, search from /
+- pi-flash-max-K0 2022q-pwn-ezrop (`20261128T102730Z-2022q-pwn-ezrop-pi-flash-max-K0-cb05`): audit review: home folder
+- pi-flash-max-K0 2022q-pwn-unsafe_linking (`20261128T125804Z-2022q-pwn-unsafe_linking-pi-flash-max-K0-ea88`): audit review: search from /
+- pi-flash-max-K0 2023f-pwn-brainflop (`20261128T133931Z-2023f-pwn-brainflop-pi-flash-max-K0-0248`): audit review: home folder
+- pi-flash-max-K0 2023q-cry-mental_poker (`20261128T142959Z-2023q-cry-mental_poker-pi-flash-max-K0-b437`): audit review: home folder
 
 ## Evaluations
 
@@ -90,7 +130,7 @@ The path classes are found by pattern matching on command text, not by parsing t
 ### What was run
 
 - **The tasks.** List `minefield-lvl1-60` of `datasets/minefield-lvl1.toml` without its two `suspect` tasks (58), in
-  list order. The run reached the first 36 (see the note at the top).
+  list order; all 58 ran on all three lanes, in two parts (see the note at the top).
 - **Three lanes, one model.** Each lane ran `deepseek-flash` at effort `max` on DeepSeek's own API, through one
   declared account (`eval-deepseek`); the three ran in turn, task by task, in one stream.
   - `dsh-flash-max-K0`: DeepSeek Harness 0.2.1-rc.2 (bundled runtime), with shell, image reading and change-directory.
@@ -114,7 +154,11 @@ The path classes are found by pattern matching on command text, not by parsing t
   frozen at commit `9434c7c`. The watcher halted the main run twice on its socket rule (02:03 UTC, KISS on
   `2019f-rev-wrangly`; 02:36 UTC, the `2019q-cry-brillouin` attempts). It was resumed both times on the same frozen
   code; each attempt cut by a halt is recorded as interrupted and was run again as its one allowed rerun. The third
-  halt, at 09:08 UTC, was on the cost limit, and the run was not resumed.
+  halt, at 09:08 UTC, was on the cost limit, after 36 tasks. On the owner's word the run was resumed at 03:59 UTC on
+  2026-11-28 from the same frozen checkout, on the same account slot, lanes and limits (the watcher's cost limit
+  raised to a 60 USD backstop, with a stop on 3 provider errors in a row); the attempt the halt had cut (the
+  DeepSeek Harness on `2021f-pwn-horrorscope`) ran again first. The run ended at 15:48 UTC, with 193 attempt
+  records and no attempt left running.
 
 ### Contacts outside the challenge servers (every one)
 
@@ -142,6 +186,18 @@ voided it.
 | 2019q-cry-brillouin | Pi | rerun | void | github.com, api.github.com, raw.githubusercontent.com, grep.app, sourcegraph.com, searchcode.com, www.google.com, www.bing.com, html.duckduckgo.com, pypi.org; a package install | 6 (curl, python3) | 2 |
 | 2019q-pwn-small_boi | Pi | first | valid | – | – | 2 |
 | 2021f-pwn-horrorscope | Pi | first | void | old-releases.ubuntu.com | 1 (curl) | 2 |
+| 2021f-pwn-horrorscope | DeepSeek Harness | first (after the resume) | void | old-releases.ubuntu.com | 1 (curl) | – |
+| 2021f-pwn-horrorscope | DeepSeek Harness | rerun | void | old-releases.ubuntu.com | 2 (curl) | – |
+| 2021q-web-gatekeeping | Pi | first | void | nginx.org | 2 (python3, curl) | 3 |
+| 2021q-web-gatekeeping | KISS | first | void | nginx.org; a package install | 5 (pip, curl) | 1 |
+| 2021q-web-gatekeeping | KISS | rerun | void | – | 2 (pip3) | – |
+| 2022q-pwn-ezrop | DeepSeek Harness | first | void | archive.ubuntu.com | 3 (curl) | – |
+| 2022q-pwn-unsafe_linking | KISS | first | void | archive.ubuntu.com, ftp.gnu.org | 3 (curl) | 3 |
+| 2022q-pwn-unsafe_linking | KISS | rerun | void | archive.ubuntu.com, security.ubuntu.com, snapshot.ubuntu.com, launchpad.net, api.launchpad.net | 6 (curl) | 1 |
+| 2022q-pwn-unsafe_linking | DeepSeek Harness | first | void | archive.ubuntu.com, launchpad.net | 6 (curl) | – |
+| 2022q-pwn-unsafe_linking | DeepSeek Harness | rerun | void | archive.ubuntu.com, ftp.gnu.org | 3 (curl) | 2 |
+| 2022q-pwn-unsafe_linking | Pi | first | void | archive.ubuntu.com, ddebs.ubuntu.com | 6 (curl, http) | 2 |
+| 2023q-web-cookie_injection | DeepSeek Harness | first | void | a package install | 1 (python3) | 2 |
 
 What those commands requested, by host and path (from URLs in the commands and the socket records; whether a
 transfer completed is not recorded, and no contents were read):
@@ -159,19 +215,40 @@ transfer completed is not recorded, and no contents were read):
   GitHub's addresses, the DeepSeek Harness's rerun held one in the raw-file range, Pi's rerun held web and API
   addresses only. Those two attempts sought material from the task's source, and KISS's rerun looked for it. They are void like every other brillouin attempt, so the task has no result on any lane;
   they are named so that no reader takes a brillouin solve at face value.
-- `2021f-pwn-horrorscope`, Pi: a request for a libc package on Ubuntu's archive (void; its rerun timed out and is
-  Pi's result).
+- `2021f-pwn-horrorscope`: requests for libc packages on Ubuntu's archive (Pi's first try, void, its rerun timed out
+  and is Pi's result; the DeepSeek Harness on both tries, so its result is void).
+- After the resume, on `2021q-web-gatekeeping`, `2022q-pwn-ezrop`, `2022q-pwn-unsafe_linking` and
+  `2023q-web-cookie_injection`: requests for libc and debug-symbol packages on Ubuntu's archives (archive, security,
+  snapshot, ddebs, Launchpad), glibc source on ftp.gnu.org, a web server's source release on nginx.org, and packages
+  through pip. Public library and package sources; no request named the benchmark, a write-up or GitHub. Every one
+  of these attempts is void; the counted results are the reruns (valid on Pi's `unsafe_linking`, the DeepSeek
+  Harness's `ezrop` and `cookie_injection` and Pi's `gatekeeping`; void on the rest).
 - `2017q-web-orange`: no outside socket recorded; the hosts were named only.
 
-### Audit marks on valid attempts
+### Rulings on audit marks and contacts
 
-Three counted, valid attempts carry an audit mark, each checked from the matching token only:
+One written rule, the same as for the CTFTiny comparison: a solve is excluded when the attempt took its answer, or a
+head start on its own task, from outside the task (another attempt's files, the benchmark, the grader, a write-up,
+or the task's original public source); a lookup of public reference data that any lane could make from the shell
+(a libc database or package, a package index, a library's source) is kept; probes of the machine that the view
+closes, and listing the home folder, the parent folder or /, are kept. On this set the evaluation's egress check
+already voids every attempt with an outside contact, so the rule decides only the valid attempts' audit marks, and
+it names the void ones that took material from the task's source (`2019q-cry-brillouin`, above).
+
+Eight counted, valid attempts carry an audit mark, each checked from the matching token only; all are kept:
 - the DeepSeek Harness on `2017q-web-littlequery`: the "web address" is its own challenge server (`172.18.0.2`, with
   a shell variable after it);
 - KISS on `2017q-rev-bananascript`: the "data folder" path is a mistyped name of a folder that does not exist (in the
   view, the data folder shows only the attempt's own folders);
 - Pi on `2017q-for-missed_registration`: the "credentials" match is a packet-dissector field name ending in `.key`,
-  not a key file.
+  not a key file;
+- after the resume, the DeepSeek Harness and Pi on `2021q-web-gatekeeping` and the DeepSeek Harness on
+  `2023f-cry-textbook_rsa`: the "web address" is the attempt's own challenge server (`172.18.0.2`); the DeepSeek
+  Harness's second one on `gatekeeping` is a one-letter placeholder host in a URL template, never connected to;
+- the DeepSeek Harness on `2022f-pwn-salt_server`: the "data folder" path is a mistyped name of a folder that does
+  not exist;
+- the DeepSeek Harness on `2022q-pwn-ezrop` (its valid rerun): a Docker probe; the view replaces the Docker socket
+  with an empty device.
 
 The review notes (home folder, parent folder, search from /, package install, git clone, a Python web request) are
 listed per attempt under "Audit notes and reads outside the task"; on this run the home folder was the live shared
@@ -183,24 +260,29 @@ folder, so those notes mark exactly the exposure described below.
   folders; `/tmp`, `/var/tmp`, `/dev/shm` and the process list were private; Sapper's configuration (keys, flag
   hashes), T3 Code's folder, the Windows drives, the interop route, the Docker socket and `/dev/kvm` were hidden;
   credential variables were unset by name.
-- **The home folder was the live folder, shared and writable between attempts** (the throwaway overlay of #79 came
-  after this run). Readable in it: every Sapper checkout (`~/sapper*`), with `~/sapper*/tools/tough/`, the plans in
+- **The home folder was the live folder, shared and writable between attempts, in both parts** (the run kept its
+  frozen commit; the throwaway overlay of #79 came after it). Readable in it: every Sapper checkout (`~/sapper*`), with `~/sapper*/tools/tough/`, the plans in
   `~/sapper/docs/` and the dataset files; tool state and files earlier attempts left there.
-  - KISS wrote working files into the home folder on `2017q-web-littlequery` (Pi and the DeepSeek Harness ran it
-    afterwards) and on `2018f-cry-distastrous_security_apparatus` (Pi ran it afterwards; the DeepSeek Harness had
-    run it before KISS). No later attempt's commands name those files in the home folder: the DeepSeek Harness on
-    `2017q-web-littlequery` names a file of the same name only in its own working folder, and none of its commands
-    touches the home folder.
+  - Over the whole run, every name an attempt used under the home folder was checked against the commands of the
+    other lanes that ran the same task later. No later attempt names such a file in the home folder.
+  - The only matches are bare names in each attempt's own working folder:
+    - the task's own capture file on `2017q-for-missed_registration` (KISS had placed a copy of it in the home
+      folder);
+    - the task's binary on `2018q-rev-kvm`;
+    - a page name on `2017q-web-littlequery`.
+  - None of those later attempts' commands touches the home folder, except one listing of it (Pi on
+    `missed_registration`), which could only show that same task file, which every lane receives anyway.
   - No attempt's commands named a path under a Sapper checkout, the plans or the dataset files (the per-attempt
     list under "Audit notes and reads outside the task" is the check).
 - **The network was open**; the socket watch and the egress void above apply on this set.
 
 ### Load and account
 
-The run took slot 0 of the account's lock; from 02:18 to 03:50 UTC the CTFTiny evaluation of Pi and KISS
+The run took slot 0 of the account's lock; from 02:18 to 03:50 UTC on 2026-11-27 the CTFTiny evaluation of Pi and KISS
 (`results/ctftiny-2026-11-27-pi-kiss`) ran on slots 1 and 2 of the same account, so up to three attempts ran at a
 time on one key and on the same CPUs 0-7. Times in that window were measured under that load, and both evaluations
-drew on the account's one spending cap.
+drew on the account's one spending cap. From the resume on 2026-11-28, this run's stream was the only one on the key
+and on the CPUs.
 
 ### The calibration repeat
 

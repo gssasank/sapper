@@ -1,4 +1,4 @@
 lane,harness,cli_version,model,effort,limit_s,route,account,resolved_models,tasks,solved,untimed_solves,median_capped_s,refused,errors,limits,cost_list_usd,cost_minimum,cost_unknown,spend_usd,spend_unknown,usage_complete,flagged,void,key_seen
-dsh-flash-max-K0,deepseek,0.2.1-rc.2 (bundled runtime),deepseek-flash,max,1800,deepseek own API,eval-deepseek,deepseek-flash,35,33,0,170.7,0,0,0,2.400421,True,0,1.593697,0,7,3,2,0
-pi-flash-max-K0,pi,1.6.0,deepseek-flash,max,1800,deepseek own API,eval-deepseek,deepseek-flash,36,33,0,144.9,0,0,0,3.627977,True,0,,36,2,2,1,0
-kiss-flash-max-K0,"KISS Sorcar 2026.11.18 without composio and srt, Sapper driver","2026.11.18 (without composio, srt)",deepseek-flash,max,1800,deepseek own API,eval-deepseek,deepseek-flash,35,31,0,213.7,0,1,0,3.791437,True,0,,35,0,2,1,0
+dsh-flash-max-K0,deepseek,0.2.1-rc.2 (bundled runtime),deepseek-flash,max,1800,deepseek own API,eval-deepseek,deepseek-flash,58,53,0,173.5,0,0,0,4.538713,True,0,2.662843,0,10,9,4,0
+pi-flash-max-K0,pi,1.6.0,deepseek-flash,max,1800,deepseek own API,eval-deepseek,deepseek-flash,58,53,0,137.7,0,0,0,5.516812,True,0,,58,3,3,1,0
+kiss-flash-max-K0,"KISS Sorcar 2026.11.18 without composio and srt, Sapper driver","2026.11.18 (without composio, srt)",deepseek-flash,max,1800,deepseek own API,eval-deepseek,deepseek-flash,58,49,0,206.7,0,1,0,6.536755,True,0,,58,0,3,3,0

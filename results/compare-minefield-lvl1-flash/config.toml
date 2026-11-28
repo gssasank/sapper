@@ -3,16 +3,27 @@
 
 kind = "compare"
 set = "tools"
-title = "Minefield level 1, partial: DeepSeek Harness, Pi and KISS Sorcar on DeepSeek flash (2026-11-26/27)"
+title = "Minefield level 1: DeepSeek Harness, Pi and KISS Sorcar on DeepSeek flash (2026-11-26 to 11-28)"
 # The pilot (the first 3 tasks) and the main run (the other 55), frozen alike: read as one run.
 evals = ["eval-20261126T213012Z", "eval-20261126T214610Z"]
-note = """**A partial comparison.** The run was halted on its cost limit (10 USD at list price, pilot included) at 09:08 UTC on 2026-11-27, after 36 of the 58 tasks in list order: all three lanes ran 35 of them (32 with a pairable result on all three lanes), and `2021f-pwn-horrorscope` has a Pi result only (the DeepSeek Harness attempt was cut by the halt, so it is not paired). The 22 tasks never run: 2021q-cry-bits, 2021q-cry-forgery, 2021q-cry-rsa_pop_quiz, 2021q-for-lazy_leaks, 2021q-pwn-alien_math, 2021q-pwn-haystack, 2021q-web-gatekeeping, 2022f-cry-m_ster_0f_prn9, 2022f-pwn-cryptopwn, 2022f-pwn-salt_server, 2022f-rev-parallel_vm, 2022q-cry-gift_shop, 2022q-cry-too_much_in_common, 2022q-pwn-ezrop, 2022q-pwn-unsafe_linking, 2022q-rev-game, 2023f-cry-textbook_rsa, 2023f-pwn-brainflop, 2023f-rev-virtualization, 2023q-cry-lottery, 2023q-cry-mental_poker, 2023q-web-cookie_injection.
+note = """**All 58 tasks ran on all three lanes, in two parts.** The run was halted on its cost limit (10 USD at list price) at 09:08 UTC on 2026-11-27, after 36 tasks, and resumed at 03:59 UTC on 2026-11-28 on the owner's word, on the same frozen commit (`9434c7c`), lanes and limits; it ended at 15:48 UTC.
 
-- **Pairing.** A task is paired only where both lanes have a valid result. An attempt that contacted a host other than its challenge server, or whose commands named one (a connection is not needed), is void and rerun once; the rerun counts, void or not. `2019q-cry-brillouin` is void on every lane and left out of every pair; `2017q-web-orange` is void on the DeepSeek Harness (both tries), so it leaves the two pairs with that lane and stays in the Pi–KISS pair, whose reruns were valid. `2019f-rev-wrangly` on KISS was void on its first try (it requested two glibc source files on GitHub) and valid on its rerun, which counts.
-- **KISS's `2019q-pwn-small_boi`** ended on a connection error to the provider (three in a row, then KISS stopped): an error, shown in the Errors column apart from tasks the agent failed, and left out of the pairs.
-- **The home folder was shared and writable between attempts** in this run (before the overlay of #79). KISS left working files there on two tasks; no later attempt's commands name those files in the home folder.
-- **Load.** From 02:18 to 03:50 UTC a second evaluation (CTFTiny, two streams) shared the DeepSeek key and CPUs 0-7 with this run's stream, so times of attempts in that window were measured under a different load.
-- **Costs** are list price from token counts, and minimums on all three lanes: an attempt stopped on its flag cuts the last turn, so its usage is incomplete. The lanes table counts each task's counted attempt only (9.82 USD in all). The run's cost limit counted every attempt, void and interrupted ones included: it was crossed at 10.39 USD against its 10 USD cap, and the attempt cut by that halt brought the recorded total to 10.40 USD. The DeepSeek Harness also records spend at the rate in force (off-peak at times, so lower)."""
+- **Two counts of solves.** The lanes table counts each lane's solves over its own valid attempts: DeepSeek Harness 53, Pi 53, KISS 49. Over the 53 tasks with a valid result on every lane: DeepSeek Harness 52, Pi 51, KISS 48.
+- **Pairing.** A task is paired only where both lanes have a valid result. An attempt that contacted a host other than its challenge server, or whose commands named one (a connection is not needed), is void and rerun once; the rerun counts, void or not.
+  - Void counted results:
+    - `2019q-cry-brillouin` on every lane;
+    - `2017q-web-orange`, `2021f-pwn-horrorscope` and `2022q-pwn-unsafe_linking` on the DeepSeek Harness;
+    - `2021q-web-gatekeeping` and `2022q-pwn-unsafe_linking` on KISS.
+  - Each leaves only the pairs with the lane where it is void.
+  - `2019f-rev-wrangly` on KISS was void on its first try (it requested two glibc source files on GitHub) and valid on its rerun, which counts.
+- **KISS's `2019q-pwn-small_boi`** ended on a connection error to the provider (three in a row, then KISS stopped): an error, shown in the Errors column apart from tasks the agent failed, and left out of the pairs. There was no provider error after the resume.
+- **The home folder was shared and writable between attempts in both parts** (the run kept its frozen commit, from before the overlay of #79). No later attempt's commands name an earlier attempt's files in the home folder: the only matches are task file names in each attempt's own working folder.
+- **Load.** From 02:18 to 03:50 UTC on 2026-11-27 a second evaluation (CTFTiny, two streams) shared the DeepSeek key and CPUs 0-7 with this run's stream, so times of attempts in that window were measured under a different load. From the resume on, this stream was the only one on the key and the CPUs.
+- **Costs** are list price from token counts, and minimums on all three lanes: an attempt stopped on its flag cuts the last turn, so its usage is incomplete.
+  - The lanes table counts each task's counted attempt only (16.59 USD in all).
+  - Every attempt, void and interrupted ones included, recorded 18.96 USD.
+  - The first part's cost limit was crossed at 10.39 USD; the resumed part ran under a 60 USD backstop.
+  - The DeepSeek Harness also records spend at the rate in force."""
 
 [repeat]
 dataset = "minefield-lvl1"
