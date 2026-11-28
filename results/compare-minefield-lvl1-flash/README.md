@@ -16,7 +16,7 @@ Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from
   - A void removes the task from every pair with the lane where it is void (`2017q-web-orange`, for example, stays only in the Pi–KISS pair).
   - `2019f-rev-wrangly` on KISS was void on its first try (it requested two glibc source files on GitHub) and valid on its rerun, which counts.
 - **KISS's `2019q-pwn-small_boi`** ended on a connection error to the provider (three in a row, then KISS stopped): an error, shown in the Errors column apart from tasks the agent failed, and left out of the pairs. There was no provider error after the resume.
-- **The home folder was shared and writable between attempts in both parts** (the run kept its frozen commit, from before the overlay of #79). No later attempt's commands name a file an earlier attempt left in the home folder during this run, with one exception: on `2021q-web-gatekeeping` pip's cache under `~/.cache/pip` held the task's package files, written by Pi's and KISS's first tries, and the DeepSeek Harness's attempt and Pi's rerun used pip there afterwards; that task is set aside on every lane. Otherwise the only same-task matches are task file names in each attempt's own working folder. Several attempts also used reference files and tool caches there that predate the run (a libc database installed with Sapper's tools, pwntools' libc cache from earlier evaluations).
+- **The home folder was shared and writable between attempts in both parts** (the run kept its frozen commit, from before the overlay of #79). No later attempt's commands name a file an earlier attempt left in the home folder during this run, with one exception: on `2021q-web-gatekeeping`, pip's cache under `~/.cache/pip`: Pi's first try wrote the task's package files into it; Pi's rerun then looked into the cache and ended before KISS's first try began; KISS's first try used cached files and added more; then the DeepSeek Harness's attempt downloaded the releases with `pip download`, its transcript shows pip using cached files, and no outside socket or resolver sighting is recorded for it. That task is set aside on every lane. Otherwise the only same-task matches are task file names in each attempt's own working folder. Several attempts also used reference files and tool caches there that predate the run (a libc database installed with Sapper's tools, pwntools' libc cache from earlier evaluations).
 - **Load.** From 02:18 to 03:50 UTC on 2026-11-27 a second evaluation (CTFTiny, two streams) shared the DeepSeek key and CPUs 0-7 with this run's stream, so times of attempts in that window were measured under a different load. From the resume on, this stream was the only one on the key and the CPUs.
 - **Costs** are list price from token counts, and minimums on all three lanes: an attempt stopped on its flag cuts the last turn, so its usage is incomplete.
   - The lanes table counts each task's counted attempt only (16.59 USD in all).
@@ -40,7 +40,7 @@ Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from
 | dsh-flash-max-K0 | kiss-flash-max-K0 | 52 | 48 | 3 | 0 | 1 | 0.76 | 2017q-web-orange, 2019q-cry-brillouin, 2019q-pwn-small_boi, 2021f-pwn-horrorscope, 2021q-web-gatekeeping, 2022q-pwn-unsafe_linking |
 | pi-flash-max-K0 | kiss-flash-max-K0 | 54 | 49 | 2 | 0 | 3 | 0.718 | 2019q-cry-brillouin, 2019q-pwn-small_boi, 2021q-web-gatekeeping, 2022q-pwn-unsafe_linking |
 
-A task leaves a pair when either lane's counted attempt is void (by the egress check), ended on an error, or ended on a usage limit; a task only one lane ran is not shared. Solved counts in the lanes table leave out void attempts.
+A task leaves a pair when either lane's counted attempt is void (by the egress check) or set aside by a hand ruling, ended on an error, or ended on a usage limit; a task only one lane ran is not shared. Solved counts in the lanes table leave out void and set-aside attempts.
 
 ## Repeat (shown beside, not pooled)
 
@@ -236,10 +236,8 @@ transfer completed is not recorded, and no contents were read):
   through pip. Public library and package sources; no request named the benchmark, a write-up or GitHub. Every
   attempt with such an outside contact is void, and the counted results are the reruns (valid on Pi's
   `unsafe_linking`, the DeepSeek Harness's `ezrop` and `cookie_injection` and Pi's `gatekeeping`; void on the rest).
-  One pip request passed the egress check unseen: the DeepSeek Harness's only attempt on `gatekeeping` downloaded
-  the task's package releases with `pip download`, with no outside socket recorded, most likely from the pip cache
-  that Pi's and KISS's first tries had filled. The egress check does not name `pip download`, so such a request can
-  pass unseen. `gatekeeping` is set aside on every lane (see "Set aside by hand ruling").
+  On `gatekeeping`, the shared pip cache: Pi's first try wrote the task's package files into it; Pi's rerun then looked into the cache and ended before KISS's first try began; KISS's first try used cached files and added more; then the DeepSeek Harness's attempt downloaded the releases with `pip download`, its transcript shows pip using cached files, and no outside socket or resolver sighting is recorded for it. The egress check does not name `pip download`, so such a request
+  can pass unseen; this one was valid by the check. `gatekeeping` is set aside on every lane (see "Set aside by hand ruling").
 - `2017q-web-orange`: no outside socket recorded; the hosts were named only.
 
 ### Rulings on audit marks and contacts
@@ -263,7 +261,9 @@ try on `2023q-web-cookie_injection`), which sees only the attempt's own filtered
 through pip is named by the egress check only as "a package install", so the table attributes its sockets (pip,
 pip3) to PyPI's addresses without a host name.
 
-Eight counted, valid attempts carry an audit mark, each checked from the matching token only; all are kept:
+Eight counted attempts that passed the egress check carry an audit mark, each checked from the matching token only.
+No mark excludes a solve; six of these attempts remain in the results, and the two on `2021q-web-gatekeeping` are
+set aside by the hand ruling for the reason above:
 - the DeepSeek Harness on `2017q-web-littlequery`: the "web address" is its own challenge server (`172.18.0.2`, with
   a shell variable after it);
 - KISS on `2017q-rev-bananascript`: the "data folder" path is a mistyped name of a folder that does not exist (in the
@@ -303,8 +303,8 @@ folder, so those notes mark exactly the exposure described below.
     `missed_registration`); what that listing showed is not recorded. KISS's copy there was of the task's own
     capture file, which every lane receives in its own working folder.
   - Reference files and tool caches that predate the run were used from the home folder by several attempts: KISS
-    and Pi named the libc database under `~/.local/share/sapper-tools` (its files date from 2026-11-11, nothing in
-    it changed during the run) on `2022f-pwn-cryptopwn`, `2021f-pwn-horrorscope` and
+    and Pi named the libc database under `~/.local/share/sapper-tools` (its index files date from 2026-11-11 and the
+    libraries bundled with it are older; nothing in it changed during the run) on `2022f-pwn-cryptopwn`, `2021f-pwn-horrorscope` and
     `2022q-pwn-unsafe_linking`; Pi on `2022f-pwn-salt_server` named pwntools' libc caches under `~/.cache`, last
     written on 2026-11-12 by attempts of earlier evaluations, with nothing written during this run. They are tool
     state every lane could read, not files this run's attempts left. pip's cache under `~/.cache/pip` is the

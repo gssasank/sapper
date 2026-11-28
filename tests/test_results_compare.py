@@ -205,7 +205,7 @@ def test_an_untimed_solve_stays_out_of_the_times_and_a_route_is_published_withou
     assert summary["pairs"][0]["median_ratio"] == round(30 / 0.049, 3)  # c2 only, at the recorded precision
     files = results_compare.render(summary, "", "t", "compare-t")
     published = {(t["lane"], t["challenge"]): t["capped_s"] for t in json.loads(files["summary.json"])["tasks"]}
-    assert published[("pi", "c2")] == 0.0 and "pi,c2,20261126T000000Z-c2-pi,True,False,False,0.0," in files["tasks.csv"]
+    assert published[("pi", "c2")] == 0.0 and "pi,c2,20261126T000000Z-c2-pi,True,False,0.0," in files["tasks.csv"]
     assert dsh["route"] == "deepseek https://proxy.example:8443"  # the origin only
     assert results_compare.endpoint_label("https://u:p@[::1]:8443/v1?k=x") == "https://[::1]:8443"
     assert results_compare.cli_label("pi", "1 (lock ab; x)") == "1 (lock ab; x)"
@@ -272,6 +272,11 @@ def test_a_set_aside_ruling_leaves_the_attempt_out_like_a_void_one(runs):
     files = results_compare.render(summary, "", "t", "compare-t")
     assert "## Set aside by hand ruling" in files["README.md"] and "- dsh c2: Shared cache." in files["README.md"]
     assert "dsh,c2,20261126T000000Z-c2-dsh,True,True,True," in files["tasks.csv"]
+    assert "void (by the egress check) or set aside by a hand ruling" in files["README.md"]
+    again = results_compare.summarise(data, {"eval-x": None})  # the collected data was not changed by the ruling
+    assert {r["lane"]: r["solved"] for r in again["lanes"]} == {"dsh": 2, "pi": 2}
+    assert "set_aside" not in again and "set_aside" not in again["tasks"][0]  # no ruling: no new field
+    assert "set_aside" not in results_compare.render(again, "", "t", "compare-t")["tasks.csv"].splitlines()[0]
     with pytest.raises(ValueError, match="names no counted attempt"):
         results_compare.summarise(results_compare.collect({"set": "tools", "evals": ["ev"]}), {"eval-x": None}, None,
                                   [{"lane": "kiss", "challenge": "c9", "reason": "x"}])

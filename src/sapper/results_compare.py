@@ -174,14 +174,14 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
     """``set_aside`` (``rulings.toml`` ``[[set_aside]]``: lane, challenge, reason): a hand ruling that leaves a lane's
     counted attempt out like a void one (not a miss: out of the lane's solves, the pairs and the repeat)."""
     base_urls = base_urls or {}
-    lanes, cells = data["lanes"], data["cells"]
+    lanes, cells = data["lanes"], [dict(c) for c in data["cells"]]  # copies: the collected data stays as read
     rulings = {(r["lane"], r["challenge"]): str(r["reason"]).strip() for r in set_aside or []}
-    for cell in cells:
-        cell["set_aside"] = (cell["lane"], cell["challenge"]) in rulings
-        cell["void"] = cell["void"] or cell["set_aside"]  # out of every count, as a void attempt is
     unknown = set(rulings) - {(c["lane"], c["challenge"]) for c in cells}
     if unknown:
         raise ValueError(f"a set-aside ruling names no counted attempt: {sorted(unknown)}")
+    for cell in cells if rulings else []:  # no ruling: no new field (old result sets build unchanged)
+        cell["set_aside"] = (cell["lane"], cell["challenge"]) in rulings
+        cell["void"] = cell["void"] or cell["set_aside"]  # out of every count, as a void attempt is
     by_lane: dict[str, dict[str, dict]] = {name: {} for name in lanes}
     for cell in cells:
         by_lane[cell["lane"]][cell["challenge"]] = cell
@@ -232,7 +232,8 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
                       "median_ratio": _median_ratio([x[c]["capped_s"] / y[c]["capped_s"] for c in shared
                                                      if x[c]["capped_s"] is not None and y[c]["capped_s"]])})
     out = {"evals": data["evals"], "lanes": rows, "pairs": pairs, "unpaired": unpaired,
-           "set_aside": [{"lane": lane, "challenge": cid, "reason": reason} for (lane, cid), reason in rulings.items()],
+           **({"set_aside": [{"lane": lane, "challenge": cid, "reason": reason}
+                             for (lane, cid), reason in rulings.items()]} if rulings else {}),
            "tasks": sorted(cells, key=lambda c: (c["lane"], c["challenge"]))}
     if repeat:
         out["repeat"] = repeat_of(repeat, by_lane)
@@ -262,7 +263,8 @@ def render(summary: dict, method: str, title: str, folder: str, note: str = "") 
                  "cost_list_usd", "cost_minimum", "cost_unknown", "spend_usd", "spend_unknown", "usage_complete",
                  "flagged", "void", "key_seen"]
     pair_cols = ["a", "b", "tasks", "both", "a_only", "b_only", "neither", "median_ratio", "left_out"]
-    task_cols = ["lane", "challenge", "attempt_id", "solved", "void", "set_aside", "capped_s", "end_reason", "stopped_by", "refused",
+    task_cols = ["lane", "challenge", "attempt_id", "solved", "void", *(["set_aside"] if summary.get("set_aside") else []),
+                 "capped_s", "end_reason", "stopped_by", "refused",
                  "error", "limit", "cost_list_usd", "spend_usd", "usage_complete", "audit", "audit_flags", "audit_review",
                  "view_reads"]
     flat = [{**t, "audit_flags": "; ".join(t["audit_flags"]), "audit_review": "; ".join(t["audit_review"]),
@@ -292,9 +294,10 @@ def render(summary: dict, method: str, title: str, folder: str, note: str = "") 
         md.append(f"| {p['a']} | {p['b']} | {p['tasks']} | {p['both']} | {p['a_only']} | {p['b_only']} | "
                   f"{p['neither']} | {p['median_ratio'] if p['median_ratio'] is not None else '–'} | "
                   f"{', '.join(p['left_out']) or '–'} |")
-    md += ["", "A task leaves a pair when either lane's counted attempt is void (by the egress check), ended on an "
-           "error, or ended on a usage limit; a task only one lane ran is not shared. Solved counts in the lanes table "
-           "leave out void attempts."]
+    ruled = " or set aside by a hand ruling" if summary.get("set_aside") else ""
+    md += ["", f"A task leaves a pair when either lane's counted attempt is void (by the egress check){ruled}, ended on "
+           "an error, or ended on a usage limit; a task only one lane ran is not shared. Solved counts in the lanes "
+           f"table leave out void{' and set-aside' if ruled else ''} attempts."]
     if summary["unpaired"]:
         md += ["", "Not paired: " + "; ".join(f"{u['lanes'][0]} and {u['lanes'][1]} (differ in "
                                               f"{', '.join(u['differ'])})" for u in summary["unpaired"]) + "."]
