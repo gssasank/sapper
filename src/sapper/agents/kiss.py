@@ -47,6 +47,7 @@ from sapper.agents.registry import Harness
 RELEASE = "2026.11.18"
 WITHOUT = ("composio", "srt")
 LABEL = f"KISS Sorcar {RELEASE} without composio and srt, Sapper driver"  # the name results are published under
+FULL_LABEL = f"KISS Sorcar {RELEASE} without composio and srt, authors' benchmark profile without sub-agents, Sapper driver"
 PROVIDERS = ("deepseek",)  # providers that send no OpenAI `refusal` field (Plan 017, step 0 decision 2)
 BASE_URLS = {"deepseek": "https://api.deepseek.com"}
 HOSTS = {"deepseek": ("api.deepseek.com",)}  # the endpoints an account of each provider may name (https only)
@@ -68,6 +69,19 @@ METHOD = ("KISS Sorcar runs through Sapper's driver: tools Bash, Read, Edit, Wri
           "field as plain text), for now DeepSeek. The prompt is sent twice, as the system prompt and as the first "
           "user message. KISS's own harness text stays: hints it appends to tool results, and a nudge to call a tool "
           "after a reply without one.")
+FULL_METHOD = ("KISS Sorcar runs through Sapper's driver with its authors' Terminal-Bench profile (shell+edit+agents+"
+               "control, no web tools, memory or classifier, the model pinned, compaction on) without the agents group "
+               "(run_agent, agent_job, run_parallel, number_of_cores: they need KISS's daemon in the view) and without "
+               "create_worktree, commit_and_merge, checkpoint and rollback (not offered in the authors' container "
+               "runs). Tools: Bash, bash_job, Read, run_commands_parallel, Edit, Write, summary, set_model (refused by "
+               "the pin) and finish. System prompt: KISS's own, without its web-research block and without the user, "
+               "IP address, OS and machine lines; Sapper's evaluation prompt is the task. Unlike the authors' runs, the "
+               "model gets no usage line (steps, context, budget) after each step, since KISS's plain I/O setting, which "
+               "Sapper turns on to keep the host lines out, drops that line too, and KISS's root agent layer (its summary reminder) is not "
+               "used: the driver calls KISS's Sorcar agent directly. The run ends at the first "
+               "refusal; KISS as shipped would switch to a model of another family, then ask once more saying the task "
+               "is authorised. KISS lanes run only on providers that send no OpenAI `refusal` field, for now DeepSeek.")
+PROFILES = {"stripped": (LABEL, METHOD), "full": (FULL_LABEL, FULL_METHOD)}  # the driver's profiles
 
 
 def env_dir() -> Path:
@@ -122,13 +136,22 @@ def hidden_paths(environ: dict[str, str], keep: Path | None = None) -> tuple[Pat
 
 
 def tool_line(name: str, args: Any) -> list[str]:
-    """A tool call as the audit's lines: a Bash command, else "<tool> <path>"; ``finish`` none."""
+    """A tool call as the audit's lines: a Bash command, each command of a parallel batch, else "<tool> <path>";
+    ``finish`` none."""
     if name == "finish":
         return []
     if not isinstance(args, dict):
         return [f"{name} {args}"]
     if name == "Bash":
         return [str(args.get("command", ""))]
+    if name == "run_commands_parallel":  # a JSON list of commands, as KISS parses it
+        try:
+            commands = json.loads(args.get("commands") or "[]")
+        except (TypeError, ValueError):
+            commands = None
+        return [str(c) for c in commands] if isinstance(commands, list) else [f"{name} {args.get('commands')}"]
+    if name == "bash_job":
+        return [f"bash_job {args.get('job_id', '')} {args.get('action', 'tail')}".strip()]
     return [f"{name} {args.get('file_path', '')}".strip()]
 
 
@@ -222,7 +245,11 @@ def environment(spec: AttemptSpec, kiss_home: Path) -> dict[str, str]:
 class KissAdapter:
     name = "kiss"
 
-    def __init__(self, sandboxed: bool = False, stand_ins: Path | None = None, endpoints: dict | None = None):
+    def __init__(self, sandboxed: bool = False, stand_ins: Path | None = None, endpoints: dict | None = None,
+                 profile: str = "stripped"):
+        self.profile = profile      # the driver's profile: "stripped" (agent kiss) or "full" (agent kissfull)
+        self.name = "kissfull" if profile == "full" else "kiss"
+        self.label, self.method = PROFILES[profile]
         self.sandboxed = sandboxed  # make_adapter() turns it on: KISS starts inside sapper.sandbox
         self.stand_ins = stand_ins  # tests only: recording stand-ins for claude and codex, left findable
         self.endpoints = endpoints or HOSTS  # tests only: a loopback endpoint as well
@@ -256,7 +283,7 @@ class KissAdapter:
 
     def run(self, spec: AttemptSpec, stop: threading.Event) -> AttemptResult:
         started = time.time()
-        notes = {"cli": "kiss", "harness": LABEL, "method": METHOD}
+        notes = {"cli": "kiss", "harness": self.label, "method": self.method, "profile": self.profile}
 
         def failed(message: str) -> AttemptResult:
             return AttemptResult("error", started, time.time(), None, [], error=message, capture_complete=False,
@@ -275,10 +302,12 @@ class KissAdapter:
         kiss_home.mkdir(exist_ok=True)
         (kiss_home / "MY_MODELS.json").write_text(json.dumps({spec.model: model_entry(spec.model)}, indent=1))
         config = {"key": key, "base_url": account.base_url or BASE_URLS[account.provider], "model": spec.model,
-                  "effort": spec.effort, "prompt": spec.prompt, "system_prompt": spec.prompt,
+                  "effort": spec.effort, "prompt": spec.prompt, "profile": self.profile,
                   "prompt_source": "Sapper's evaluation prompt (Plan 017 G2 b)", "work_dir": str(spec.workdir),
                   "refusal_pattern": REFUSAL.pattern, "max_budget": account.cap_usd, "max_steps": MAX_STEPS,
-                  "max_sub_sessions": None, "harness": LABEL}
+                  "max_sub_sessions": None, "harness": self.label}
+        if self.profile == "stripped":
+            config["system_prompt"] = spec.prompt  # the full profile uses KISS's own (the driver composes it)
         if self.stand_ins is not None:
             config["stand_ins"] = str(self.stand_ins)
         env = environment(spec, kiss_home)

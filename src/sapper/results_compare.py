@@ -28,7 +28,6 @@ flag-pattern and hash gates as every result set. No flag, command, transcript te
 
 from __future__ import annotations
 
-import importlib
 import itertools
 import json
 import re
@@ -56,8 +55,7 @@ VIEW_PATHS = {"tough": re.compile(r"sapper[^\s/'\"]*/tools/tough(?![\w-])"),
 
 def harness_name(agent: str) -> str:
     """The harness as published: an adapter's own ``LABEL`` (KISS: its release and what was left out), else its name."""
-    info = registry.get(agent)
-    module = importlib.import_module(info.version.partition(":")[0]) if info and info.version else None
+    module = registry.module(agent)  # the harness's own module (kiss and kissfull share one version reader)
     label = getattr(module, "LABEL", None)
     return label if isinstance(label, str) else agent
 
@@ -79,7 +77,7 @@ def endpoint_label(url: str) -> str:
 
 def cli_label(agent: str, version: str | None) -> str | None:
     """A frozen CLI version as published: KISS's without its lock hash, any other as frozen."""
-    return re.sub(r"lock [0-9a-f]+; ", "", version) if agent == "kiss" and version else version
+    return re.sub(r"lock [0-9a-f]+; ", "", version) if agent in ("kiss", "kissfull") and version else version
 
 
 def view_reads(record: dict) -> list[str]:
