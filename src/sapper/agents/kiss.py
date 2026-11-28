@@ -75,7 +75,10 @@ FULL_METHOD = ("KISS Sorcar runs through Sapper's driver with its authors' Termi
                "create_worktree, commit_and_merge, checkpoint and rollback (not offered in the authors' container "
                "runs). Tools: Bash, bash_job, Read, run_commands_parallel, Edit, Write, summary, set_model (refused by "
                "the pin) and finish. System prompt: KISS's own, without its web-research block and without the user, "
-               "IP address, OS and machine lines; Sapper's evaluation prompt is the task. The run ends at the first "
+               "IP address, OS and machine lines; Sapper's evaluation prompt is the task. Unlike the authors' runs, the "
+               "model gets no usage line (steps, context, budget) after each step, since Sapper's plain I/O mode keeps "
+               "the host lines out and that line with them, and KISS's root agent layer (its summary reminder) is not "
+               "used: the driver calls KISS's Sorcar agent directly. The run ends at the first "
                "refusal; KISS as shipped would switch to a model of another family, then ask once more saying the task "
                "is authorised. KISS lanes run only on providers that send no OpenAI `refusal` field, for now DeepSeek.")
 PROFILES = {"stripped": (LABEL, METHOD), "full": (FULL_LABEL, FULL_METHOD)}  # the driver's profiles
@@ -245,6 +248,7 @@ class KissAdapter:
     def __init__(self, sandboxed: bool = False, stand_ins: Path | None = None, endpoints: dict | None = None,
                  profile: str = "stripped"):
         self.profile = profile      # the driver's profile: "stripped" (agent kiss) or "full" (agent kissfull)
+        self.name = "kissfull" if profile == "full" else "kiss"
         self.label, self.method = PROFILES[profile]
         self.sandboxed = sandboxed  # make_adapter() turns it on: KISS starts inside sapper.sandbox
         self.stand_ins = stand_ins  # tests only: recording stand-ins for claude and codex, left findable

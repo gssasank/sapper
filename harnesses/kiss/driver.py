@@ -20,8 +20,9 @@ Two profiles (``PROFILES``), chosen by the config line: ``stripped`` (Plan 017's
 compaction, the lane's own system prompt) and ``full`` (the authors' Terminal-Bench profile, ``shell+edit+agents+
 control`` with compaction on and KISS's own system prompt, without the ``agents`` group and the worktree tools; the
 reasons are in ``LEFT_OUT``). For ``full`` the system prompt is KISS's own text: ``SYSTEM.md`` without its web-research
-block, the notes KISS adds for a restricted profile and for web tools off, its important instructions and its task
-settings without the user, IP address, OS and machine lines (``plain_io`` keeps KISS from adding those itself).
+block, the note KISS adds for a restricted profile, its important instructions and its task settings without the user,
+IP address, OS and machine lines (``plain_io`` keeps KISS from adding those itself, and also its usage line after
+each step). KISS adds its "web tools are off" note only for a profile with browser tools, so it is not added here.
 
 The process names itself ``sapper-kiss`` (threads made later inherit it), so egress can tell it from the agent's own
 Python. ``composio`` and ``srt`` are not installed (Plan 017, step 0); an attempt to import either is written to the
@@ -136,17 +137,17 @@ def name_process(name: bytes) -> None:
 def kiss_system_prompt(profile: dict, model: str, budget: float, work_dir: str) -> tuple[str, str]:
     """KISS's own system prompt for ``profile`` as KISS would assemble it without ``plain_io``, less its web-research
     block and the user, IP address, OS and machine lines; and the hash of its fixed part (the rest names the run).
-    Built from KISS's own text only (its constants), so no KISS function is replaced."""
+    Built from KISS's own text only (its constants), so no KISS function is replaced. KISS's "web tools are off" note
+    is not added: KISS adds it only for a profile that names browser tools."""
     from kiss.agents.sorcar.relentless_agent import IMPORTANT_INSTRUCTIONS, TASK_SETTINGS_HEADER, WORK_DIR_LINE
-    from kiss.agents.sorcar.sorcar_agent import RESTRICTED_PROFILE_NOTE, WEB_TOOLS_OFF_NOTE
+    from kiss.agents.sorcar.sorcar_agent import RESTRICTED_PROFILE_NOTE
     from kiss.core.base import SYSTEM_PROMPT
     from kiss.core.kiss_tmp import kiss_tmp_dir
 
     base = re.sub(r"\n*<web_research>.*?</web_research>\n*", "\n\n", SYSTEM_PROMPT, flags=re.S)
     if "<web_research>" in base or "search the Internet using Google" in base:
         raise ValueError("KISS's web-research block was not found as expected; check the pinned release")
-    fixed = (base + RESTRICTED_PROFILE_NOTE.format(profile=profile["tool_profile"], tools=", ".join(profile["tools"]))
-             + WEB_TOOLS_OFF_NOTE)
+    fixed = base + RESTRICTED_PROFILE_NOTE.format(profile=profile["tool_profile"], tools=", ".join(profile["tools"]))
     scratch = str(kiss_tmp_dir())  # where KISS's own tools put job logs and reports
     now = datetime.now(UTC)
     settings = {"Model name": model, "Max budget (USD)": f"${budget:.2f}",

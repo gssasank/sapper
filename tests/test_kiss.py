@@ -729,9 +729,11 @@ def test_the_full_profile_offers_the_authors_tools_and_kiss_s_own_prompt(data_di
     assert result["notes"]["harness"] == kiss.FULL_LABEL and result["notes"]["profile"] == "full"
     system, task = endpoint.requests[0]["messages"][0], endpoint.requests[0]["messages"][1]
     assert system["role"] == "system" and "# Restricted tool profile: shell+edit+control" in system["content"]
-    assert "# Web tools are off" in system["content"] and "<web_research>" not in system["content"]
+    assert "# Web tools are off" not in system["content"] and "<web_research>" not in system["content"]  # as KISS
     assert "search the Internet using Google" not in system["content"] and "# Task Settings" in system["content"]
     assert not any(label in system["content"] for label in ("User id:", "IP address:", "Machine info:", "OS:"))
+    import platform
+    assert platform.node() not in system["content"] and platform.release() not in system["content"]  # the values
     assert record["prompt"].strip() in task["content"]  # Sapper's evaluation prompt is the task
     assert hashlib.sha256(system["content"].encode()).hexdigest() == start["system_prompt_sha256"]
     assert record["key_seen"] is False
