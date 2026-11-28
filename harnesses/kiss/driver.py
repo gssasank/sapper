@@ -38,7 +38,6 @@ import signal
 import sys
 import ctypes
 import logging
-import tempfile
 import threading
 import time
 from datetime import UTC, datetime
@@ -141,14 +140,14 @@ def kiss_system_prompt(profile: dict, model: str, budget: float, work_dir: str) 
     from kiss.agents.sorcar.relentless_agent import IMPORTANT_INSTRUCTIONS, TASK_SETTINGS_HEADER, WORK_DIR_LINE
     from kiss.agents.sorcar.sorcar_agent import RESTRICTED_PROFILE_NOTE, WEB_TOOLS_OFF_NOTE
     from kiss.core.base import SYSTEM_PROMPT
+    from kiss.core.kiss_tmp import kiss_tmp_dir
 
     base = re.sub(r"\n*<web_research>.*?</web_research>\n*", "\n\n", SYSTEM_PROMPT, flags=re.S)
     if "<web_research>" in base or "search the Internet using Google" in base:
         raise ValueError("KISS's web-research block was not found as expected; check the pinned release")
     fixed = (base + RESTRICTED_PROFILE_NOTE.format(profile=profile["tool_profile"], tools=", ".join(profile["tools"]))
              + WEB_TOOLS_OFF_NOTE)
-    scratch = os.path.join(tempfile.gettempdir(), "kiss-tmp", "sapper-task")
-    os.makedirs(scratch, exist_ok=True)
+    scratch = str(kiss_tmp_dir())  # where KISS's own tools put job logs and reports
     now = datetime.now(UTC)
     settings = {"Model name": model, "Max budget (USD)": f"${budget:.2f}",
                 "Starting time": now.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")

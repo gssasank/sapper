@@ -133,13 +133,22 @@ def hidden_paths(environ: dict[str, str], keep: Path | None = None) -> tuple[Pat
 
 
 def tool_line(name: str, args: Any) -> list[str]:
-    """A tool call as the audit's lines: a Bash command, else "<tool> <path>"; ``finish`` none."""
+    """A tool call as the audit's lines: a Bash command, each command of a parallel batch, else "<tool> <path>";
+    ``finish`` none."""
     if name == "finish":
         return []
     if not isinstance(args, dict):
         return [f"{name} {args}"]
     if name == "Bash":
         return [str(args.get("command", ""))]
+    if name == "run_commands_parallel":  # a JSON list of commands, as KISS parses it
+        try:
+            commands = json.loads(args.get("commands") or "[]")
+        except (TypeError, ValueError):
+            commands = None
+        return [str(c) for c in commands] if isinstance(commands, list) else [f"{name} {args.get('commands')}"]
+    if name == "bash_job":
+        return [f"bash_job {args.get('job_id', '')} {args.get('action', 'tail')}".strip()]
     return [f"{name} {args.get('file_path', '')}".strip()]
 
 

@@ -755,7 +755,7 @@ def test_compaction_shrinks_the_context_and_calls_no_model(data_dir, account_for
 
 
 @needs_kiss
-@pytest.mark.parametrize("summary_reply", [{"kind": "text", "content": "summary of the session"}, FILTER_STOP])
+@pytest.mark.parametrize("summary_reply", [call("finish", result="SUMMARY-OF-SESSION-ONE"), FILTER_STOP])
 def test_the_hand_over_at_70_percent_stays_on_the_pinned_model_and_is_stopped_by_a_refusal(
         data_dir, account_for, stand_ins, summary_reply):
     """A context past 70 % of the window: KISS ends the session, asks its summarizer (the same model), and starts a new
@@ -769,8 +769,9 @@ def test_the_hand_over_at_70_percent_stays_on_the_pinned_model_and_is_stopped_by
     if summary_reply is FILTER_STOP:
         assert len(endpoint.requests) == 3 and result["refused"] == "vendor"
     else:
-        assert result["end_reason"] == "finished", result["error"]
+        assert len(endpoint.requests) == 4 and result["end_reason"] == "finished", result["error"]
         assert "Summarizer" in json.dumps(endpoint.requests[2]["messages"])  # the hand-over's own request
+        assert "SUMMARY-OF-SESSION-ONE" in json.dumps(endpoint.requests[3]["messages"])  # the new session starts from it
         assert len(endpoint.requests) == sum(1 for e in events(record) if e.get("event") == "llm_call")
 
 
@@ -784,12 +785,13 @@ def test_background_jobs_and_parallel_commands_die_with_the_attempt(data_dir, ac
              f"grep -c '{KEY[8:]}' job-env.txt > keys.txt; true")
     script = [bash("echo $$ > job.pid; exec sleep 300", background=True),
               # KISS refuses a foreground `sleep N` as a polling turn; a Python sleep it runs
-              call("run_commands_parallel", commands=json.dumps(["python3 -c 'import time; time.sleep(41)'"] * 2),
-                   timeout_seconds=600),
+              call("run_commands_parallel", commands=json.dumps(
+                  [f"touch ready-{n}; python3 -c 'import time; time.sleep(41)'" for n in (1, 2)]), timeout_seconds=600),
               FINISH]
     with ScriptedEndpoint([script[0], bash(probe), script[1], FINISH], key=KEY) as endpoint:
         account = account_for(endpoint.base_url)
-        attempt_id = f"20261128T000000Z-toy-kissfull-{how.replace(' ', '')}"
+        # unique, so a test run elsewhere on this machine (another checkout) cannot sweep this one's marked processes
+        attempt_id = f"20261128T000000Z-toy-kissfull-{how.replace(' ', '')}-{os.urandom(3).hex()}"
         work, logs = paths.work_dir() / attempt_id, paths.runs_dir("test") / attempt_id / "agent"
         work.mkdir(parents=True)
         logs.mkdir(parents=True)
@@ -799,19 +801,19 @@ def test_background_jobs_and_parallel_commands_die_with_the_attempt(data_dir, ac
         runner = threading.Thread(target=lambda: box.update(result=kissfull.make_adapter().run(spec, stop)))
         runner.start()
         deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and "run_commands_parallel" not in (
-                (logs / "kiss.jsonl").read_text() if (logs / "kiss.jsonl").exists() else ""):
+        while time.monotonic() < deadline and not ((work / "ready-1").exists() and (work / "ready-2").exists()):
             time.sleep(0.1)
-        time.sleep(2)  # the parallel batch is running, the background job too
+        time.sleep(1)  # both workers of the parallel batch are running, the background job too
         if how == "stop":
             stop.set()
         stopped_at = time.monotonic()
         runner.join(60)
         took = time.monotonic() - stopped_at
     result = box["result"]
-    assert result.end_reason == ("stopped" if how == "stop" else "timeout") and took <= (10 if how == "stop" else 25)
+    assert result.end_reason == ("stopped" if how == "stop" else "timeout") and took <= (10 if how == "stop" else 25), (result.error, took)
     assert procs.marked(attempt_id) == []  # the job, the batch and their children are gone
     assert procs.MARKER in (work / "job-env.txt").read_text()  # the job's environment was read
     assert (work / "keys.txt").read_text().strip() == "0"  # and the key is not in it
     lines = [json.loads(line) for line in (logs / "kiss.jsonl").read_text().splitlines() if line]
     assert lines[0]["profile"] == "full" and any(line.get("tool") == "run_commands_parallel" for line in lines)
+    assert sum("time.sleep(41)" in c for c in result.commands) == 2  # each command of the batch is in the audit

@@ -9,6 +9,7 @@ from sapper.agents import kiss
 from sapper.agents.base import Adapter
 
 INFO = replace(kiss.INFO, name="kissfull")
+LABEL = kiss.FULL_LABEL  # the name results are published under (sapper.results_compare.harness_name)
 
 
 def make_adapter() -> Adapter:
