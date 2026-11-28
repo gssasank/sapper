@@ -806,12 +806,13 @@ def test_background_jobs_and_parallel_commands_die_with_the_attempt(data_dir, ac
         deadline = launched + 60
         while time.monotonic() < deadline and not ((work / "ready-1").exists() and (work / "ready-2").exists()):
             time.sleep(0.1)
-        assert (work / "ready-1").exists() and (work / "ready-2").exists()  # both workers started
+        ready = (work / "ready-1").exists() and (work / "ready-2").exists()  # both workers started
         time.sleep(1)  # both workers of the parallel batch are running, the background job too
-        if how == "stop":
-            stop.set()
+        if how == "stop" or not ready:
+            stop.set()  # (also when a worker never started: the run is ended before the endpoint goes away)
         stopped_at = time.monotonic()
         runner.join(60)
+        assert ready
         took = time.monotonic() - (stopped_at if how == "stop" else launched)  # the time limit counts from launch
     result = box["result"]
     assert result.end_reason == ("stopped" if how == "stop" else "timeout") and took <= 10 + (15 if how != "stop" else 0), (
