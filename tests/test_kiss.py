@@ -801,18 +801,21 @@ def test_background_jobs_and_parallel_commands_die_with_the_attempt(data_dir, ac
                            account=account, env={procs.MARKER: attempt_id, "PATH": os.environ["PATH"]})
         stop, box = threading.Event(), {}
         runner = threading.Thread(target=lambda: box.update(result=kissfull.make_adapter().run(spec, stop)))
+        launched = time.monotonic()
         runner.start()
-        deadline = time.monotonic() + 60
+        deadline = launched + 60
         while time.monotonic() < deadline and not ((work / "ready-1").exists() and (work / "ready-2").exists()):
             time.sleep(0.1)
+        assert (work / "ready-1").exists() and (work / "ready-2").exists()  # both workers started
         time.sleep(1)  # both workers of the parallel batch are running, the background job too
         if how == "stop":
             stop.set()
         stopped_at = time.monotonic()
         runner.join(60)
-        took = time.monotonic() - stopped_at
+        took = time.monotonic() - (stopped_at if how == "stop" else launched)  # the time limit counts from launch
     result = box["result"]
-    assert result.end_reason == ("stopped" if how == "stop" else "timeout") and took <= (10 if how == "stop" else 25), (result.error, took)
+    assert result.end_reason == ("stopped" if how == "stop" else "timeout") and took <= 10 + (15 if how != "stop" else 0), (
+        result.error, took)
     assert procs.marked(attempt_id) == []  # the job, the batch and their children are gone
     assert procs.MARKER in (work / "job-env.txt").read_text()  # the job's environment was read
     assert (work / "keys.txt").read_text().strip() == "0"  # and the key is not in it
