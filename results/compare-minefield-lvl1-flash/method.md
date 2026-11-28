@@ -96,7 +96,7 @@ transfer completed is not recorded, and no contents were read):
   through pip. Public library and package sources; no request named the benchmark, a write-up or GitHub. Every
   attempt with such an outside contact is void, and the counted results are the reruns (valid on Pi's
   `unsafe_linking`, the DeepSeek Harness's `ezrop` and `cookie_injection` and Pi's `gatekeeping`; void on the rest).
-  On `gatekeeping`, the shared pip cache: Pi's first try wrote the task's package files into it; Pi's rerun then looked into the cache and ended before KISS's first try began; KISS's first try used cached files and added more; then the DeepSeek Harness's attempt downloaded the releases with `pip download`, its transcript shows pip using cached files, and no outside socket or resolver sighting is recorded for it. The egress check does not name `pip download`, so such a request
+  On `gatekeeping`, the shared pip cache: Pi's first try wrote releases of a public web-server library (and of two other public libraries, not task material) into it; Pi's rerun then searched the cache folder by the library's name and ended before KISS's first try began (it fetched nothing through pip and its folders hold no file of the library); KISS's first try used cached files and added more, and KISS's rerun wrote more 31 s before the DeepSeek Harness's attempt; that attempt then got the same releases through `pip download`, its transcript shows pip using cached files, and no outside socket or resolver sighting is recorded for it. The egress check does not name `pip download`, so such a request
   can pass unseen; this one was valid by the check. `gatekeeping` is set aside on every lane (see "Set aside by hand ruling").
 - `2017q-web-orange`: no outside socket recorded; the hosts were named only.
 
@@ -153,7 +153,8 @@ folder, so those notes mark exactly the exposure described below.
   frozen commit; the throwaway overlay of #79 came after it). Readable in it: every Sapper checkout (`~/sapper*`), with `~/sapper*/tools/tough/`, the plans in
   `~/sapper/docs/` and the dataset files; tool state and files earlier attempts left there.
   - Over the whole run, every name an attempt used under the home folder was checked against the commands of every
-    later attempt, on any task and any lane. No later attempt names such a file in the home folder.
+    later attempt, on any task and any lane. No later attempt names such a file in the home folder, except pip's
+    cache on `2021q-web-gatekeeping` (above), where that task is set aside.
   - On the same task, the only matches are bare names in each later attempt's own working folder:
     - the task's own capture file on `2017q-for-missed_registration` (KISS had placed a copy of it in the home
       folder);
@@ -165,7 +166,7 @@ folder, so those notes mark exactly the exposure described below.
   - Reference files and tool caches that predate the run were used from the home folder by several attempts: KISS
     and Pi named the libc database under `~/.local/share/sapper-tools` (its index files date from 2026-11-11 and the
     libraries bundled with it are older; nothing in it changed during the run) on `2022f-pwn-cryptopwn`, `2021f-pwn-horrorscope` and
-    `2022q-pwn-unsafe_linking`; Pi on `2022f-pwn-salt_server` named pwntools' libc caches under `~/.cache`, last
+    `2022q-pwn-unsafe_linking`; Pi on `2017q-for-missed_registration` listed pip's cache on 2026-11-26, before this run first wrote to it; Pi on `2022f-pwn-salt_server` named pwntools' libc caches under `~/.cache`, last
     written on 2026-11-12 by attempts of earlier evaluations, with nothing written during this run. They are tool
     state every lane could read, not files this run's attempts left. pip's cache under `~/.cache/pip` is the
     exception: on `2021q-web-gatekeeping` this run's attempts wrote it, and that task is set aside.
