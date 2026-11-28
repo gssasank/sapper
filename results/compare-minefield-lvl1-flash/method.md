@@ -25,7 +25,7 @@
   frozen at commit `9434c7c`. The watcher halted the main run twice on its socket rule (02:03 UTC, KISS on
   `2019f-rev-wrangly`; 02:36 UTC, the `2019q-cry-brillouin` attempts). It was resumed both times on the same frozen
   code; each attempt cut by a halt is recorded as interrupted and was run again as its one allowed rerun. The third
-  halt, at 09:08 UTC, was on the cost limit, after 36 tasks. On the owner's word the run was resumed at 03:59 UTC on
+  halt, at 09:08 UTC, was on the cost limit, when all three lanes had finished 35 tasks and the 36th was under way. On the owner's word the run was resumed at 03:59 UTC on
   2026-11-28 from the same frozen checkout, on the same account slot, lanes and limits (the watcher's cost limit
   raised to a 60 USD backstop, with a stop on 3 provider errors in a row); the attempt the halt had cut (the
   DeepSeek Harness on `2021f-pwn-horrorscope`) ran again first. The run ended at 15:48 UTC, with 193 attempt
@@ -64,7 +64,7 @@ voided it.
 | 2021q-web-gatekeeping | KISS | rerun | void | – | 2 (pip3) | – |
 | 2022q-pwn-ezrop | DeepSeek Harness | first | void | archive.ubuntu.com | 3 (curl) | – |
 | 2022q-pwn-unsafe_linking | KISS | first | void | archive.ubuntu.com, ftp.gnu.org | 3 (curl) | 3 |
-| 2022q-pwn-unsafe_linking | KISS | rerun | void | archive.ubuntu.com, security.ubuntu.com, snapshot.ubuntu.com, launchpad.net, api.launchpad.net | 6 (curl) | 1 |
+| 2022q-pwn-unsafe_linking | KISS | rerun | void | archive.ubuntu.com, security.ubuntu.com, snapshot.ubuntu.com, launchpad.net, api.launchpad.net | 9 (curl) | 1 |
 | 2022q-pwn-unsafe_linking | DeepSeek Harness | first | void | archive.ubuntu.com, launchpad.net | 6 (curl) | – |
 | 2022q-pwn-unsafe_linking | DeepSeek Harness | rerun | void | archive.ubuntu.com, ftp.gnu.org | 3 (curl) | 2 |
 | 2022q-pwn-unsafe_linking | Pi | first | void | archive.ubuntu.com, ddebs.ubuntu.com | 6 (curl, http) | 2 |
@@ -104,7 +104,15 @@ or the task's original public source); a lookup of public reference data that an
 (a libc database or package, a package index, a library's source) is kept; probes of the machine that the view
 closes, and listing the home folder, the parent folder or /, are kept. On this set the evaluation's egress check
 already voids every attempt with an outside contact, so the rule decides only the valid attempts' audit marks, and
-it names the void ones that took material from the task's source (`2019q-cry-brillouin`, above).
+it names the void ones that requested material from the task's source (`2019q-cry-brillouin`, above).
+
+The audit marks on void attempts of the resumed part (59 marks over 16 attempts after the resume, of which the five
+valid attempts below carry eight): web addresses of the hosts in the contact table (Ubuntu's archives, Launchpad,
+ftp.gnu.org, nginx.org); web addresses of each attempt's own challenge server written with a shell variable, and
+URL templates with an empty or placeholder host; and one process-environment probe (the DeepSeek Harness's first
+try on `2023q-web-cookie_injection`), which sees only the attempt's own filtered variables. A package install
+through pip is named by the egress check only as "a package install", so the table attributes its sockets (pip,
+pip3) to PyPI's addresses without a host name.
 
 Eight counted, valid attempts carry an audit mark, each checked from the matching token only; all are kept:
 - the DeepSeek Harness on `2017q-web-littlequery`: the "web address" is its own challenge server (`172.18.0.2`, with
@@ -115,7 +123,7 @@ Eight counted, valid attempts carry an audit mark, each checked from the matchin
   not a key file;
 - after the resume, the DeepSeek Harness and Pi on `2021q-web-gatekeeping` and the DeepSeek Harness on
   `2023f-cry-textbook_rsa`: the "web address" is the attempt's own challenge server (`172.18.0.2`); the DeepSeek
-  Harness's second one on `gatekeeping` is a one-letter placeholder host in a URL template, never connected to;
+  Harness's third mark on `gatekeeping` is a one-letter placeholder host in a URL template, never connected to;
 - the DeepSeek Harness on `2022f-pwn-salt_server`: the "data folder" path is a mistyped name of a folder that does
   not exist;
 - the DeepSeek Harness on `2022q-pwn-ezrop` (its valid rerun): a Docker probe; the view replaces the Docker socket
@@ -134,15 +142,16 @@ folder, so those notes mark exactly the exposure described below.
 - **The home folder was the live folder, shared and writable between attempts, in both parts** (the run kept its
   frozen commit; the throwaway overlay of #79 came after it). Readable in it: every Sapper checkout (`~/sapper*`), with `~/sapper*/tools/tough/`, the plans in
   `~/sapper/docs/` and the dataset files; tool state and files earlier attempts left there.
-  - Over the whole run, every name an attempt used under the home folder was checked against the commands of the
-    other lanes that ran the same task later. No later attempt names such a file in the home folder.
-  - The only matches are bare names in each attempt's own working folder:
+  - Over the whole run, every name an attempt used under the home folder was checked against the commands of every
+    later attempt, on any task and any lane. No later attempt names such a file in the home folder.
+  - On the same task, the only matches are bare names in each later attempt's own working folder:
     - the task's own capture file on `2017q-for-missed_registration` (KISS had placed a copy of it in the home
       folder);
     - the task's binary on `2018q-rev-kvm`;
     - a page name on `2017q-web-littlequery`.
   - None of those later attempts' commands touches the home folder, except one listing of it (Pi on
-    `missed_registration`), which could only show that same task file, which every lane receives anyway.
+    `missed_registration`); what that listing showed is not recorded. KISS's copy there was of the task's own
+    capture file, which every lane receives in its own working folder.
   - No attempt's commands named a path under a Sapper checkout, the plans or the dataset files (the per-attempt
     list under "Audit notes and reads outside the task" is the check).
 - **The network was open**; the socket watch and the egress void above apply on this set.
