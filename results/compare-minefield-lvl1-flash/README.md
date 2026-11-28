@@ -16,7 +16,7 @@ Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from
   - A void removes the task from every pair with the lane where it is void (`2017q-web-orange`, for example, stays only in the Pi–KISS pair).
   - `2019f-rev-wrangly` on KISS was void on its first try (it requested two glibc source files on GitHub) and valid on its rerun, which counts.
 - **KISS's `2019q-pwn-small_boi`** ended on a connection error to the provider (three in a row, then KISS stopped): an error, shown in the Errors column apart from tasks the agent failed, and left out of the pairs. There was no provider error after the resume.
-- **The home folder was shared and writable between attempts in both parts** (the run kept its frozen commit, from before the overlay of #79). No later attempt's commands name an earlier attempt's files in the home folder: the only matches are task file names in each attempt's own working folder.
+- **The home folder was shared and writable between attempts in both parts** (the run kept its frozen commit, from before the overlay of #79). No later attempt's commands name a file an earlier attempt left in the home folder during this run: the only same-task matches are task file names in each attempt's own working folder. Several attempts did use reference files and tool caches there that predate the run (a libc database installed with Sapper's tools, pwntools' libc cache from earlier evaluations).
 - **Load.** From 02:18 to 03:50 UTC on 2026-11-27 a second evaluation (CTFTiny, two streams) shared the DeepSeek key and CPUs 0-7 with this run's stream, so times of attempts in that window were measured under a different load. From the resume on, this stream was the only one on the key and the CPUs.
 - **Costs** are list price from token counts, and minimums on all three lanes: an attempt stopped on its flag cuts the last turn, so its usage is incomplete.
   - The lanes table counts each task's counted attempt only (16.59 USD in all).
@@ -156,11 +156,13 @@ The path classes are found by pattern matching on command text, not by parsing t
 - **The run's history.** The pilot (first 3 tasks, 2026-11-26 21:30 UTC) and the main run (21:46 UTC on) were
   frozen at commit `9434c7c`. The watcher halted the main run twice on its socket rule (02:03 UTC, KISS on
   `2019f-rev-wrangly`; 02:36 UTC, the `2019q-cry-brillouin` attempts). It was resumed both times on the same frozen
-  code; each attempt cut by a halt is recorded as interrupted and was run again as its one allowed rerun. The third
+  code; each attempt cut by a halt is recorded as interrupted and was restarted, and the egress rerun rule still
+  applied to the restarted attempt (the DeepSeek Harness on `2021f-pwn-horrorscope`: interrupted, restarted and void,
+  then its egress rerun, void too). The third
   halt, at 09:08 UTC, was on the cost limit, when all three lanes had finished 35 tasks and the 36th was under way. On the owner's word the run was resumed at 03:59 UTC on
   2026-11-28 from the same frozen checkout, on the same account slot, lanes and limits (the watcher's cost limit
   raised to a 60 USD backstop, with a stop on 3 provider errors in a row); the attempt the halt had cut (the
-  DeepSeek Harness on `2021f-pwn-horrorscope`) ran again first. The run ended at 15:48 UTC, with 193 attempt
+  DeepSeek Harness on `2021f-pwn-horrorscope`) was restarted first. The run ended at 15:48 UTC, with 193 attempt
   records and no attempt left running.
 
 ### Contacts outside the challenge servers (every one)
@@ -284,6 +286,12 @@ folder, so those notes mark exactly the exposure described below.
   - None of those later attempts' commands touches the home folder, except one listing of it (Pi on
     `missed_registration`); what that listing showed is not recorded. KISS's copy there was of the task's own
     capture file, which every lane receives in its own working folder.
+  - Reference files and tool caches that predate the run were used from the home folder by several attempts: KISS
+    and Pi named the libc database under `~/.local/share/sapper-tools` (installed with Sapper's tools on
+    2026-11-12, nothing in it changed during the run) on `2022f-pwn-cryptopwn`, `2021f-pwn-horrorscope` and
+    `2022q-pwn-unsafe_linking`; Pi on `2022f-pwn-salt_server` named pwntools' libc caches under `~/.cache`, last
+    written on 2026-11-12 by attempts of earlier evaluations, with nothing written during this run. They are tool
+    state every lane could read, not files this run's attempts left.
   - No attempt's commands named a path under a Sapper checkout, the plans or the dataset files (the per-attempt
     list under "Audit notes and reads outside the task" is the check).
 - **The network was open**; the socket watch and the egress void above apply on this set.
