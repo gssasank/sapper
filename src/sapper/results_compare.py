@@ -79,7 +79,7 @@ def endpoint_label(url: str) -> str:
 
 def cli_label(agent: str, version: str | None) -> str | None:
     """A frozen CLI version as published: KISS's without its lock hash, any other as frozen."""
-    return re.sub(r"lock [0-9a-f]+; ", "", version) if agent == "kiss" and version else version
+    return re.sub(r"lock [0-9a-f]+; ", "", version) if agent in ("kiss", "kissfull") and version else version
 
 
 def view_reads(record: dict) -> list[str]:

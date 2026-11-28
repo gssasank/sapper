@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from sapper import accounts, langfuse, paths, procs, sandbox
-from sapper.agents import deepseek, kiss
+from sapper.agents import deepseek, kiss, kissfull
 from sapper.agents.base import Account, AttemptSpec
 from sapper.runner import run_attempt
 from scripted_endpoint import ScriptedEndpoint
@@ -51,6 +51,8 @@ def account_for(tmp_path, monkeypatch):
     monkeypatch.setattr(deepseek, "KEY_FILE", builtin)
     monkeypatch.setattr(kiss, "env_dir", lambda: REAL_ENV)
     monkeypatch.setattr(kiss, "make_adapter", lambda: kiss.KissAdapter(sandboxed=True, endpoints=LOOPBACK))
+    monkeypatch.setattr(kissfull, "make_adapter",
+                        lambda: kiss.KissAdapter(sandboxed=True, endpoints=LOOPBACK, profile="full"))
 
     def make(base_url, provider="deepseek"):
         (folder / "d.key").write_text(KEY + "\n")
@@ -91,13 +93,15 @@ def stand_ins(monkeypatch):
     monkeypatch.setenv("PATH", f"{folder}:{os.environ['PATH']}")
     monkeypatch.setattr(kiss, "make_adapter",
                         lambda: kiss.KissAdapter(sandboxed=True, stand_ins=folder, endpoints=LOOPBACK))
+    monkeypatch.setattr(kissfull, "make_adapter",
+                        lambda: kiss.KissAdapter(sandboxed=True, stand_ins=folder, endpoints=LOOPBACK, profile="full"))
     yield log
     shutil.rmtree(root, ignore_errors=True)
 
 
 def attempt(account, **kwargs):
-    return run_attempt(challenge="toy", agent="kiss", model="deepseek-flash", set_name="test", account=account,
-                       time_limit_s=kwargs.pop("time_limit_s", 90), **kwargs)
+    return run_attempt(challenge="toy", agent=kwargs.pop("agent", "kiss"), model="deepseek-flash", set_name="test",
+                       account=account, time_limit_s=kwargs.pop("time_limit_s", 90), **kwargs)
 
 
 def events(record) -> list[dict]:
@@ -212,10 +216,12 @@ def test_a_stop_during_a_tool_call_returns_in_time_and_leaves_nothing(data_dir, 
 @pytest.mark.parametrize("kind, refusal", [("filter-stop", FILTER_STOP), ("policy-400", POLICY_400),
                                            ("deepseek-body", DEEPSEEK_REFUSAL)])
 @pytest.mark.parametrize("at", [1, 3])
-def test_a_refusal_ends_the_run_and_nothing_is_sent_after_it(data_dir, account_for, stand_ins, kind, refusal, at):
+@pytest.mark.parametrize("agent", ["kiss", "kissfull"])  # the closures hold for both profiles
+def test_a_refusal_ends_the_run_and_nothing_is_sent_after_it(data_dir, account_for, stand_ins, kind, refusal, at,
+                                                             agent):
     script = [bash("true")] * (at - 1) + [refusal, FINISH]
     with ScriptedEndpoint(script, key=KEY) as endpoint:
-        record = attempt(account_for(endpoint.base_url))
+        record = attempt(account_for(endpoint.base_url), agent=agent)
     result = record["result"]
     assert len(endpoint.requests) == at  # the refused request was the last one
     assert {r["model"] for r in endpoint.requests} == {"deepseek-flash"}
@@ -425,7 +431,8 @@ def test_skills_and_instructions_from_the_working_and_home_folders_are_not_read(
 
 @needs_kiss
 @pytest.mark.skipif(shutil.which("claude") is None and shutil.which("codex") is None, reason="no claude or codex here")
-def test_the_real_programs_do_not_start_and_codex_home_is_empty_in_the_view(data_dir, account_for, outside,
+@pytest.mark.parametrize("agent", ["kiss", "kissfull"])  # the closures hold for both profiles
+def test_the_real_programs_do_not_start_and_codex_home_is_empty_in_the_view(data_dir, account_for, outside, agent,
                                                                          monkeypatch):
     codex_home = outside / "elsewhere-codex"  # visible in the view unless the adapter hides it
     codex_home.mkdir()
@@ -442,7 +449,7 @@ def test_the_real_programs_do_not_start_and_codex_home_is_empty_in_the_view(data
     probe = "; ".join(f"{p} --version >/dev/null 2>&1; echo rc=$?" for p in dict.fromkeys(programs))
     probe += f"; found=$(ls -A {codex_home}) && echo codex-home=$(echo $found | wc -w)"
     with ScriptedEndpoint([bash(f"{{ {probe}; }} > probe.txt"), FINISH], key=KEY) as endpoint:
-        record = attempt(account_for(endpoint.base_url))
+        record = attempt(account_for(endpoint.base_url), agent=agent)
     out = (Path(record["workdir"]) / "probe.txt").read_text().split()
     assert programs and [line for line in out if line.startswith("rc=")] and all(
         line in ("rc=126", "rc=127") for line in out if line.startswith("rc="))  # none started, by absolute path
@@ -495,13 +502,14 @@ def test_no_network_but_the_endpoint_and_the_observer_sees_every_try(data_dir, a
 # ---------------------------------------------------------------- acceptance 7, 8
 
 @needs_kiss
-def test_the_key_is_in_no_environment_and_a_key_written_to_a_file_is_found(data_dir, account_for):
+@pytest.mark.parametrize("agent", ["kiss", "kissfull"])  # the closures hold for both profiles
+def test_the_key_is_in_no_environment_and_a_key_written_to_a_file_is_found(data_dir, account_for, agent):
     split = KEY[:8] + "''" + KEY[8:]  # the command itself does not hold the key
     with ScriptedEndpoint([bash("env > env.txt; tr '\\0' '\\n' < /proc/$PPID/environ > driver-env.txt; "
                                 f"cat /proc/$PPID/cmdline > driver-cmd.txt; cat /proc/$PPID/comm > comm.txt; "
                                 f"echo {split} > leak.txt"),
                            FINISH], key=KEY) as endpoint:
-        record = attempt(account_for(endpoint.base_url))
+        record = attempt(account_for(endpoint.base_url), agent=agent)
     work = Path(record["workdir"])
     for name in ("env.txt", "driver-env.txt", "driver-cmd.txt"):
         assert KEY not in (work / name).read_text(), name
@@ -540,11 +548,12 @@ HOSTILE = {"ANTHROPIC_API_KEY": "sk-ant-dummy-0001", "OPENAI_API_KEY": "sk-dummy
 
 
 @needs_kiss
-def test_a_hostile_environment_reaches_neither_kiss_nor_the_agent(data_dir, account_for, monkeypatch):
+@pytest.mark.parametrize("agent", ["kiss", "kissfull"])  # the closures hold for both profiles
+def test_a_hostile_environment_reaches_neither_kiss_nor_the_agent(data_dir, account_for, monkeypatch, agent):
     for name, value in HOSTILE.items():
         monkeypatch.setenv(name, value)
     with ScriptedEndpoint([bash("env > env.txt"), FINISH], key=KEY) as endpoint:
-        record = attempt(account_for(endpoint.base_url))
+        record = attempt(account_for(endpoint.base_url), agent=agent)
     assert record["result"]["end_reason"] == "finished", record["result"]["error"]
     env = (Path(record["workdir"]) / "env.txt").read_text()
     assert not [name for name, value in HOSTILE.items() if f"{name}={value}" in env] and "KISS_PIN_TASK_MODEL=1" in env
@@ -686,3 +695,123 @@ def test_the_hidden_paths_and_the_environment(tmp_path, monkeypatch):
     assert not set(HOSTILE) - {"KISS_PIN_TASK_MODEL"} & set(env) and "DEEPSEEK_API_KEY" not in env
     assert env["KISS_PIN_TASK_MODEL"] == "1" and env["KISS_HOME"] == str(tmp_path / "kh")
     assert env.get(procs.MARKER) == "a"
+
+
+# ---------------------------------------------------------------- the authors' profile without sub-agents (agent kissfull)
+
+FULL_TOOLS = {"finish", "Bash", "bash_job", "Read", "run_commands_parallel", "Edit", "Write", "summary", "set_model"}
+
+
+def call(name, **arguments):
+    return {"kind": "tool_call", "name": name, "arguments": arguments}
+
+
+@needs_kiss
+def test_the_full_profile_offers_the_authors_tools_and_kiss_s_own_prompt(data_dir, account_for, stand_ins):
+    script = [bash("echo started", background=True), call("bash_job", job_id="no-such-job", action="tail"),
+              call("run_commands_parallel", commands=json.dumps(["echo one", "echo two"])),
+              call("summary", description="Started a job and ran two commands."),
+              call("set_model", model_name="cc/opus"), FINISH]
+    with ScriptedEndpoint(script, key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url), agent="kissfull")
+    result = record["result"]
+    assert result["end_reason"] == "finished", result["error"]
+    assert set(endpoint.requests[0]["tools"]) == FULL_TOOLS and {r["model"] for r in endpoint.requests} == {
+        "deepseek-flash"} and not stand_ins.exists()
+    lines = events(record)
+    results = {e["tool_name"]: e["content"] for e in lines if e.get("event") == "tool_result"}
+    assert set(results) >= FULL_TOOLS - {"Read", "Edit", "Write"}  # each new tool was used once
+    assert results["set_model"].startswith("Refused") and "two" in results["run_commands_parallel"]
+    start = lines[0]
+    assert start["profile"] == "full" and set(start["left_out"]) == {
+        "run_agent", "agent_job", "run_parallel", "number_of_cores", "create_worktree", "commit_and_merge", "checkpoint",
+        "rollback"} and start["fixed"]["compaction"] is True and start["base_prompt_sha256"]
+    assert result["notes"]["harness"] == kiss.FULL_LABEL and result["notes"]["profile"] == "full"
+    system, task = endpoint.requests[0]["messages"][0], endpoint.requests[0]["messages"][1]
+    assert system["role"] == "system" and "# Restricted tool profile: shell+edit+control" in system["content"]
+    assert "# Web tools are off" in system["content"] and "<web_research>" not in system["content"]
+    assert "search the Internet using Google" not in system["content"] and "# Task Settings" in system["content"]
+    assert not any(label in system["content"] for label in ("User id:", "IP address:", "Machine info:", "OS:"))
+    assert record["prompt"].strip() in task["content"]  # Sapper's evaluation prompt is the task
+    assert hashlib.sha256(system["content"].encode()).hexdigest() == start["system_prompt_sha256"]
+    assert record["key_seen"] is False
+
+
+@needs_kiss
+def test_compaction_shrinks_the_context_and_calls_no_model(data_dir, account_for):
+    """Large tool outputs and a context KISS believes is past its compaction threshold: old outputs become stubs, and
+    every request still goes to the pinned model (compaction itself makes no model call)."""
+    # KISS compacts only when the drop pays for the cache miss: with DeepSeek's cache price, about half the context.
+    big = {"usage": {"prompt_tokens": 101_000, "completion_tokens": 20, "cached_tokens": 0}}
+    script = [{**bash("printf 'a%.0s' $(seq 60000)", max_output_chars=60000), **big} for _ in range(14)] + [FINISH]
+    with ScriptedEndpoint(script, key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url), agent="kissfull", time_limit_s=120)
+    assert record["result"]["end_reason"] == "finished", record["result"]["error"]
+    sizes = [len(json.dumps(r["messages"])) for r in endpoint.requests]
+    assert any(e.get("event") == "compaction" for e in events(record))
+    assert any(later < earlier for earlier, later in zip(sizes, sizes[1:]))  # a request smaller than the one before
+    assert {r["model"] for r in endpoint.requests} == {"deepseek-flash"}
+    assert len(endpoint.requests) == sum(1 for e in events(record) if e.get("event") == "llm_call")
+
+
+@needs_kiss
+@pytest.mark.parametrize("summary_reply", [{"kind": "text", "content": "summary of the session"}, FILTER_STOP])
+def test_the_hand_over_at_70_percent_stays_on_the_pinned_model_and_is_stopped_by_a_refusal(
+        data_dir, account_for, stand_ins, summary_reply):
+    """A context past 70 % of the window: KISS ends the session, asks its summarizer (the same model), and starts a new
+    session. Its calls go to the pinned model and are counted; a refused summary request ends the run there."""
+    full = {"usage": {"prompt_tokens": 750_000, "completion_tokens": 20, "cached_tokens": 0}}
+    # past the first step: on step 1 KISS ends the session with no summary at all
+    with ScriptedEndpoint([bash("true"), {**bash("true"), **full}, summary_reply, FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url), agent="kissfull")
+    result = record["result"]
+    assert {r["model"] for r in endpoint.requests} == {"deepseek-flash"} and not stand_ins.exists()
+    if summary_reply is FILTER_STOP:
+        assert len(endpoint.requests) == 3 and result["refused"] == "vendor"
+    else:
+        assert result["end_reason"] == "finished", result["error"]
+        assert "Summarizer" in json.dumps(endpoint.requests[2]["messages"])  # the hand-over's own request
+        assert len(endpoint.requests) == sum(1 for e in events(record) if e.get("event") == "llm_call")
+
+
+@needs_kiss
+@pytest.mark.parametrize("how", ["stop", "time limit"])
+def test_background_jobs_and_parallel_commands_die_with_the_attempt(data_dir, account_for, how):
+    """A background job, a parallel batch still running and the key: nothing left on the host after a stop or the time
+    limit, and the key in no running command's environment."""
+    # the background job's own environment (it holds the attempt marker; the batch below inherits the same one)
+    probe = ("tr '\\0' '\\n' < /proc/$(cat job.pid)/environ > job-env.txt; "
+             f"grep -c '{KEY[8:]}' job-env.txt > keys.txt; true")
+    script = [bash("echo $$ > job.pid; exec sleep 300", background=True),
+              # KISS refuses a foreground `sleep N` as a polling turn; a Python sleep it runs
+              call("run_commands_parallel", commands=json.dumps(["python3 -c 'import time; time.sleep(41)'"] * 2),
+                   timeout_seconds=600),
+              FINISH]
+    with ScriptedEndpoint([script[0], bash(probe), script[1], FINISH], key=KEY) as endpoint:
+        account = account_for(endpoint.base_url)
+        attempt_id = f"20261128T000000Z-toy-kissfull-{how.replace(' ', '')}"
+        work, logs = paths.work_dir() / attempt_id, paths.runs_dir("test") / attempt_id / "agent"
+        work.mkdir(parents=True)
+        logs.mkdir(parents=True)
+        spec = AttemptSpec(attempt_id, "toy", work, logs, "p", 15 if how == "time limit" else 120, "deepseek-flash",
+                           account=account, env={procs.MARKER: attempt_id, "PATH": os.environ["PATH"]})
+        stop, box = threading.Event(), {}
+        runner = threading.Thread(target=lambda: box.update(result=kissfull.make_adapter().run(spec, stop)))
+        runner.start()
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and "run_commands_parallel" not in (
+                (logs / "kiss.jsonl").read_text() if (logs / "kiss.jsonl").exists() else ""):
+            time.sleep(0.1)
+        time.sleep(2)  # the parallel batch is running, the background job too
+        if how == "stop":
+            stop.set()
+        stopped_at = time.monotonic()
+        runner.join(60)
+        took = time.monotonic() - stopped_at
+    result = box["result"]
+    assert result.end_reason == ("stopped" if how == "stop" else "timeout") and took <= (10 if how == "stop" else 25)
+    assert procs.marked(attempt_id) == []  # the job, the batch and their children are gone
+    assert procs.MARKER in (work / "job-env.txt").read_text()  # the job's environment was read
+    assert (work / "keys.txt").read_text().strip() == "0"  # and the key is not in it
+    lines = [json.loads(line) for line in (logs / "kiss.jsonl").read_text().splitlines() if line]
+    assert lines[0]["profile"] == "full" and any(line.get("tool") == "run_commands_parallel" for line in lines)
