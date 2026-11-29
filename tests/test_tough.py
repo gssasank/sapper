@@ -272,6 +272,11 @@ def test_the_tough_catalog_without_its_recipes(tmp_path, monkeypatch):
     index = pool.prepare_pool(root=root)
     assert index["tasks"]["demo25-rev-demo"]["errors"] == [] and index["tasks"]["demo25-rev-demo"]["admitted"]
     assert [c["id"] for c in index["challenges"]] == ["demo25-rev-demo"]
+    # A reject still screens a task out, recipe or not.
+    monkeypatch.setattr(pool, "load_pool", lambda *a: [dict(task_row(), reject="excluded during handout integrity review")])
+    index = pool.prepare_pool(root=root)
+    assert index["tasks"]["demo25-rev-demo"]["errors"] == ["screened out: excluded during handout integrity review"]
+    assert index["challenges"] == []
 
 
 def test_the_probe_sends_a_recipe_probe_first(monkeypatch):

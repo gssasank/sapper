@@ -401,7 +401,8 @@ def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True, ro
             raise ValueError(f"not in tools/pool.toml: {unknown}")
         tasks = [t for t in tasks if t["id"] in names]
     from . import tough
-    unavailable = sorted(t["id"] for t in tasks if t["split"] == "outside" and not tough.has_recipe(t["id"]))
+    unavailable = sorted(t["id"] for t in tasks
+                         if t["split"] == "outside" and not t.get("reject") and not tough.has_recipe(t["id"]))
     if unavailable and names:
         raise tough.MissingRecipe("; ".join(tough.missing_message(cid) for cid in unavailable))
     if unavailable:  # the public repository ships no outside recipes: leave their index rows as they are
@@ -463,7 +464,7 @@ def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True, ro
                       f"{'ok' if not row['errors'] else 'NOT ADMITTED: ' + '; '.join(row['errors'])}")
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-    for task in [t for t in tasks if t["split"] == "outside"]:
+    for task in [t for t in tasks if t["split"] == "outside" and not t.get("reject")]:
         row = {"category": None, "split": "outside", "role": task["role"], "family": task["family"],
                "tags": task.get("tags", []), "errors": []}
         try:
