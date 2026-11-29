@@ -36,5 +36,6 @@ does not distribute: NYU CTF Bench and CTFTiny, challenges from outside CTF
 events, Hack The Box events, and third-party agent harnesses and models. Those
 works remain under their authors' own licences and terms, and all rights in
 them are reserved to their owners. Challenge text, files, flags and outside
-challenge recipes are not part of this repository; dataset files such as
-datasets/minefield-lvl2.toml list task ids and provenance only.
+challenge recipes are not distributed with this release, and no licence to
+them is granted here; dataset files such as datasets/minefield-lvl2.toml list
+task ids and provenance only.
