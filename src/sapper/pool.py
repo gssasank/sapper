@@ -402,7 +402,8 @@ def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True, ro
         tasks = [t for t in tasks if t["id"] in names]
     from . import tough
     unavailable = sorted(t["id"] for t in tasks
-                         if t["split"] == "outside" and not t.get("reject") and not tough.has_recipe(t["id"]))
+                         if t["split"] == "outside" and not t.get("reject") and tough.NAME.match(t["id"])
+                         and not tough.has_recipe(t["id"]))  # a malformed id still fails as "bad tough task id"
     if unavailable and names:
         raise tough.MissingRecipe("; ".join(tough.missing_message(cid) for cid in unavailable))
     if unavailable:  # the public repository ships no outside recipes: leave their index rows as they are

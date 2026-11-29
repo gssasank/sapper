@@ -277,6 +277,10 @@ def test_the_tough_catalog_without_its_recipes(tmp_path, monkeypatch):
     index = pool.prepare_pool(root=root)
     assert index["tasks"]["demo25-rev-demo"]["errors"] == ["screened out: excluded during handout integrity review"]
     assert index["challenges"] == []
+    # A malformed id is still reported as such, not as a missing recipe.
+    monkeypatch.setattr(pool, "load_pool", lambda *a: [dict(task_row(), id="Demo25-rev-demo")])
+    index = pool.prepare_pool(root=root)
+    assert index["tasks"]["Demo25-rev-demo"]["errors"] == ["bad tough task id 'Demo25-rev-demo'"]
 
 
 def test_the_probe_sends_a_recipe_probe_first(monkeypatch):
