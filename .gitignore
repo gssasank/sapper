@@ -35,3 +35,6 @@ runs
 
 # Design, research and plans (kept local, not in the repository)
 docs/
+
+# Outside challenge recipes (third-party; kept local, not in the repository)
+/tools/tough/
