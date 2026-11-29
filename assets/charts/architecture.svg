@@ -50,9 +50,9 @@
 <rect x="50" y="438" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
 <rect x="50" y="446" width="3" height="60" rx="1.5" fill="#18201c"/>
 <text x="66" y="459" class="box">Audit and egress check</text>
-<text x="66" y="476" class="boxs">The audit scans recorded commands afterwards. Kit attempts</text>
-<text x="66" y="490" class="boxs">sample sockets every 0.5 s; on tool-study sets an outside</text>
-<text x="66" y="504" class="boxs">contact voids the attempt (at most one rerun).</text>
+<text x="66" y="476" class="boxs">The audit scans recorded commands. Kit sockets are sampled</text>
+<text x="66" y="490" class="boxs">every 0.5 s; on tool-study sets an outside contact or a named</text>
+<text x="66" y="504" class="boxs">outside host voids the attempt (at most one rerun).</text>
 <rect x="50" y="528" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
 <rect x="50" y="536" width="3" height="60" rx="1.5" fill="#18201c"/>
 <text x="66" y="549" class="box">sapper results build</text>
@@ -74,9 +74,9 @@
 <rect x="514" y="258" width="396" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
 <rect x="514" y="266" width="3" height="60" rx="1.5" fill="#245c43"/>
 <text x="530" y="279" class="box">Worker agent inside a Bubblewrap view</text>
-<text x="530" y="296" class="boxs">The view with live-mode mounts. A worker hands its</text>
-<text x="530" y="310" class="boxs">candidates to the controller; it never submits to the</text>
-<text x="530" y="324" class="boxs">event itself.</text>
+<text x="530" y="296" class="boxs">The view with live-mode mounts; socket sampling is only</text>
+<text x="530" y="310" class="boxs">recorded. A worker hands its candidates to the controller</text>
+<text x="530" y="324" class="boxs">and never submits to the event itself.</text>
 <rect x="514" y="348" width="396" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
 <rect x="514" y="356" width="3" height="60" rx="1.5" fill="#245c43"/>
 <text x="530" y="369" class="box">Deterministic flag gate</text>

@@ -104,9 +104,9 @@ loopback; the stop, timeout and redaction checks cover selected cases, not every
   the task is authorised. The driver stops at the first refusal instead, in two places. First, a logging handler
   on KISS's agent loop ends the run on a typed refusal or an error that Sapper counts as one. Second, as a
   backstop before every request, the run ends if the outgoing messages hold KISS's refusal follow-up.
-- **The key stays out of the environment and the logs.** The adapter hands it to the driver over standard input;
-  the driver keeps it out of the environment and replaces it in everything it writes; the runner checks the
-  attempt's files for any copy.
+- **The key stays out of the environment and the logs.** The adapter passes the key over standard input and keeps
+  it out of the driver's environment. The driver redacts it from its structured events and from Python's standard
+  output and error. The runner scans the attempt's files for the exact key bytes.
 - **Stop and kill.** The selected stop tests allow 10 s for the run to exit after a stop. The full-profile timeout
   test allows 10 s beyond its 15 s limit, and checks that no marked process is left.
 - **Every command is audited**, including each command of a `run_commands_parallel` batch.

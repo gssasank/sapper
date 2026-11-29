@@ -23,8 +23,8 @@ Written by hand (the inputs):
   from a lane's name to find its twin, or `[twins.lanes]`, naming a lane's twin outright). Paths are relative to the set's runs folder.
 - A comparison (`kind = "compare"`, `src/sapper/results_compare.py`) takes `evals` (one freeze, paired per task),
   `note` (text above the tables), `[repeat]`, and `beside`: evaluations of another freeze, shown beside the paired
-  lanes with their own per-task table against each, never paired with them, with `beside_note` as that table's
-  caption. Its `rulings.toml` holds `[[set_aside]]` hand rulings only.
+  lanes with an aggregate comparison against each paired lane across their eligible shared tasks, never paired
+  with them, with `beside_note` as that table's caption. Its `rulings.toml` holds `[[set_aside]]` hand rulings only.
 - `rulings.toml`: the owner's rulings, each with a reason. `decision = "exclude"` drops a checker-confirmed solve
   from the count; `decision = "keep"` counts it with a footnote. `[[attempt_note]]` adds a short note to one extra
   attempt. `[audit]` with `ruling = "..."` states a ruling on the audit notes as a whole. A solve ruling must name a
@@ -49,9 +49,9 @@ Generated (never edit by hand; rebuild instead):
   times, and the tasks left out), `tasks.csv` (one row per lane and task: the counted attempt, solved, void,
   set aside, capped time, end reason, refusal, error, limit, cost, audit marks) and `summary.json`. A lane from a
   `beside` evaluation is marked `‡` in the README's lanes table and `"beside": true` in `summary.json`. It appears
-  in `lanes.csv` and `tasks.csv`, but never in `pairs.csv`: its per-task table against each paired lane is in the
-  README's "Shown beside" section and under `beside` in `summary.json` (one aggregate row per lane pair), and two
-  beside lanes are never compared with each other. `set_aside` appears in `summary.json` when there are set-aside
+  in `lanes.csv` and `tasks.csv`, but never in `pairs.csv`. Its aggregate comparison across eligible shared tasks
+  gives each eligible lane pair one row in the README's "Shown beside" section and one entry under `beside` in
+  `summary.json`; two beside lanes are never compared with each other. `set_aside` appears in `summary.json` when there are set-aside
   rulings.
 
 ## The command
@@ -74,8 +74,8 @@ the hash gate of the Langfuse exporter (every token hashed and compared with the
 ## Commits named in a result set
 
 Each evaluation records the commit it was frozen at (`commit` in `summary.json`, and in the README's
-"Evaluations" list), with any recorded code amendments; a lane can span more than one commit (its `code` column).
-Those hashes name the code that ran. If this repository's history is rewritten for
+"Evaluations" list). Standard result sets also list recorded code amendments and show the commits each lane ran in
+its `code` column; comparison builds reject evaluations with code amendments. Those hashes name the code that ran. If this repository's history is rewritten for
 publication, the hashes change. `results/COMMIT-MAP.tsv` then maps every commit named under `results/` to its
 published counterpart, with a column stating whether the measured code folders are identical in both. Tests at an
 old commit are not guaranteed to pass after such a rewrite.

@@ -567,9 +567,9 @@ def architecture() -> str:
         "from recorded output; compares SHA-256 hashes, stores",
         "hashes and receipts, never a flag."], accent=GREEN)
     box(svg, xa, ys[3], W, H, "Audit and egress check", [
-        "The audit scans recorded commands afterwards. Kit attempts",
-        "sample sockets every 0.5 s; on tool-study sets an outside",
-        "contact voids the attempt (at most one rerun)."])
+        "The audit scans recorded commands. Kit sockets are sampled",
+        "every 0.5 s; on tool-study sets an outside contact or a named",
+        "outside host voids the attempt (at most one rerun)."])
     box(svg, xa, ys[4], W, H, "sapper results build", [
         "The owner's written rulings; leak gates over declared",
         "inputs and rendered outputs; then results/*.csv,",
@@ -586,9 +586,9 @@ def architecture() -> str:
         "Queue, challenge containers and worker turns;",
         "only the assigned target is in scope."])
     box(svg, xb, ys[1], WB, H, "Worker agent inside a Bubblewrap view", [
-        "The view with live-mode mounts. A worker hands its",
-        "candidates to the controller; it never submits to the",
-        "event itself."], accent=GREEN)
+        "The view with live-mode mounts; socket sampling is only",
+        "recorded. A worker hands its candidates to the controller",
+        "and never submits to the event itself."], accent=GREEN)
     box(svg, xb, ys[2], WB, H, "Deterministic flag gate", [
         "Basic sanity, provenance in the transcript, de-duplication,",
         "a wrong-flag cap, one flag in flight; a mismatch with the",

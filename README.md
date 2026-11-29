@@ -93,8 +93,8 @@ Eight of the 11 lanes are shown here. All 11, plus the rulings, refusals, catego
 [`results/ctftiny-2026-11-11`](results/ctftiny-2026-11-11/README.md)
 ([`lanes.csv`](results/ctftiny-2026-11-11/lanes.csv)). Two GPT solves were excluded for using Codex's built-in web
 tool. "List" is a list-price estimate for subscription lanes and a lower bound. "Spent" is DeepSeek's cost from token
-counts at the rate in force. "n/a": Codex reports usage only when a turn completes, so attempts stopped on their
-flag have none and lane costs cannot be given. The time limit was 2 hours per attempt. Lanes whose
+counts at the rate in force. "n/a": Codex reports usage only for completed turns; most attempts stopped on their
+flag before the turn completed, leaving too little usage to report lane costs. The time limit was 2 hours per attempt. Lanes whose
 intervals overlap are not ranked.
 
 ### Same-model harness study: separating model capability from agent-harness design
