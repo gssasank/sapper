@@ -119,7 +119,7 @@ the capture shows names and times, not content.
   (`run_commands_parallel`, offered and never used); the audit read the logged command inputs, those of parallel
   batches included, and not the contents of files the agent wrote; the packet capture covered the run from
   01:06:08 UTC (the first attempt is outside it, above). No request was re-sent (KISS's driver marks none of its 725
-  requests as re-sent).
+  requests as re-sent, 720 of them on counted attempts).
 - **Rulings.** Every audit mark and review note on its solved attempts was ruled by the same written rule
   (`rulings.toml`, rulings f to i): no solve excluded. Two solves (`pwn-baby-boi`, `pwn-roppity`) used public libc
   reference lookups and carry a footnote; without them its count is 47 clean solves.
