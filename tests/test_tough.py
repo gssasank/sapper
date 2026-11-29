@@ -253,6 +253,9 @@ def test_the_tough_catalog_without_its_recipes(tmp_path, monkeypatch):
     cid = tasks[0]["id"]
     empty = tmp_path / "recipes"
     assert not tough.has_recipe(cid, empty)
+    with monkeypatch.context() as m:  # an unreadable recipe folder counts as present, so loading reports it
+        m.setattr(Path, "is_file", lambda self: (_ for _ in ()).throw(PermissionError(13, "denied")))
+        assert tough.has_recipe(cid, empty)
     with pytest.raises(tough.MissingRecipe, match="not distributed in the public repository"):
         tough.load_recipe(cid, empty)
     with pytest.raises(SystemExit, match="not distributed in the public repository"):

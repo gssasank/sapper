@@ -69,7 +69,12 @@ def missing_message(cid: str, recipes: Path = RECIPES) -> str:
 
 
 def has_recipe(cid: str, recipes: Path = RECIPES) -> bool:
-    return bool(NAME.match(cid)) and (recipes / cid / "task.toml").is_file()
+    if not NAME.match(cid):
+        return False
+    try:
+        return (recipes / cid / "task.toml").is_file()
+    except OSError:  # there but unreadable: loading it records the error on the task
+        return True
 
 
 def load_recipe(cid: str, recipes: Path = RECIPES) -> dict:
