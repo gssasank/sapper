@@ -13,8 +13,8 @@ result table is rebuilt from the run records by one command.**
 ## Research highlights
 
 - **CTFTiny is near its ceiling.** Of 11 baseline lanes (Claude, GPT and DeepSeek models, each through its vendor's
-  own agent), 7 solved all 50 tasks. With the solve count saturated, the lanes differed mainly in time and cost: the
-  fastest median solve was 10.8 s (`mythos-medium`), and DeepSeek flash solved all 50 for $0.77.
+  own agent), 7 solved all 50 tasks. The fastest median solve was 10.8 s (`mythos-medium`), and DeepSeek flash
+  solved all 50 for $0.77.
   [Results](results/ctftiny-2026-11-11/README.md)
 - **Same model, different harness.** On 58 harder NYU CTF Bench tasks (`minefield-lvl1-60`), `deepseek-flash` was
   run through DeepSeek's own harness, Pi and KISS Sorcar, paired per task. Over the 53 shared tasks (void and
@@ -53,9 +53,11 @@ command-line tool inside a [Bubblewrap](https://github.com/containers/bubblewrap
 folder; the one exception is the checker token file, shown read-only so that `sapper-submit` works. Harnesses that
 allow it also get a throwaway home folder. Claude Code and Codex keep the real one, because their logins refresh
 there. The [flag checker](checker/README.md), a Cloudflare Worker, receives the agent's `sapper-submit` calls and
-any flag-shaped strings found in its output. It hashes each candidate and compares it with a stored SHA-256; it
-never stores a flag. The attempt stops on its first correct flag. Afterwards an audit scans the recorded commands.
-On the tool-study sets, an egress watcher also samples the attempt's sockets during the run. `sapper results build`
+up to 15 distinct flag-shaped candidates taken from the recorded output of each attempt. It hashes each candidate
+and compares it with a stored SHA-256; it never stores a flag. The attempt stops on its first correct flag.
+Afterwards an audit scans the recorded commands. Attempts with a tool kit also have their sockets sampled every
+0.5 s. On the tool-study sets, a detected outside contact, or an outside host named in a recorded command, voids
+the attempt and allows at most one rerun; in live mode the same sampling is only recorded. `sapper results build`
 then applies the owner's written rulings, runs two leak gates over the declared inputs and rendered outputs (a
 flag-shaped pattern and the flag hashes), and writes the tables under [`results/`](results/README.md).
 
@@ -91,7 +93,8 @@ Eight of the 11 lanes are shown here. All 11, plus the rulings, refusals, catego
 [`results/ctftiny-2026-11-11`](results/ctftiny-2026-11-11/README.md)
 ([`lanes.csv`](results/ctftiny-2026-11-11/lanes.csv)). Two GPT solves were excluded for using Codex's built-in web
 tool. "List" is a list-price estimate for subscription lanes and a lower bound. "Spent" is DeepSeek's cost from token
-counts at the rate in force. "n/a" means Codex reports no usage. The time limit was 2 hours per attempt. Lanes whose
+counts at the rate in force. "n/a": Codex reports usage only when a turn completes, so attempts stopped on their
+flag have none and lane costs cannot be given. The time limit was 2 hours per attempt. Lanes whose
 intervals overlap are not ranked.
 
 ### Same-model harness study: separating model capability from agent-harness design
@@ -99,9 +102,10 @@ intervals overlap are not ranked.
 Agent results usually bundle two things: the model, and the harness around it (prompt, tools, context management,
 error handling). This study holds the requested model alias and effort fixed: every lane runs `deepseek-flash` at
 `max` effort. The three paired lanes on the harder subset also share one declared account, one task list, one
-frozen commit and a 30-minute cap. Lanes ran with `--no-retries`, so a provider error or limit is the result; only
-egress reruns and restarts of attempts cut by a halt remain. Run dates, load and isolation differed for some lanes,
-as marked below. Three harnesses are compared:
+frozen commit and a 30-minute cap. The harder-subset lanes and the later CTFTiny lanes ran with `--no-retries`, so
+provider errors and usage limits count as results; the harder-subset records include egress reruns and restarts
+after halts. The 2026-11-11 CTFTiny reference had retries enabled and recorded none. Run dates, load and isolation
+differed for some lanes, as marked below. Three harnesses are compared:
 
 - **DeepSeek Harness**, the vendor's own command-line agent (0.2.1-rc.2): shell, image reading and change-directory.
 - **Pi** (1.6.0), a minimal open-source coding harness, run with its shell and file tools and no extensions.
@@ -113,7 +117,7 @@ as marked below. Three harnesses are compared:
     off: they need KISS's daemon listening on loopback, which the agent's own shell could also reach in today's
     shared-network views.
 
-![The same requested model through three harnesses: solved, lane median time and lane list cost on 58 harder tasks and on CTFTiny](assets/charts/harness-comparison.svg)
+![Four lanes across three harnesses on deepseek-flash. The harder subset shows shared-task solves, lane median capped time and lane list cost; CTFTiny shows solves and median solve time, including the unpaired DeepSeek Harness reference](assets/charts/harness-comparison.svg)
 
 **Harder NYU CTF subset: 58 tasks of `minefield-lvl1-60`, paired per task**
 ([`results/compare-minefield-lvl1-flash`](results/compare-minefield-lvl1-flash/README.md))

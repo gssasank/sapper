@@ -216,7 +216,7 @@
 <text x="928" y="733" class="numm" text-anchor="end">≥ $1.56 list</text>
 <line x1="32" y1="760" x2="928" y2="760" stroke="#d6d9d2" stroke-width="1"/>
 <text x="32" y="778" class="foot">Solved counts include the owner's rulings. Median over each lane's solved tasks. Cost: “≥ $x list” is a list-price estimate and a lower bound;</text>
-<text x="32" y="793" class="foot">“spent” is DeepSeek spend from token counts at the rate in force; “n/a”: Codex reports no usage. One run per lane: lanes whose intervals overlap are not ranked.</text>
-<text x="32" y="808" class="foot">‡ run on 2026-11-29 under other load, not paired with the lanes above it.</text>
+<text x="32" y="793" class="foot">“spent” is DeepSeek spend from token counts at the rate in force; “n/a”: Codex usage too incomplete for a cost.</text>
+<text x="32" y="808" class="foot">One run per lane: lanes whose intervals overlap are not ranked. ‡ run on 2026-11-29 under other load, not paired with the lanes above it.</text>
 <text x="32" y="825" class="src">Source:  results/ctftiny-2026-11-11/lanes.csv  ·  results/ctftiny-2026-11-27-pi-kiss/lanes.csv</text>
 </svg>

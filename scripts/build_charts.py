@@ -282,8 +282,9 @@ def ctftiny_landscape() -> str:
             y += RH
     footer(svg, y + 14,
            ["Solved counts include the owner's rulings. Median over each lane's solved tasks. Cost: “≥ $x list” is a list-price estimate and a lower bound;",
-            "“spent” is DeepSeek spend from token counts at the rate in force; “n/a”: Codex reports no usage. One run per lane: lanes whose intervals overlap are not ranked.",
-            f"‡ run on {dates([more[-1]])} under other load, not paired with the lanes above it."],
+            "“spent” is DeepSeek spend from token counts at the rate in force; “n/a”: Codex usage too incomplete for a cost.",
+            f"One run per lane: lanes whose intervals overlap are not ranked. ‡ run on {dates([more[-1]])} under other load, "
+            "not paired with the lanes above it."],
            [rel(CTFTINY / "lanes.csv"), rel(PIKISS / "lanes.csv")])
     return svg.render()
 
@@ -562,13 +563,13 @@ def architecture() -> str:
         "Sapper's config hidden (the check token read-only); a",
         "throwaway home where the harness allows it."], accent=GREEN)
     box(svg, xa, ys[2], W, H, "Cloudflare Worker flag checker", [
-        "Gets sapper-submit calls and flag-shaped strings from",
-        "the agent's output; compares SHA-256 hashes, stores",
+        "Gets sapper-submit calls and up to 15 flag-shaped strings",
+        "from recorded output; compares SHA-256 hashes, stores",
         "hashes and receipts, never a flag."], accent=GREEN)
     box(svg, xa, ys[3], W, H, "Audit and egress check", [
-        "The audit scans recorded commands afterwards. On the",
-        "tool-study sets, sockets are sampled every 0.5 s and an",
-        "outside contact voids the attempt (rerun once)."])
+        "The audit scans recorded commands afterwards. Kit attempts",
+        "sample sockets every 0.5 s; on tool-study sets an outside",
+        "contact voids the attempt (at most one rerun)."])
     box(svg, xa, ys[4], W, H, "sapper results build", [
         "The owner's written rulings; leak gates over declared",
         "inputs and rendered outputs; then results/*.csv,",

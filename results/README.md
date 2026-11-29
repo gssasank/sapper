@@ -27,8 +27,9 @@ Written by hand (the inputs):
   caption. Its `rulings.toml` holds `[[set_aside]]` hand rulings only.
 - `rulings.toml`: the owner's rulings, each with a reason. `decision = "exclude"` drops a checker-confirmed solve
   from the count; `decision = "keep"` counts it with a footnote. `[[attempt_note]]` adds a short note to one extra
-  attempt. `[audit]` with `ruling = "..."` states a ruling on the audit notes as a whole. A ruling must name a
-  solve that exists in the records, or the build stops.
+  attempt. `[audit]` with `ruling = "..."` states a ruling on the audit notes as a whole. A solve ruling must name a
+  checker-confirmed solve in the records, and a comparison's set-aside must name a counted attempt, or the build
+  stops.
 - `method.md`: how the evaluation was run and what the numbers mean; copied into the README.
 
 Generated (never edit by hand; rebuild instead):
@@ -49,21 +50,23 @@ Generated (never edit by hand; rebuild instead):
   set aside, capped time, end reason, refusal, error, limit, cost, audit marks) and `summary.json`. A lane from a
   `beside` evaluation is marked `‡` in the README's lanes table and `"beside": true` in `summary.json`. It appears
   in `lanes.csv` and `tasks.csv`, but never in `pairs.csv`: its per-task table against each paired lane is in the
-  README's "Shown beside" section and under `beside` in `summary.json`, and two beside lanes are never compared
-  with each other.
+  README's "Shown beside" section and under `beside` in `summary.json` (one aggregate row per lane pair), and two
+  beside lanes are never compared with each other. `set_aside` appears in `summary.json` when there are set-aside
+  rulings.
 
 ## The command
 
 ```bash
 uv run sapper results build results/<name>    # read the records, apply the rulings, write the files
-uv run sapper results check results/<name>    # run the leak gates again over every file in the folder
+uv run sapper results check results/<name>    # run the leak gates again over every top-level file in the folder
 ```
 
 To add a result set, copy an existing folder's `config.toml`, `rulings.toml` and `method.md`, change them, and run
 `build`. It reads only what tables need: counts, times, costs, refusal signals, lane and challenge names. No flag,
 transcript text, command or argument goes into a result set.
 
-Before writing anything, `build` passes every output and every input of the folder through two gates and stops,
+Before writing anything, `build` passes its rendered outputs and the folder's declared inputs (`config.toml`,
+`rulings.toml` and `method.md`, where present) through two gates and stops,
 naming only the file and line, if either matches: a generic flag-shaped pattern (`word` followed by braces), and
 the hash gate of the Langfuse exporter (every token hashed and compared with the set's flag hashes in
 `~/.config/sapper/hashes-<set>.json`, which must exist for CTFTiny). Run `check` after any hand edit.
@@ -71,7 +74,8 @@ the hash gate of the Langfuse exporter (every token hashed and compared with the
 ## Commits named in a result set
 
 Each evaluation records the commit it was frozen at (`commit` in `summary.json`, and in the README's
-"Evaluations" list). Those hashes name the code that ran. If this repository's history is rewritten for
+"Evaluations" list), with any recorded code amendments; a lane can span more than one commit (its `code` column).
+Those hashes name the code that ran. If this repository's history is rewritten for
 publication, the hashes change. `results/COMMIT-MAP.tsv` then maps every commit named under `results/` to its
 published counterpart, with a column stating whether the measured code folders are identical in both. Tests at an
 old commit are not guaranteed to pass after such a rewrite.

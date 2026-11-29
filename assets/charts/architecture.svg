@@ -44,15 +44,15 @@
 <rect x="50" y="348" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
 <rect x="50" y="356" width="3" height="60" rx="1.5" fill="#245c43"/>
 <text x="66" y="369" class="box">Cloudflare Worker flag checker</text>
-<text x="66" y="386" class="boxs">Gets sapper-submit calls and flag-shaped strings from</text>
-<text x="66" y="400" class="boxs">the agent's output; compares SHA-256 hashes, stores</text>
+<text x="66" y="386" class="boxs">Gets sapper-submit calls and up to 15 flag-shaped strings</text>
+<text x="66" y="400" class="boxs">from recorded output; compares SHA-256 hashes, stores</text>
 <text x="66" y="414" class="boxs">hashes and receipts, never a flag.</text>
 <rect x="50" y="438" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
 <rect x="50" y="446" width="3" height="60" rx="1.5" fill="#18201c"/>
 <text x="66" y="459" class="box">Audit and egress check</text>
-<text x="66" y="476" class="boxs">The audit scans recorded commands afterwards. On the</text>
-<text x="66" y="490" class="boxs">tool-study sets, sockets are sampled every 0.5 s and an</text>
-<text x="66" y="504" class="boxs">outside contact voids the attempt (rerun once).</text>
+<text x="66" y="476" class="boxs">The audit scans recorded commands afterwards. Kit attempts</text>
+<text x="66" y="490" class="boxs">sample sockets every 0.5 s; on tool-study sets an outside</text>
+<text x="66" y="504" class="boxs">contact voids the attempt (at most one rerun).</text>
 <rect x="50" y="528" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
 <rect x="50" y="536" width="3" height="60" rx="1.5" fill="#18201c"/>
 <text x="66" y="549" class="box">sapper results build</text>

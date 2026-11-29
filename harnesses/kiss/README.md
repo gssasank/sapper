@@ -81,8 +81,8 @@ memory or classifier, the model pinned) with these differences:
    network, so that daemon would listen on the host's loopback. The agent's own shell, as the same user in the same
    view, could read the token and use the daemon's local commands: file saves, settings saves (which can rewrite
    shell start-up files), its API-key store and message dispatch. These tools stay off until each attempt has its
-   own VM and network (Sapper's roadmap item M6). The driver's `LEFT_OUT` names each tool left out, with its
-   reason, and every transcript records it.
+   own VM and network (Sapper's roadmap item M6). For this profile the driver records each tool left out, with
+   its reason, in the transcript's `driver_start` event.
 2. **No worktree or checkpoint tools** (`create_worktree`, `commit_and_merge`, `checkpoint`, `rollback`). KISS also
    leaves these out when it runs in a task container, as in the authors' runs.
 3. **Sapper's view instead of a task container.** The budget KISS shows is the account's limit, not the authors'
@@ -104,10 +104,11 @@ loopback; the stop, timeout and redaction checks cover selected cases, not every
   the task is authorised. The driver stops at the first refusal instead, in two places. First, a logging handler
   on KISS's agent loop ends the run on a typed refusal or an error that Sapper counts as one. Second, as a
   backstop before every request, the run ends if the outgoing messages hold KISS's refusal follow-up.
-- **The key stays in the process.** It is in no environment variable and no file, and it never appears in the
-  transcript.
-- **Stop and kill.** In the tests, a run with a background job or a running parallel batch ends within the 10 s
-  they allow after a stop, and ends as a timeout at its time limit, leaving no marked process behind.
+- **The key stays out of the environment and the logs.** The adapter hands it to the driver over standard input;
+  the driver keeps it out of the environment and replaces it in everything it writes; the runner checks the
+  attempt's files for any copy.
+- **Stop and kill.** The selected stop tests allow 10 s for the run to exit after a stop. The full-profile timeout
+  test allows 10 s beyond its 15 s limit, and checks that no marked process is left.
 - **Every command is audited**, including each command of a `run_commands_parallel` batch.
 
 ## What the runs show
