@@ -282,6 +282,27 @@ def test_a_set_aside_ruling_leaves_the_attempt_out_like_a_void_one(runs):
                                   [{"lane": "kiss", "challenge": "c9", "reason": "x"}])
 
 
+def test_an_evaluation_of_another_freeze_is_shown_beside_and_never_paired(runs):
+    ev = write_eval(runs, "ev", ["c1", "c2"], lanes={n: LANES[n] for n in ("dsh", "pi")})
+    other = write_eval(runs, "ev-later", ["c1", "c2"], lanes={"kiss": LANES["kiss"]}, commit="d" * 40)
+    for name, where in (("dsh", ev), ("pi", ev), ("kiss", other)):
+        attempt(where, name, "c1", True, 10)
+        attempt(where, name, "c2", name != "pi", 20)
+    with pytest.raises(ValueError, match="not frozen as"):  # the pairing check itself is unchanged
+        results_compare.collect({"set": "tools", "evals": ["ev", "ev-later"]})
+    data = results_compare.collect({"set": "tools", "evals": ["ev"], "beside": ["ev-later"]})
+    summary = results_compare.summarise(data, {"eval-x": None})
+    assert [(p["a"], p["b"]) for p in summary["pairs"]] == [("dsh", "pi")]
+    assert [(p["a"], p["b"], p["tasks"], p["both"]) for p in summary["beside"]] == [("dsh", "kiss", 2, 2), ("pi", "kiss", 2, 1)]
+    assert [r["lane"] for r in summary["lanes"] if r.get("beside")] == ["kiss"]
+    files = results_compare.render(summary, "", "t", "compare-t", beside_note="Frozen two days later.")
+    readme = files["README.md"]
+    assert "| kiss ‡ |" in readme and "## Shown beside (another freeze, not a paired run)" in readme
+    assert "Frozen two days later." in readme and "kiss" not in files["pairs.csv"]
+    with pytest.raises(ValueError, match="already in the paired evaluations"):
+        results_compare.collect({"set": "tools", "evals": ["ev"], "beside": ["ev"]})
+
+
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):
     write_eval(runs, "ev-a", ["c1"])
     write_eval(runs, "ev-b", ["c2"], commit="d" * 40)

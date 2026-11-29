@@ -9,7 +9,7 @@ repeats it the same way.
 | [`ctftiny-2026-11-11`](ctftiny-2026-11-11/README.md) | The first CTFTiny evaluation: 11 lanes (Claude, GPT and DeepSeek models), one run each, shell only, with the refusal follow-up, the msc-showdown retries and repeated runs of one challenge |
 | [`ctftiny-2026-11-11-wave4`](ctftiny-2026-11-11-wave4/README.md) | Waves 4 and 4b, self-parallelisation: the GPT lanes and Opus 5.5 high rerun with a prompt suggesting subagents, subagents on and Codex's apps off, then Opus once more told to start subagents, with Workflow allowed; each lane compared with its baseline twin |
 | [`ctftiny-2026-11-27-pi-kiss`](ctftiny-2026-11-27-pi-kiss/README.md) | Pi and KISS Sorcar on DeepSeek flash at max effort, one run each, each harness's own shell and file tools and no MCP, run beside another evaluation on one key; the 2026-11-11 DeepSeek Harness lane as a reference, not a paired run |
-| [`compare-minefield-lvl1-flash`](compare-minefield-lvl1-flash/README.md) | DeepSeek Harness, Pi and KISS Sorcar on DeepSeek flash at max effort, kit K0, all 58 tasks in two parts (halted at its cost limit, resumed on the same frozen commit), paired per task; the calibration's `flash-max-K0` shown beside as a repeat |
+| [`compare-minefield-lvl1-flash`](compare-minefield-lvl1-flash/README.md) | DeepSeek Harness, Pi and KISS Sorcar on DeepSeek flash at max effort, kit K0, all 58 tasks in two parts (halted at its cost limit, resumed on the same frozen commit), paired per task; the calibration's `flash-max-K0` shown beside as a repeat; KISS Sorcar with its authors' benchmark profile, run two days later on a later commit, shown beside as a fourth lane, not paired |
 
 ## What a result set holds
 
@@ -21,6 +21,10 @@ Written by hand (the inputs):
   default ones when a set differs (`network_note` for the network table, `lane_note` for what a lane is) and, optionally, a baseline result set
   whose lanes are each lane's twin (`[twins]`: `baseline`, a folder relative to this one, and `suffix`, removed
   from a lane's name to find its twin, or `[twins.lanes]`, naming a lane's twin outright). Paths are relative to the set's runs folder.
+- A comparison (`kind = "compare"`, `src/sapper/results_compare.py`) takes `evals` (one freeze, paired per task),
+  `note` (text above the tables), `[repeat]`, and `beside`: evaluations of another freeze, shown beside the paired
+  lanes with their own per-task table against each, never paired with them, with `beside_note` as that table's
+  caption. Its `rulings.toml` holds `[[set_aside]]` hand rulings only.
 - `rulings.toml`: the owner's rulings, each with a reason. `decision = "exclude"` drops a checker-confirmed solve
   from the count; `decision = "keep"` counts it with a footnote. `[[attempt_note]]` adds a short note to one extra
   attempt. `[audit]` with `ruling = "..."` states a ruling on the audit notes as a whole. A ruling must name a

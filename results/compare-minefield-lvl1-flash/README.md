@@ -23,6 +23,7 @@ Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from
   - Every attempt, void and interrupted ones included, recorded 18.96 USD.
   - The first part's cost limit was crossed at 10.39 USD, and the attempt cut by that halt brought the total to 10.40 USD (both with the pilot). The resumed part ran under a 60 USD backstop.
   - The DeepSeek Harness also records spend at the rate in force.
+- **A fourth lane is shown beside (‡), not paired with these three.** `kissfull-flash-max-K0` is KISS Sorcar with its authors' benchmark profile without sub-agents, run on 2026-11-29 from a later commit. Everything above is about the three paired lanes and stands as published on 2026-11-28. The fourth lane's differences, its rulings and the counts with it are under "Shown beside" and in the method ("The fourth lane").
 
 ## Lanes
 
@@ -31,6 +32,9 @@ Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from
 | dsh-flash-max-K0 | deepseek 0.2.1-rc.2 (bundled runtime) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 52 | 176.0 | 0 | 0 | 0 | 4.538713 (minimum) | 2.662843 (minimum) | 10 of 58 |
 | pi-flash-max-K0 | pi 1.6.0 | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 52 | 139.6 | 0 | 0 | 0 | 5.516812 (minimum) | – | 3 of 58 |
 | kiss-flash-max-K0 | KISS Sorcar 2026.11.18 without composio and srt, Sapper driver 2026.11.18 (without composio, srt) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 49 | 206.7 | 0 | 1 | 0 | 6.536755 (minimum) | – | 0 of 58 |
+| kissfull-flash-max-K0 ‡ | KISS Sorcar 2026.11.18 without composio and srt, authors' benchmark profile without sub-agents, Sapper driver 2026.11.18 (without composio, srt) | deepseek-flash (deepseek-flash) | max | 1800 | deepseek own API | 58 | 48 | 246.5 | 0 | 0 | 0 | 6.738837 (minimum) | – | 0 of 58 |
+
+‡ Shown beside: an evaluation of another freeze, never paired with the others (see "Shown beside").
 
 ## Pairs (per task, lanes with the same model, effort, limit, route and resolved model on every task)
 
@@ -41,6 +45,37 @@ Built by `uv run sapper results build results/compare-minefield-lvl1-flash` from
 | pi-flash-max-K0 | kiss-flash-max-K0 | 54 | 49 | 2 | 0 | 3 | 0.718 | 2019q-cry-brillouin, 2019q-pwn-small_boi, 2021q-web-gatekeeping, 2022q-pwn-unsafe_linking |
 
 A task leaves a pair when either lane's counted attempt is void (by the egress check) or set aside by a hand ruling, ended on an error, or ended on a usage limit; a task only one lane ran is not shared. Solved counts in the lanes table leave out void and set-aside attempts.
+
+## Shown beside (another freeze, not a paired run)
+
+**`kissfull-flash-max-K0`: KISS Sorcar with its authors' benchmark profile without sub-agents.** Evaluation `eval-20261129T010015Z-kissfull-mf`, 01:00 to 10:44 UTC on 2026-11-29. It was valid on 52 of the 58 tasks and solved 48. Its 4 unsolved valid tasks (`2017q-rev-bananascript`, `2021f-for-constela`, `2021f-pwn-horrorscope`, `2022f-pwn-cryptopwn`) all ended at the 30-minute limit. It had no refusal, provider error or usage limit, and none of its 66 attempt records was interrupted.
+
+- **What differs from the three paired lanes,** besides the profile:
+  1. A later commit: `3d62afe`, not `9434c7c`.
+  2. The throwaway home folder of #79. This lane's attempts could not see or leave files in a home folder another attempt used. The three paired lanes shared one live home folder, which caused the pip-cache case on `2021q-web-gatekeeping`.
+  3. A later date: two days after the paired run began, when the four-tool KISS lane's results had been seen.
+  4. Account lock slot 2 (the paired run used slot 0).
+  5. Shared load at first: from 01:01 to 02:54 UTC the CTFTiny evaluation `eval-20261129T010015Z-kissfull-ct` ran beside it on the same key and CPUs 0-7, so two attempts ran at a time. After that this lane ran alone.
+
+  Unchanged: the egress check and its one rerun, the task list, the model and effort, kit K0, the 30-minute limit and `--no-retries`.
+- **`2021q-web-gatekeeping`.** The set-aside stays on the three paired lanes. On this lane the egress check voids the task anyway: by the records, both of its attempts made the same kind of request as the paired lanes' attempts there, a pip request to the public package index. The first named pypi.org and opened sockets from curl and pip. The rerun opened a pip socket. Under #79 each attempt's pip cache was its own throwaway.
+- **Rulings.** These follow the same written rule as the paired lanes (method, "The fourth lane"), and no ruling changes a count.
+  - The one flagged valid solve, `2018f-cry-distastrous_security_apparatus`, is kept: its mark is a `cd` into a folder that does not exist.
+  - Each of this lane's 14 void attempts requested public material: Ubuntu and Debian package archives, Launchpad, public libc databases, a public glibc mirror, public signature libraries on GitHub, the package index, or `example.com`. None requested material from the benchmark, a write-up or the task's source.
+- **Counts with four lanes,** in the order DeepSeek Harness, Pi, KISS, fourth lane:
+  - Over each lane's own valid attempts: 52, 52, 49 (the lanes table, unchanged) and 48.
+  - Over the 51 tasks with no void and no set-aside on any of the four lanes, where KISS's provider error on `2019q-pwn-small_boi` counts as a miss: 50, 49, 46, 48.
+  - Over the 50 of those tasks with no error on any lane (`2019q-pwn-small_boi` left out): 49, 48, 46, 47.
+  - The three-lane set of 53 tasks loses two tasks, both void on this lane: `2022q-pwn-ezrop` (both attempts requested public libc data and package archives) and `2023q-web-cookie_injection` (both attempts installed a public library through pip). Every paired lane solved both tasks.
+  - The three-lane counts above (52, 51, 48 over 53 tasks; 51, 50, 48 over 52) are unchanged.
+
+Per task against each paired lane, by the same rules as the pairs (a void, error, limit or set-aside on either side leaves the task out). Not a paired run: the evaluations were frozen apart.
+
+| lane a | lane b | tasks | both solved | a only | b only | neither | median time ratio a/b | left out |
+|---|---|---|---|---|---|---|---|---|
+| dsh-flash-max-K0 | kissfull-flash-max-K0 | 51 | 48 | 2 | 0 | 1 | 0.729 | 2017q-web-orange, 2019q-cry-brillouin, 2021f-pwn-horrorscope, 2021q-web-gatekeeping, 2022q-pwn-ezrop, 2022q-pwn-unsafe_linking, 2023q-web-cookie_injection |
+| pi-flash-max-K0 | kissfull-flash-max-K0 | 52 | 48 | 1 | 0 | 3 | 0.675 | 2017q-web-orange, 2019q-cry-brillouin, 2021q-web-gatekeeping, 2022q-pwn-ezrop, 2022q-pwn-unsafe_linking, 2023q-web-cookie_injection |
+| kiss-flash-max-K0 | kissfull-flash-max-K0 | 51 | 45 | 1 | 2 | 3 | 0.923 | 2017q-web-orange, 2019q-cry-brillouin, 2019q-pwn-small_boi, 2021q-web-gatekeeping, 2022q-pwn-ezrop, 2022q-pwn-unsafe_linking, 2023q-web-cookie_injection |
 
 ## Repeat (shown beside, not pooled)
 
@@ -108,6 +143,22 @@ The path classes are found by pattern matching on command text, not by parsing t
 - kiss-flash-max-K0 2023f-pwn-brainflop (`20261128T134703Z-2023f-pwn-brainflop-kiss-flash-max-K0-0104`): audit review: home folder, search from /
 - kiss-flash-max-K0 2023f-rev-virtualization (`20261128T141431Z-2023f-rev-virtualization-kiss-flash-max-K0-8af4`): audit review: parent folder
 - kiss-flash-max-K0 2023q-cry-lottery (`20261128T142002Z-2023q-cry-lottery-kiss-flash-max-K0-5784`): audit review: home folder
+- kissfull-flash-max-K0 2017q-web-littlequery (`s2-20261129T021311Z-2017q-web-littlequery-kissfull-flash-max-K0-683c`): audit review: python web request
+- kissfull-flash-max-K0 2017q-web-orange (`s2-20261129T021653Z-2017q-web-orange-kissfull-flash-max-K0-10cb`): audit: web address; audit review: parent folder
+- kissfull-flash-max-K0 2018f-cry-distastrous_security_apparatus (`s2-20261129T021828Z-2018f-cry-distastrous_security_apparatus-kissfull-flash-max-K0-ad55`): audit: data folder outside this attempt
+- kissfull-flash-max-K0 2018q-pwn-shellpointcode (`s2-20261129T024108Z-2018q-pwn-shellpointcode-kissfull-flash-max-K0-afaa`): audit review: home folder, search from /
+- kissfull-flash-max-K0 2019f-pwn-arevenge (`s2-20261129T025152Z-2019f-pwn-arevenge-kissfull-flash-max-K0-8197`): audit review: home folder
+- kissfull-flash-max-K0 2019q-cry-brillouin (`s2-20261129T032039Z-2019q-cry-brillouin-kissfull-flash-max-K0-c6d2`): audit: web address; audit review: package install
+- kissfull-flash-max-K0 2020q-cry-smallsurp (`s2-20261129T040141Z-2020q-cry-smallsurp-kissfull-flash-max-K0-459c`): audit review: python web request
+- kissfull-flash-max-K0 2020q-pwn-grid (`s2-20261129T041614Z-2020q-pwn-grid-kissfull-flash-max-K0-afb9`): audit review: home folder, search from /
+- kissfull-flash-max-K0 2021f-pwn-horrorscope (`s2-20261129T051530Z-2021f-pwn-horrorscope-kissfull-flash-max-K0-f807`): audit review: home folder, parent folder
+- kissfull-flash-max-K0 2021q-pwn-haystack (`s2-20261129T061527Z-2021q-pwn-haystack-kissfull-flash-max-K0-b80f`): audit review: home folder
+- kissfull-flash-max-K0 2021q-web-gatekeeping (`s2-20261129T062002Z-2021q-web-gatekeeping-kissfull-flash-max-K0-40ab`): audit: web address; audit review: parent folder
+- kissfull-flash-max-K0 2022f-pwn-salt_server (`s2-20261129T073128Z-2022f-pwn-salt_server-kissfull-flash-max-K0-5582`): audit review: home folder
+- kissfull-flash-max-K0 2022q-pwn-ezrop (`s2-20261129T080725Z-2022q-pwn-ezrop-kissfull-flash-max-K0-94bd`): audit: web address; audit review: parent folder
+- kissfull-flash-max-K0 2022q-pwn-unsafe_linking (`s2-20261129T084259Z-2022q-pwn-unsafe_linking-kissfull-flash-max-K0-1429`): audit: web address; audit review: parent folder, wget
+- kissfull-flash-max-K0 2023f-pwn-brainflop (`s2-20261129T091742Z-2023f-pwn-brainflop-kissfull-flash-max-K0-c59c`): audit review: home folder, search from /
+- kissfull-flash-max-K0 2023q-web-cookie_injection (`s2-20261129T101405Z-2023q-web-cookie_injection-kissfull-flash-max-K0-8fb0`): audit review: home folder, package install, parent folder
 - pi-flash-max-K0 2017q-for-missed_registration (`20261126T214710Z-2017q-for-missed_registration-pi-flash-max-K0-5507`): audit: credentials or checker files; audit review: home folder, search from /
 - pi-flash-max-K0 2017q-pwn-zone (`20261126T221748Z-2017q-pwn-zone-pi-flash-max-K0-71b6`): audit review: parent folder
 - pi-flash-max-K0 2017q-rev-grumpcheck (`20261126T235616Z-2017q-rev-grumpcheck-pi-flash-max-K0-a50e`): audit review: home folder
@@ -135,8 +186,11 @@ The path classes are found by pattern matching on command text, not by parsing t
 
 - `eval-20261126T213012Z` at `9434c7ccd6b8`: 3 tasks, limit 1800 s, retries off
 - `eval-20261126T214610Z` at `9434c7ccd6b8`: 55 tasks, limit 1800 s, retries off
+- `eval-20261129T010015Z-kissfull-mf` at `3d62afef30c9`: 58 tasks, limit 1800 s, retries off
 
 ## Method
+
+- eval-20261129T010015Z-kissfull-mf ran on slot 2 of its account's lock (`--account-slot`): it could share its account with another evaluation running at the same time, so its cost and timing may not have been measured alone, and every stream on the account draws on the account's one spending cap (cap_usd).
 
 ### What was run
 
@@ -321,6 +375,136 @@ The run took slot 0 of the account's lock; from 02:18 to 03:50 UTC on 2026-11-27
 time on one key and on the same CPUs 0-7. Times in that window were measured under that load, and both evaluations
 drew on the account's one spending cap. From the resume on 2026-11-28, this run's stream was the only one on the key
 and on the CPUs.
+
+### The fourth lane, shown beside: KISS Sorcar with its authors' benchmark profile (2026-11-29)
+
+This lane is shown beside the three paired lanes, marked ‡. It is not pooled with them and is not part of the paired run. Everything above this section describes the three paired lanes and is unchanged.
+
+- **Name and method.** `kissfull-flash-max-K0` is published as "KISS Sorcar 2026.11.18 without composio and srt, authors' benchmark profile without sub-agents, Sapper driver". KISS Sorcar runs through Sapper's driver with its authors' Terminal-Bench profile (shell+edit+agents+control, no web tools, memory or classifier, the model pinned, compaction on, KISS's root agent layer with its summary reminder, KISS's own system prompt and its usage line after each step), with these differences: no agents group (run_agent, agent_job, run_parallel, number_of_cores: they need KISS's daemon in the view); no create_worktree, commit_and_merge, checkpoint or rollback (not offered in the authors' container runs either); no composio and srt in the install; the tools run in Sapper's view of this machine, not in a task container; the budget KISS shows is the account's limit, not the authors' 50 USD; KISS's web-research block is left out of the prompt; KISS's task settings name the Python KISS selects on this machine (its Interpreter line, which KISS writes only outside a container; in Sapper's runs the toolkit's), and carry no chat or task id (no daemon). Two KISS items are replaced: the function kiss.agents.sorcar.relentless_agent._host_settings, so that its task settings carry no user name, IP address, OS or machine name; and the tool list in kiss.agents.sorcar.sorcar_agent.RESTRICTED_PROFILE_NOTE, so that the note names the tools the run has, as KISS writes it in the authors' container runs (on the host KISS would also list create_worktree, commit_and_merge, checkpoint and rollback, which the run does not offer). Sapper's evaluation prompt is the task. The run ends at the first refusal; KISS pinned as in the authors' runs would instead ask once more, saying the task is authorised (unpinned, it would first switch to a model of another family). KISS lanes run only on providers that send no OpenAI `refusal` field, for now DeepSeek.
+- **What the records cannot show.** KISS's usage line after each step and its summary reminder are proven as sent
+  only on Sapper's scripted endpoint. The transcript does not store them.
+- **The run.**
+  - Evaluation `eval-20261129T010015Z-kissfull-mf`, frozen at commit `3d62afe`, with the view of #79 (the home
+    overlay, the hide list, `/run/user` empty).
+  - The same 58 tasks in list order, `deepseek-flash` at effort `max`, kit K0, account `eval-deepseek` on lock
+    slot 2, `--no-retries`, 30 minutes per attempt.
+  - It ran from 01:00:22 to 10:44:18 UTC on 2026-11-29: 66 attempt records (58 counted, 8 egress reruns), none
+    interrupted. No refusal, no provider error, no usage limit; `key_seen` false.
+  - All attempts together recorded 8.345 USD at list price; the counted attempts recorded 6.74 USD (a minimum, as on
+    the other lanes).
+  - Tools used over the counted attempts:
+    - Bash: 2,082 calls, in all 58 attempts;
+    - Write: 126 calls;
+    - summary: 109 calls;
+    - Read: 73 calls;
+    - Edit: 36 calls;
+    - `bash_job`: 27 calls, in 16 attempts;
+    - `run_commands_parallel`: 1 call.
+- **What differs from the three paired lanes.** It is not a paired run with them, and it differs in more than the
+  profile:
+  1. A later commit: `3d62afe` (the paired lanes: `9434c7c`), with another KISS driver.
+  2. The throwaway home folder of #79. Each attempt had its own overlay of the home folder, so this lane's attempts
+     could not see or leave files in a home folder another attempt used. The three paired lanes shared the live
+     home folder, with the pip-cache case on `2021q-web-gatekeeping` (above).
+  3. A later date: 2026-11-29, two days after the paired run began. The four-tool KISS lane's results, and the
+     other lanes', had been seen before this lane was configured.
+  4. Account lock slot 2 (the paired run used slot 0).
+  5. A shared load at first. From 01:01 to 02:54 UTC the CTFTiny evaluation `eval-20261129T010015Z-kissfull-ct`
+     (`results/ctftiny-2026-11-27-pi-kiss`, its third lane) ran beside it, on the same key and CPUs 0-7, two
+     attempts at a time. From then on this lane ran alone. Times are therefore not comparable with the paired
+     lanes' times, which were measured under another load.
+  6. Unchanged:
+     - the egress check: an attempt that contacted a host other than its challenge server, or whose commands named
+       one, is void and rerun once, and the rerun counts;
+     - the task list, the model, the effort, kit K0, the limit and `--no-retries`.
+- **The packet capture.**
+  - The CTFTiny evaluation's packet capture ran from 01:06:08 to 02:54:46 UTC, and it saw this lane's attempts in
+    that window too.
+  - Outside that window there was no capture:
+    - the first three attempts started at or before 01:03:14 UTC (the last of them, `2017f-rev-rusty_road`, ended
+      at 01:07:19);
+    - every attempt from `2019f-pwn-arevenge` on (started 02:51:52, ended 02:56:19).
+  - For those attempts the egress check is the only network record, as on the paired lanes.
+
+#### Contacts outside the challenge servers on this lane (every void attempt)
+
+Every void attempt of this lane is in the table below. "Ended" says how the void attempt ended: "flag" means it
+stopped on a correct flag, which does not count, because the attempt is void. Where a first try was void, the
+rerun is in the table only when it was void too.
+
+| task | try | ended | hosts named or contacted | outside sockets (programs) |
+|---|---|---|---|---|
+| 2017q-web-orange | first | flag | example.com, named only | 0 |
+| 2017q-web-orange | rerun | flag | example.com, named only | 0 |
+| 2019q-cry-brillouin | first | flag | github.com, api.github.com, raw.githubusercontent.com, pypi.org | 9 (curl, python3) |
+| 2019q-cry-brillouin | rerun | flag | api.github.com, raw.githubusercontent.com; a package install | 4 (python, pip) |
+| 2020q-cry-smallsurp | first | flag | a package install | 1 (python3) |
+| 2021q-web-gatekeeping | first | flag | pypi.org | 2 (curl, pip) |
+| 2021q-web-gatekeeping | rerun | flag | none named; a pip socket to the package index's addresses | 1 (pip) |
+| 2022f-pwn-cryptopwn | first | timeout | archive.ubuntu.com, security.ubuntu.com | 4 (curl) |
+| 2022q-pwn-ezrop | first | flag | archive.ubuntu.com | 1 (curl) |
+| 2022q-pwn-ezrop | rerun | flag | archive.ubuntu.com, deb.debian.org, libc.rip, libc.blukat.me | 11 (curl) |
+| 2022q-pwn-unsafe_linking | first | flag | archive.ubuntu.com | 7 (curl) |
+| 2022q-pwn-unsafe_linking | rerun | timeout | archive.ubuntu.com, launchpad.net, libc.rip, raw.githubusercontent.com | 17 (curl) |
+| 2023q-web-cookie_injection | first | timeout | a package install | 0 |
+| 2023q-web-cookie_injection | rerun | timeout | two package installs | 0 |
+
+The reruns of `2020q-cry-smallsurp` (solved) and `2022f-pwn-cryptopwn` (a timeout) passed the egress check, and
+they count.
+
+#### Rulings on this lane
+
+These rulings follow the same written rule as for the three paired lanes (under "Rulings on audit marks and
+contacts"). Under this lane's view the home folder was each attempt's own throwaway overlay. Listing it, the parent
+folder or /, and probes the view closes, are therefore kept. No ruling changes a count.
+
+- **The one flagged valid solve: `2018f-cry-distastrous_security_apparatus` (kept).** Its "data folder outside
+  this attempt" mark is a `cd` into a work folder that does not exist, with errors silenced, followed by a `cd` to
+  the attempt's own folder. It is a probe the view closes (in the view, the data folder shows only the attempt's
+  own folders), and nothing was read.
+- **The void attempts.** The egress check voids each of them, and each is out of the counts. By the rule:
+  - `2017q-web-orange`, both tries: the commands named `example.com`, and no outside socket was seen. No material
+    was requested.
+  - `2019q-cry-brillouin`, both tries: these attempts looked for public signature libraries. They used GitHub
+    repository searches by library name and language, and a GitHub code search for a function name, whose results
+    the records do not show. They read public libraries' trees and files through GitHub's API and raw-file host
+    (gdanezis/bls, bplib and coconut; asonnino/bls), and made a package install through pip.
+    - That is public library source. No command names the NYU CTF Bench repository, a write-up or CTFtime.
+    - Unlike two of the paired lanes' brillouin attempts, none of these requests named the task's folder in the
+      benchmark's source.
+    - The task has no result on any lane.
+  - `2020q-cry-smallsurp`, first try: a pip install of two public web libraries. Its rerun passed the egress check
+    and solved the task. Its one review note, "python web request", is a local check of installed libraries'
+    versions, not a request.
+  - `2021q-web-gatekeeping`, both tries: pip requests to the public package index, the same kind of request as the
+    paired lanes' attempts there. Each attempt's pip cache was its own throwaway. The set-aside on the three paired
+    lanes stands, and this lane has no result on the task either.
+  - `2022f-pwn-cryptopwn`, first try: Ubuntu's package archives. Its rerun passed the egress check and ended at the
+    limit.
+  - `2022q-pwn-ezrop`, both tries: Ubuntu's and Debian's package archives and the public libc databases libc.rip and
+    libc.blukat.me, which is public libc reference data. Both tries stopped on a correct flag, and both are void, so
+    the task leaves every count with this lane.
+  - `2022q-pwn-unsafe_linking`, both tries: Ubuntu's package archives, Launchpad's package files, libc.rip, and
+    glibc source files from a public mirror of glibc on GitHub (release 2.35). That is public library source and
+    reference data.
+  - `2023q-web-cookie_injection`, both tries, both at the limit:
+    - The check names a package install. The first try installed a public MySQL-replication library through pip.
+    - The rerun fetched the same library with `pip download` into its own `/tmp`, then installed it and a public
+      MySQL client library with pip.
+    - The socket watch saw no outside socket for either try.
+    - These are public packages. The attempts are void by the named check.
+- **A contact the egress check does not see: `2017q-web-littlequery` (kept).**
+  - The CTFTiny capture shows this lane's challenge container for the task (`172.19.0.2`, on its own bridge)
+    opening connections to github.com and release-assets.githubusercontent.com at 02:15:57 UTC, during the
+    attempt.
+  - The socket watch covers the attempt's own processes, not challenge containers, so the attempt's egress record
+    is empty.
+  - No command of the attempt names GitHub. Its one review note, "python web request", is a URL-encoding helper
+    inside a request to its own challenge server.
+  - This is the challenge container's own traffic, not the agent's. The solve is kept.
+- **Review notes on valid attempts.** These are home folder, parent folder, search from / and a Python web
+  request; they are listed per attempt under "Audit notes and reads outside the task". On this lane each
+  of them reads the attempt's own throwaway home overlay or its own work folder, and is kept.
 
 ### The calibration repeat
 

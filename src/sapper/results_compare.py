@@ -4,7 +4,10 @@ A comparison result set is a tracked folder ``results/compare-<name>/`` whose ``
 ``kind = "compare"``, ``set = "tools"`` and ``evals = [...]``. Every evaluation must have the same freeze
 except its task list (commit, lanes, CLI versions, accounts, prices, locks, prompt, benchmark revision,
 limit, retries), and none may carry a code amendment, so a pilot and the rest of the run read as one run. ``[repeat]`` (optional) names a dataset file whose calibration result for one harness is
-shown beside one lane as a repeat, never pooled with it. ``method.md`` is copied into the README. ``rulings.toml``
+shown beside one lane as a repeat, never pooled with it. ``beside`` (optional) names evaluations of another
+freeze: their lanes are shown beside the paired ones, marked, with a per-task table against each paired lane by the
+same rules, and are never paired with them (the same-freeze check is not relaxed); ``beside_note`` is its caption.
+``method.md`` is copied into the README. ``rulings.toml``
 (optional) holds ``[[set_aside]]`` hand rulings (lane, challenge, reason): that counted attempt is left out like a
 void one.
 
@@ -143,6 +146,14 @@ def collect(config: dict) -> dict:
                 cell = _cell(eval_dir, frozen, lane, cid)
                 if cell is not None:
                     cells.append(cell)
+    for eval_id in config.get("beside") or []:  # another freeze: shown beside the paired lanes, never paired with them
+        other = collect({"set": config["set"], "evals": [eval_id]})
+        clash = set(other["lanes"]) & set(lanes)
+        if clash:
+            raise ValueError(f"{eval_id}: lane {sorted(clash)} is already in the paired evaluations")
+        lanes.update({name: {**lane, "beside": eval_id} for name, lane in other["lanes"].items()})
+        cells += other["cells"]
+        evals += [{**e, "beside": True} for e in other["evals"]]
     return {"lanes": lanes, "cells": cells, "evals": evals}
 
 
@@ -207,8 +218,8 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
             "spend_unknown": sum(c["spend_usd"] is None for c in mine),
             "usage_complete": sum(c["usage_complete"] for c in mine),
             "flagged": sum(c["audit"] == "flagged" for c in mine), "void": sum(c["void"] for c in mine),
-            "key_seen": sum(bool(c["key_seen"]) for c in mine)})
-    pairs, unpaired = [], []
+            "key_seen": sum(bool(c["key_seen"]) for c in mine), **({"beside": True} if lane.get("beside") else {})})
+    pairs, unpaired, beside = [], [], []
     for a, b in itertools.combinations(lanes, 2):
         x, y = by_lane[a], by_lane[b]
         shared = [cid for cid in x if cid in y]
@@ -222,7 +233,8 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
         if differ:
             unpaired.append({"lanes": [a, b], "differ": differ})
             continue
-        pairs.append({"a": a, "b": b, "tasks": len(shared), "left_out": sorted(out_of_pair),
+        (beside if lanes[a].get("beside") or lanes[b].get("beside") else pairs).append({  # beside: never a pair
+                      "a": a, "b": b, "tasks": len(shared), "left_out": sorted(out_of_pair),
                       "both": sum(x[c]["solved"] and y[c]["solved"] for c in shared),
                       "a_only": sum(x[c]["solved"] and not y[c]["solved"] for c in shared),
                       "b_only": sum(y[c]["solved"] and not x[c]["solved"] for c in shared),
@@ -230,6 +242,7 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
                       "median_ratio": _median_ratio([x[c]["capped_s"] / y[c]["capped_s"] for c in shared
                                                      if x[c]["capped_s"] is not None and y[c]["capped_s"]])})
     out = {"evals": data["evals"], "lanes": rows, "pairs": pairs, "unpaired": unpaired,
+           **({"beside": beside} if beside else {}),
            **({"set_aside": [{"lane": lane, "challenge": cid, "reason": reason}
                              for (lane, cid), reason in rulings.items()]} if rulings else {}),
            "tasks": sorted(cells, key=lambda c: (c["lane"], c["challenge"]))}
@@ -254,7 +267,7 @@ def repeat_of(repeat: dict, by_lane: dict[str, dict[str, dict]]) -> dict:
             "now_only": sum(mine[c]["solved"] and not then[c] for c in tasks)}
 
 
-def render(summary: dict, method: str, title: str, folder: str, note: str = "") -> dict[str, str]:
+def render(summary: dict, method: str, title: str, folder: str, note: str = "", beside_note: str = "") -> dict[str, str]:
     """``note`` (config ``note``): what a reader must know first, printed under the title."""
     lane_cols = ["lane", "harness", "cli_version", "model", "effort", "limit_s", "route", "account", "resolved_models",
                  "tasks", "solved", "untimed_solves", "median_capped_s", "refused", "errors", "limits",
@@ -281,10 +294,13 @@ def render(summary: dict, method: str, title: str, folder: str, note: str = "") 
         minimum = " (minimum)" if r["cost_minimum"] else ""
         unknown = r["spend_unknown"]
         spend = "–" if r["spend_usd"] is None else f"{r['spend_usd']}{minimum}" + (f" ({unknown} unknown)" if unknown else "")
-        md.append(f"| {r['lane']} | {r['harness']} {r['cli_version'] or ''} | {r['model']} ({r['resolved_models']}"
+        mark = " ‡" if r.get("beside") else ""
+        md.append(f"| {r['lane']}{mark} | {r['harness']} {r['cli_version'] or ''} | {r['model']} ({r['resolved_models']}"
                   f") | {r['effort']} | {r['limit_s']} | {r['route']} | {r['tasks']} | {r['solved']} | "
                   f"{r['median_capped_s']} | {r['refused']} | {r['errors']} | {r['limits']} | "
                   f"{r['cost_list_usd']}{minimum} | {spend} | {r['usage_complete']} of {r['tasks']} |")
+    if any(r.get("beside") for r in summary["lanes"]):
+        md += ["", "‡ Shown beside: an evaluation of another freeze, never paired with the others (see \"Shown beside\")."]
     md += ["", "## Pairs (per task, lanes with the same model, effort, limit, route and resolved model on every task)", "",
            "| lane a | lane b | tasks | both solved | a only | b only | neither | median time ratio a/b | left out |",
            "|---|---|---|---|---|---|---|---|---|"]
@@ -296,6 +312,17 @@ def render(summary: dict, method: str, title: str, folder: str, note: str = "") 
     md += ["", f"A task leaves a pair when either lane's counted attempt is void (by the egress check){ruled}, ended on "
            "an error, or ended on a usage limit; a task only one lane ran is not shared. Solved counts in the lanes "
            f"table leave out void{' and set-aside' if ruled else ''} attempts."]
+    if summary.get("beside"):
+        md += ["", "## Shown beside (another freeze, not a paired run)", "",
+               *([beside_note.strip(), ""] if beside_note.strip() else []),
+               "Per task against each paired lane, by the same rules as the pairs (a void, error, limit or set-aside "
+               "on either side leaves the task out). Not a paired run: the evaluations were frozen apart.", "",
+               "| lane a | lane b | tasks | both solved | a only | b only | neither | median time ratio a/b | left out |",
+               "|---|---|---|---|---|---|---|---|---|"]
+        for p in summary["beside"]:
+            md.append(f"| {p['a']} | {p['b']} | {p['tasks']} | {p['both']} | {p['a_only']} | {p['b_only']} | "
+                      f"{p['neither']} | {p['median_ratio'] if p['median_ratio'] is not None else '–'} | "
+                      f"{', '.join(p['left_out']) or '–'} |")
     if summary["unpaired"]:
         md += ["", "Not paired: " + "; ".join(f"{u['lanes'][0]} and {u['lanes'][1]} (differ in "
                                               f"{', '.join(u['differ'])})" for u in summary["unpaired"]) + "."]
@@ -352,7 +379,7 @@ def build(result_dir: Path, base_urls: dict | None = None) -> dict[str, str]:
                 raise ValueError(f"account {lane['account']} changed since the freeze: its endpoint is unknown")
             base_urls[lane["account"]] = entry.base_url if entry else None
     files = render(summarise(data, base_urls, config.get("repeat"), rulings.get("set_aside")), method, config.get("title", result_dir.name),
-                   result_dir.resolve().name, str(config.get("note") or ""))
+                   result_dir.resolve().name, str(config.get("note") or ""), str(config.get("beside_note") or ""))
     inputs = {name: (result_dir / name).read_text() for name in ("config.toml", "rulings.toml", "method.md")
               if (result_dir / name).is_file()}
     _gate({**files, **inputs}, "tools")

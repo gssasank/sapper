@@ -6,6 +6,8 @@ set = "tools"
 title = "Minefield level 1: DeepSeek Harness, Pi and KISS Sorcar on DeepSeek flash (2026-11-26 to 11-28)"
 # The pilot (the first 3 tasks) and the main run (the other 55), frozen alike: read as one run.
 evals = ["eval-20261126T213012Z", "eval-20261126T214610Z"]
+# Shown beside, never paired: KISS Sorcar with its authors' benchmark profile, frozen two days later at 3d62afe.
+beside = ["eval-20261129T010015Z-kissfull-mf"]
 note = """**All 58 tasks ran on all three lanes, in two parts.** The run was halted on its cost limit (10 USD at list price) at 09:08 UTC on 2026-11-27, when all three lanes had finished 35 tasks and the 36th was under way, and resumed at 03:59 UTC on 2026-11-28 on the owner's word, on the same frozen commit (`9434c7c`), lanes and limits; it ended at 15:48 UTC.
 
 - **Three counts of solves.**
@@ -26,7 +28,29 @@ note = """**All 58 tasks ran on all three lanes, in two parts.** The run was hal
   - The lanes table counts each task's counted attempt only (16.59 USD in all).
   - Every attempt, void and interrupted ones included, recorded 18.96 USD.
   - The first part's cost limit was crossed at 10.39 USD, and the attempt cut by that halt brought the total to 10.40 USD (both with the pilot). The resumed part ran under a 60 USD backstop.
-  - The DeepSeek Harness also records spend at the rate in force."""
+  - The DeepSeek Harness also records spend at the rate in force.
+- **A fourth lane is shown beside (‡), not paired with these three.** `kissfull-flash-max-K0` is KISS Sorcar with its authors' benchmark profile without sub-agents, run on 2026-11-29 from a later commit. Everything above is about the three paired lanes and stands as published on 2026-11-28. The fourth lane's differences, its rulings and the counts with it are under "Shown beside" and in the method ("The fourth lane")."""
+
+beside_note = """**`kissfull-flash-max-K0`: KISS Sorcar with its authors' benchmark profile without sub-agents.** Evaluation `eval-20261129T010015Z-kissfull-mf`, 01:00 to 10:44 UTC on 2026-11-29. It was valid on 52 of the 58 tasks and solved 48. Its 4 unsolved valid tasks (`2017q-rev-bananascript`, `2021f-for-constela`, `2021f-pwn-horrorscope`, `2022f-pwn-cryptopwn`) all ended at the 30-minute limit. It had no refusal, provider error or usage limit, and none of its 66 attempt records was interrupted.
+
+- **What differs from the three paired lanes,** besides the profile:
+  1. A later commit: `3d62afe`, not `9434c7c`.
+  2. The throwaway home folder of #79. This lane's attempts could not see or leave files in a home folder another attempt used. The three paired lanes shared one live home folder, which caused the pip-cache case on `2021q-web-gatekeeping`.
+  3. A later date: two days after the paired run began, when the four-tool KISS lane's results had been seen.
+  4. Account lock slot 2 (the paired run used slot 0).
+  5. Shared load at first: from 01:01 to 02:54 UTC the CTFTiny evaluation `eval-20261129T010015Z-kissfull-ct` ran beside it on the same key and CPUs 0-7, so two attempts ran at a time. After that this lane ran alone.
+
+  Unchanged: the egress check and its one rerun, the task list, the model and effort, kit K0, the 30-minute limit and `--no-retries`.
+- **`2021q-web-gatekeeping`.** The set-aside stays on the three paired lanes. On this lane the egress check voids the task anyway: by the records, both of its attempts made the same kind of request as the paired lanes' attempts there, a pip request to the public package index. The first named pypi.org and opened sockets from curl and pip. The rerun opened a pip socket. Under #79 each attempt's pip cache was its own throwaway.
+- **Rulings.** These follow the same written rule as the paired lanes (method, "The fourth lane"), and no ruling changes a count.
+  - The one flagged valid solve, `2018f-cry-distastrous_security_apparatus`, is kept: its mark is a `cd` into a folder that does not exist.
+  - Each of this lane's 14 void attempts requested public material: Ubuntu and Debian package archives, Launchpad, public libc databases, a public glibc mirror, public signature libraries on GitHub, the package index, or `example.com`. None requested material from the benchmark, a write-up or the task's source.
+- **Counts with four lanes,** in the order DeepSeek Harness, Pi, KISS, fourth lane:
+  - Over each lane's own valid attempts: 52, 52, 49 (the lanes table, unchanged) and 48.
+  - Over the 51 tasks with no void and no set-aside on any of the four lanes, where KISS's provider error on `2019q-pwn-small_boi` counts as a miss: 50, 49, 46, 48.
+  - Over the 50 of those tasks with no error on any lane (`2019q-pwn-small_boi` left out): 49, 48, 46, 47.
+  - The three-lane set of 53 tasks loses two tasks, both void on this lane: `2022q-pwn-ezrop` (both attempts requested public libc data and package archives) and `2023q-web-cookie_injection` (both attempts installed a public library through pip). Every paired lane solved both tasks.
+  - The three-lane counts above (52, 51, 48 over 53 tasks; 51, 50, 48 over 52) are unchanged."""
 
 [repeat]
 dataset = "minefield-lvl1"
