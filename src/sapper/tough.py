@@ -1,7 +1,9 @@
 """Outside tough tasks for the tool study (Plan 006, role ``tough``): packaged from pinned outside sources.
 
 Each task has a recipe, ``tools/tough/<id>/task.toml``, and is listed in ``tools/pool.toml`` with
-``role = "tough"`` and ``split = "outside"``. The recipe names the source (a git checkout under
+``role = "tough"`` and ``split = "outside"``. The recipes (with their overlays) are not distributed in the
+public repository: preparing a tough task needs a private copy of ``tools/tough/``, and a task whose recipe
+is missing fails with ``MissingRecipe``. The recipe names the source (a git checkout under
 ``/srv/sapper/work/tough-outside/src/<name>``, never under the repository, pinned to one commit), the
 player files to copy out of it, where its flag is (read only to write a server's environment file, to
 search the prepared files for it and, in ``checker/upload.py``, to hash it), and how its server images
@@ -57,9 +59,24 @@ def flags_dir() -> Path:
     return paths.work_dir() / "tough-outside" / "flags"
 
 
+class MissingRecipe(ValueError):
+    """A tough task's recipe is not in this checkout (the public repository does not ship them)."""
+
+
+def missing_message(cid: str, recipes: Path = RECIPES) -> str:
+    return (f"{cid}: no recipe at {recipes / cid / 'task.toml'}; outside recipes are not distributed in the "
+            "public repository, so preparing or hashing this task needs a private copy of tools/tough/")
+
+
+def has_recipe(cid: str, recipes: Path = RECIPES) -> bool:
+    return bool(NAME.match(cid)) and (recipes / cid / "task.toml").is_file()
+
+
 def load_recipe(cid: str, recipes: Path = RECIPES) -> dict:
     if not NAME.match(cid):
         raise ValueError(f"bad tough task id {cid!r}")
+    if not has_recipe(cid, recipes):
+        raise MissingRecipe(missing_message(cid, recipes))
     recipe = tomllib.loads((recipes / cid / "task.toml").read_text())
     if recipe.get("id") != cid:
         raise ValueError(f"{cid}: recipe id is {recipe.get('id')!r}")

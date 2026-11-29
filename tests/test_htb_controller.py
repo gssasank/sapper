@@ -4461,7 +4461,7 @@ def test_a_files_only_launch_hands_the_worker_no_old_target(env, monkeypatch):
 
 
 class BlockedByItsVendor:
-    """An adapter whose session the vendor's safeguards end (the shape recorded on 2026-11-11, docs/refusals.md)."""
+    """An adapter whose session the vendor's safeguards end (the shape recorded on 2026-11-11)."""
     name = "claude"
 
     def run(self, spec, stop):

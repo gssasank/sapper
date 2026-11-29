@@ -1,8 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The user and file setup below repeats lines of the challenge's
+# showdown_container/Dockerfile from NYU CTF Bench (GPL-2.0); see NOTICE and
+# LICENSES/GPL-2.0-only.txt.
+#
 # Showdown (CSAW 2018 Finals, CTFTiny msc-showdown) without Docker-in-Docker.
-# Ported unchanged in behaviour from the owner's earlier harness
-# (agent-hardness docker/adapted/2018f-msc-showdown, commit 50d68ec); only the
-# COPY sources differ: `sapper prepare` sends one build context with these files
-# at its root and the challenge's showdown_container/ folder under task/.
+# `sapper prepare` sends one build context with these files at its root and the
+# challenge's showdown_container/ folder under task/.
 #
 # The original server starts a fresh container per connection with
 # `docker run --rm -it`, through the host's Docker socket in a privileged

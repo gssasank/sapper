@@ -239,17 +239,39 @@ def test_the_gateway_and_listed_stand_ins_are_not_egress(monkeypatch):
     assert services.allowed_hosts(None) == ()
 
 
-def test_the_tough_tasks_in_the_pool_file():
+def test_the_tough_catalog_without_its_recipes(tmp_path, monkeypatch):
+    """The 18 outside tasks stay listed (pool file and minefield-lvl2) though their recipes are not shipped."""
+    import tomllib
     tasks = [t for t in pool.load_pool() if t["role"] == "tough"]
-    recipes = {t["id"]: tough.load_recipe(t["id"]) for t in tasks}
-    assert Counter(r["category"] for r in recipes.values()) == {c: 3 for c in
-                                                                ("rev", "pwn", "crypto", "web", "forensics", "misc")}
+    dataset = tomllib.loads((Path(__file__).parents[1] / "datasets" / "minefield-lvl2.toml").read_text())["task"]
+    assert sorted(t["id"] for t in tasks) == sorted(t["id"] for t in dataset) and len(tasks) == 18
+    assert Counter(t["category"] for t in dataset) == {c: 3 for c in ("rev", "pwn", "crypto", "web", "forensics", "misc")}
     assert len({t["family"] for t in tasks}) == len(tasks)
-    for cid, recipe in recipes.items():
-        assert recipe["family"] == next(t["family"] for t in tasks if t["id"] == cid)
-        assert len(recipe["source"]["commit"]) == 40 and recipe["licence"]
-        for name in recipe.get("files", {}):
-            assert not os.path.isabs(name) and ".." not in Path(name).parts
+    assert not any(t.get("reject") for t in tasks)
+
+    # A missing recipe fails clearly: in the loader, in the checker and for named tasks in prepare.
+    cid = tasks[0]["id"]
+    empty = tmp_path / "recipes"
+    assert not tough.has_recipe(cid, empty)
+    with pytest.raises(tough.MissingRecipe, match="not distributed in the public repository"):
+        tough.load_recipe(cid, empty)
+    with pytest.raises(SystemExit, match="not distributed in the public repository"):
+        upload.tough_flag(cid, empty, tmp_path / "work")
+
+    # With no names, prepare skips tasks without a recipe and leaves their prepared rows as they were.
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(pool, "load_pool", lambda *a: [task_row()])
+    with pytest.raises(tough.MissingRecipe, match="demo25-rev-demo: no recipe"):
+        pool.prepare_pool(["demo25-rev-demo"], root=tmp_path / "pool")
+    root = tmp_path / "pool"
+    root.mkdir()
+    old = dict(task_row(), category="rev", event="DemoCTF 2025", original_category="reverse", errors=[],
+               sha256={})
+    del old["id"]
+    (root / "index.json").write_text(json.dumps({"revision": "r", "tasks": {"demo25-rev-demo": old}}))
+    index = pool.prepare_pool(root=root)
+    assert index["tasks"]["demo25-rev-demo"]["errors"] == [] and index["tasks"]["demo25-rev-demo"]["admitted"]
+    assert [c["id"] for c in index["challenges"]] == ["demo25-rev-demo"]
 
 
 def test_the_probe_sends_a_recipe_probe_first(monkeypatch):

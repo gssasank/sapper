@@ -26,7 +26,8 @@ pool or an earlier extra (``tools/pool.toml`` order). A task with ``reject = "<r
 out from its listing alone and is never exported.
 
 Tough tasks (role ``tough``, split ``outside``) are hard tasks from outside sources (SekaiCTF, IrisCTF,
-DiceCTF, Google CTF, FCSC), packaged from a recipe in ``tools/tough/<id>/`` by ``sapper.tough``: images
+DiceCTF, Google CTF, FCSC), packaged from a recipe in ``tools/tough/<id>/`` by ``sapper.tough`` (recipes are
+not distributed in the public repository; with no names, tasks whose recipe is missing are skipped): images
 built here and pinned by ID, servers on an internal network. ``--stage DIR`` prepares into a staging
 folder (its own ``index.json``); ``--install-staged DIR`` copies staged tasks into the pool folder and
 merges their rows into its ``index.json``. They are checked like the others, plus a real HTTP request for
@@ -399,6 +400,14 @@ def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True, ro
         if unknown:
             raise ValueError(f"not in tools/pool.toml: {unknown}")
         tasks = [t for t in tasks if t["id"] in names]
+    from . import tough
+    unavailable = sorted(t["id"] for t in tasks if t["split"] == "outside" and not tough.has_recipe(t["id"]))
+    if unavailable and names:
+        raise tough.MissingRecipe("; ".join(tough.missing_message(cid) for cid in unavailable))
+    if unavailable:  # the public repository ships no outside recipes: leave their index rows as they are
+        print(f"skipped {len(unavailable)} outside task(s) with no recipe in tools/tough/ (not distributed in the "
+              "public repository; their rows in index.json are left unchanged)")
+        tasks = [t for t in tasks if t["id"] not in unavailable]
     root = root or paths.benchmarks_dir("tools")
     root.mkdir(parents=True, exist_ok=True)
     index_path = root / "index.json"
@@ -455,7 +464,6 @@ def prepare_pool(names: list[str] | None = None, *, pull_images: bool = True, ro
         finally:
             shutil.rmtree(staging, ignore_errors=True)
     for task in [t for t in tasks if t["split"] == "outside"]:
-        from . import tough
         row = {"category": None, "split": "outside", "role": task["role"], "family": task["family"],
                "tags": task.get("tags", []), "errors": []}
         try:

@@ -3,6 +3,14 @@ name = "sapper"
 version = "0.1.0"
 description = "Runs AI agents on CTF challenges, checks their flags and times them."
 requires-python = ">=3.13"
+license = "Apache-2.0 AND OFL-1.1 AND GPL-2.0-only"
+license-files = [
+    "LICENSE",
+    "NOTICE",
+    "LICENSES/GPL-2.0-only.txt",
+    "src/sapper/htb/static/fonts/OFL-Anton.txt",
+    "src/sapper/htb/static/fonts/OFL-GeistMono.txt",
+]
 dependencies = [
     "deepseek-harness-sdk==0.2.1rc2",
     "jsonschema==4.26.0",

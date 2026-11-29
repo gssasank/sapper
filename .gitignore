@@ -1,4 +1,4 @@
-# Agent instructions and skills (local-only, see AGENTS.md)
+# Agent instructions and skills (kept local, not in the repository)
 AGENTS.md
 CLAUDE.md
 CLAUDE.local.md
@@ -28,10 +28,10 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Run outputs. `runs` is a link to /srv/sapper/runs (see docs/layout.md).
+# Run outputs. `runs` is a link to /srv/sapper/runs.
 # Both forms are needed: `runs/` matches a folder, `runs` matches the link.
 runs/
 runs
 
-# Design, research and plans (local-only, see AGENTS.md)
+# Design, research and plans (kept local, not in the repository)
 docs/

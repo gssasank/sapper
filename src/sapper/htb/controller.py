@@ -285,7 +285,7 @@ DIGEST_FLAG = re.compile(r"[A-Za-z0-9_]{1,16}\{[^\s{}]{1,200}\}")  # any flag sh
 # Why an attempt failed, as a fixed word in ``attempt_ended`` and its event (Plan 013 A6); the raw text (an adapter's
 # error, a runner exception) stays in the attempt's own folder, never in events.jsonl or state.json.
 ERROR_CATEGORIES = ("provider_block", "usage_limit", "vendor_error", "worker_crash", "runner_error")
-# A vendor's safety system ending the session or a message (verified shapes, docs/refusals.md: "Opus 5.5's safeguards
+# A vendor's safety system ending the session or a message (verified shapes: "Opus 5.5's safeguards
 # flagged this session", "Mythos 5.2's safeguards flagged this message"); Plan 013 B2. Codex's shape is not recorded yet.
 PROVIDER_BLOCK_RE = re.compile(r"'s safeguards flagged this (?:session|message|request)\b")
 CRASH_RE = re.compile(r"\bexited with status\b|^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Interrupt): "
