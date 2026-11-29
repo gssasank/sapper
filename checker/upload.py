@@ -313,9 +313,13 @@ def tough_flag(cid: str, recipes: Path | None = None, work: Path | None = None) 
     recipes, work = recipes or TOUGH_RECIPES, work or TOUGH_WORK
     if not NAME_RE.match(cid):
         sys.exit(f"refusing: bad tough task id {cid!r}")
-    if not (recipes / cid / "task.toml").is_file():
+    try:
+        os.stat(recipes / cid / "task.toml")  # only a missing recipe is refused here; unreadable fails on reading
+    except (FileNotFoundError, NotADirectoryError):
         sys.exit(f"refusing: {cid}: no recipe at {recipes / cid / 'task.toml'}; outside recipes are not "
                  "distributed in the public repository, so hashing tough tasks needs a private copy of tools/tough/")
+    except OSError:
+        pass
     recipe = tomllib.loads((recipes / cid / "task.toml").read_text())
     spec, source = recipe["flag"], recipe["source"]
     if "sha256" in spec:
