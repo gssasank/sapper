@@ -466,12 +466,12 @@ def test_scoreboard_from_the_recorded_replies(tmp_path, monkeypatch):
             raise hc.HTBError("not asked")
 
     doc = scoreboard.build(store, Recorded(), None, 100.0, 180)
-    assert doc["ok"] and doc["error"] is None and doc["team_count"] == 12
+    assert doc["ok"] and doc["error"] is None and doc["team_count"] == 8
     assert doc["our_team"] == {"id": 100001, "name": "[AI] ai-agent-of-our-team"}
-    assert [t["rank"] for t in doc["teams"]] == list(range(1, 11))
-    assert doc["teams"][2]["id"] == 100001 and doc["teams"][2]["solves"] == 1
+    assert [t["rank"] for t in doc["teams"]] == list(range(1, 9))
+    assert doc["teams"][1]["id"] == 100001 and doc["teams"][1]["solves"] == 1
     assert [s["challenge_id"] for s in doc["solves"]] == ["sample-challenge"] * 3
-    assert doc["solves"][0]["team_id"] == 100001  # newest first
+    assert [s["team_id"] for s in doc["solves"]] == [100004, 100001, 100003]  # newest first
 
 
 def test_outcome_phases(stubs, tmp_path):
