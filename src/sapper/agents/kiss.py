@@ -70,17 +70,23 @@ METHOD = ("KISS Sorcar runs through Sapper's driver: tools Bash, Read, Edit, Wri
           "user message. KISS's own harness text stays: hints it appends to tool results, and a nudge to call a tool "
           "after a reply without one.")
 FULL_METHOD = ("KISS Sorcar runs through Sapper's driver with its authors' Terminal-Bench profile (shell+edit+agents+"
-               "control, no web tools, memory or classifier, the model pinned, compaction on) without the agents group "
-               "(run_agent, agent_job, run_parallel, number_of_cores: they need KISS's daemon in the view) and without "
-               "create_worktree, commit_and_merge, checkpoint and rollback (not offered in the authors' container "
-               "runs). Tools: Bash, bash_job, Read, run_commands_parallel, Edit, Write, summary, set_model (refused by "
-               "the pin) and finish. System prompt: KISS's own, without its web-research block and without the user, "
-               "IP address, OS and machine lines; Sapper's evaluation prompt is the task. Unlike the authors' runs, the "
-               "model gets no usage line (steps, context, budget) after each step, since KISS's plain I/O setting, which "
-               "Sapper turns on to keep the host lines out, drops that line too, and KISS's root agent layer (its summary reminder) is not "
-               "used: the driver calls KISS's Sorcar agent directly. The run ends at the first "
-               "refusal; KISS as shipped would switch to a model of another family, then ask once more saying the task "
-               "is authorised. KISS lanes run only on providers that send no OpenAI `refusal` field, for now DeepSeek.")
+               "control, no web tools, memory or classifier, the model pinned, compaction on, KISS's root agent layer "
+               "with its summary reminder, KISS's own system prompt and its usage line after each step), with these "
+               "differences: no agents group (run_agent, agent_job, run_parallel, number_of_cores: they need KISS's "
+               "daemon in the view); no create_worktree, commit_and_merge, checkpoint or rollback (not offered in the "
+               "authors' container runs either); no composio and srt in the install; the tools run in Sapper's view "
+               "of this machine, not in a task container; the budget KISS shows is the account's limit, not the "
+               "authors' 50 USD; KISS's web-research block is left out of the prompt; KISS's task settings name the Python KISS selects on "
+               "this machine (its Interpreter line, which KISS writes only outside a container; in Sapper's runs the "
+               "toolkit's), and carry no chat or task id (no daemon). Two KISS items are replaced: the function "
+               "kiss.agents.sorcar.relentless_agent._host_settings, so that its task settings carry no user name, IP "
+               "address, OS or machine name; and the tool list in kiss.agents.sorcar.sorcar_agent."
+               "RESTRICTED_PROFILE_NOTE, so that the note names the tools the run has, as KISS writes it in the "
+               "authors' container runs (on the host KISS would also list create_worktree, commit_and_merge, "
+               "checkpoint and rollback, which the run does not offer). Sapper's "
+               "evaluation prompt is the task. The run ends at the first "
+               "refusal; KISS pinned as in the authors' runs would instead ask once more, saying the task is "
+               "authorised (unpinned, it would first switch to a model of another family). KISS lanes run only on providers that send no OpenAI `refusal` field, for now DeepSeek.")
 PROFILES = {"stripped": (LABEL, METHOD), "full": (FULL_LABEL, FULL_METHOD)}  # the driver's profiles
 
 
@@ -171,6 +177,7 @@ class KissStream:
         self.finished_last = False              # a `finish` call ran and no request followed it: the model ended
         self.text: str | None = None            # the last reply's text
         self.finish_text: str | None = None     # what the model wrote in its last `finish` call
+        self.prompt_sent: str | None = None     # the hash of the system prompt as KISS sent it
         self.prose: str | None = None           # the last reply text that was not empty
         self.caught = 0                         # requests KISS's loops caught an error on (the summarizer's too)
         self.kiss_cost: float | None = None     # KISS's own figure for the run
@@ -189,6 +196,8 @@ class KissStream:
         elif kind == "request":
             self.resends += bool(ev.get("resend"))
             self.finished_last = False  # any request after a finish: the model's finish did not end the run
+        elif kind == "system_prompt_sent":
+            self.prompt_sent = self.prompt_sent or str(ev.get("sha256"))
         elif kind in ("caught_error", "sdk_retry"):
             self.caught += 1
         elif kind == "reply":
@@ -330,6 +339,10 @@ class KissAdapter:
         for field in ("driver_sha256", "system_prompt_sha256", "refusal_rule"):
             if start.get(field):
                 notes[field] = str(start[field])
+        if start.get("replaced"):
+            notes["replaced"] = json.dumps(start["replaced"])  # KISS items the driver replaced (left out when none)
+        if stream.prompt_sent:
+            notes["system_prompt_sha256"] = stream.prompt_sent  # as sent (for the full profile, KISS assembles it)
         if stream.kiss_cost is not None:
             notes["kiss_cost_usd"] = f"{stream.kiss_cost:.6f}"  # KISS's own figure, kept as a note
         reason = end.get("reason")

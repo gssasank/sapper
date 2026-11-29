@@ -6,6 +6,7 @@ Acceptance items of the plan are named on each test."""
 
 import hashlib
 import json
+import re
 import os
 import shutil
 import tempfile
@@ -703,6 +704,32 @@ def test_the_hidden_paths_and_the_environment(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- the authors' profile without sub-agents (agent kissfull)
 
+@pytest.fixture
+def plain_data(data_dir, monkeypatch):
+    """The data folder copied to a path that holds no user name, so a search for it in what was sent means something."""
+    root = Path(tempfile.mkdtemp(prefix="kissfull-data-", dir="/tmp"))
+    shutil.copytree(data_dir, root, dirs_exist_ok=True)
+    monkeypatch.setenv("SAPPER_DATA_DIR", str(root))
+    yield root
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def host_values() -> list[str]:
+    """The user name, the IP address of the default route, the kernel string and the host name of this machine."""
+    import getpass
+    import platform
+    import socket
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))  # no packet is sent: this only picks the route's own address
+        address = probe.getsockname()[0]
+    except OSError:
+        address = None
+    finally:
+        probe.close()
+    return [v for v in (getpass.getuser(), address, platform.release(), platform.node()) if v]
+
+
 FULL_TOOLS = {"finish", "Bash", "bash_job", "Read", "run_commands_parallel", "Edit", "Write", "summary", "set_model"}
 
 
@@ -711,7 +738,7 @@ def call(name, **arguments):
 
 
 @needs_kiss
-def test_the_full_profile_offers_the_authors_tools_and_kiss_s_own_prompt(data_dir, account_for, stand_ins):
+def test_the_full_profile_offers_the_authors_tools_and_kiss_s_own_prompt(plain_data, account_for, stand_ins):
     script = [bash("echo started", background=True), call("bash_job", job_id="no-such-job", action="tail"),
               call("run_commands_parallel", commands=json.dumps(["echo one", "echo two"])),
               call("summary", description="Started a job and ran two commands."),
@@ -730,16 +757,27 @@ def test_the_full_profile_offers_the_authors_tools_and_kiss_s_own_prompt(data_di
     assert start["profile"] == "full" and set(start["left_out"]) == {
         "run_agent", "agent_job", "run_parallel", "number_of_cores", "create_worktree", "commit_and_merge", "checkpoint",
         "rollback"} and start["fixed"]["compaction"] is True and start["base_prompt_sha256"]
+    assert start["fixed"]["plain_io"] is False and start["fixed"]["root_layer"] is True
+    assert start["replaced"] == [kiss_driver_host_lines(), "kiss.agents.sorcar.sorcar_agent.RESTRICTED_PROFILE_NOTE"]
+    assert json.loads(result["notes"]["replaced"]) == start["replaced"]
     assert result["notes"]["harness"] == kiss.FULL_LABEL and result["notes"]["profile"] == "full"
     system, task = endpoint.requests[0]["messages"][0], endpoint.requests[0]["messages"][1]
     assert system["role"] == "system" and "# Restricted tool profile: shell+edit+control" in system["content"]
+    noted = re.search(r"only these tools plus finish: ([^.]*)\.", system["content"]).group(1)
+    assert set(noted.split(", ")) == FULL_TOOLS - {"finish"} == set(endpoint.requests[0]["tools"]) - {"finish"}
     assert "# Web tools are off" not in system["content"] and "<web_research>" not in system["content"]  # as KISS
     assert "search the Internet using Google" not in system["content"] and "# Task Settings" in system["content"]
     assert not any(label in system["content"] for label in ("User id:", "IP address:", "Machine info:", "OS:"))
-    import platform
-    assert platform.node() not in system["content"] and platform.release() not in system["content"]  # the values
+    sent = json.dumps(endpoint.requests)
+    # the transcript after its first line (which names the test's stand-in folder, under the home folder)
+    transcript = "".join((Path(record["run_dir"]) / "agent" / "kiss.jsonl").read_text().splitlines(True)[1:])
+    leaks = [(v, where[max(0, where.find(v) - 90):where.find(v) + 30]) for v in host_values()
+             for where in (sent, transcript) if v in where]
+    assert not leaks, leaks  # in no request and not in the transcript
+    first_result = endpoint.requests[1]["messages"][-1]
+    assert first_result["role"] == "tool" and re.search(r"Steps: 1/\d+.*Budget: \$", first_result["content"])
     assert record["prompt"].strip() in task["content"]  # Sapper's evaluation prompt is the task
-    assert hashlib.sha256(system["content"].encode()).hexdigest() == start["system_prompt_sha256"]
+    assert hashlib.sha256(system["content"].encode()).hexdigest() == result["notes"]["system_prompt_sha256"]
     assert record["key_seen"] is False
 
 
@@ -828,3 +866,54 @@ def test_background_jobs_and_parallel_commands_die_with_the_attempt(data_dir, ac
     lines = [json.loads(line) for line in (logs / "kiss.jsonl").read_text().splitlines() if line]
     assert lines[0]["profile"] == "full" and any(line.get("tool") == "run_commands_parallel" for line in lines)
     assert sum("time.sleep(41)" in c for c in result.commands) == 2  # each command of the batch is in the audit
+
+
+def kiss_driver_host_lines() -> str:
+    return "kiss.agents.sorcar.relentless_agent._host_settings"
+
+
+@needs_kiss
+def test_the_root_layer_asks_for_a_summary_from_the_tenth_step_until_one_is_made(data_dir, account_for):
+    """KISS's root agent layer (as the authors' daemon applies it): from step 10 every tool result but summary's and
+    finish's carries its reminder; calling summary stops it."""
+    script = [bash("true")] * 10 + [call("summary", description="Ran ten commands."), bash("true"), FINISH]
+    with ScriptedEndpoint(script, key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url), agent="kissfull")
+    assert record["result"]["end_reason"] == "finished", record["result"]["error"]
+    last = [str(r["messages"][-1].get("content")) for r in endpoint.requests]
+    note = "A summary is due"
+    assert not any(note in text for text in last[:10])  # steps 1 to 9: no reminder
+    assert note in last[10]  # the result of step 10's call carries it
+    assert note not in last[11] and note not in last[12]  # summary was called: no more
+    assert {r["model"] for r in endpoint.requests} == {"deepseek-flash"}
+
+
+@needs_kiss
+def test_a_home_folder_python_in_kiss_s_interpreter_line_stops_the_full_profile(data_dir, account_for, outside,
+                                                                              monkeypatch):
+    """With plain I/O off KISS names the work folder's Python in its task settings; one under the home folder would carry
+    the user name, so the driver stops before any request."""
+    from sapper import runner
+    (outside / "python3").symlink_to(Path(os.path.realpath(shutil.which("python3"))))
+    monkeypatch.setattr(runner, "TOOLKIT_BIN", str(outside / "no-toolkit"))
+    monkeypatch.setenv("PATH", f"{outside}:{os.environ['PATH']}")
+    with ScriptedEndpoint([FINISH], key=KEY) as endpoint:
+        record = attempt(account_for(endpoint.base_url), agent="kissfull")
+    assert endpoint.requests == [] and events(record)[-1]["reason"] == "check_failed"
+    assert "home folder" in events(record)[-1]["error"]
+
+
+@needs_kiss
+@pytest.mark.parametrize("status, message, refused", [
+    (429, "Rate limit for key {key}", None),
+    (400, "This request violates our usage policies (key {key})", "vendor")])  # a refusal stays a refusal
+def test_a_key_echoed_in_a_retryable_error_is_never_sent_back(data_dir, account_for, status, message, refused):
+    """KISS copies a retryable error's text into its next request: an error holding the key ends the run first."""
+    echo = {"kind": "error", "status": status, "code": "x", "message": message.format(key=KEY)}
+    with ScriptedEndpoint([echo, echo, FINISH], key=KEY) as endpoint:  # the SDK's own retry takes the second
+        record = attempt(account_for(endpoint.base_url), agent="kissfull")
+    assert record["result"]["end_reason"] in ("error", "rate_limited")
+    assert len(endpoint.requests) == (2 if status == 429 else 1)  # the SDK retries a 429 once, never a 400
+    assert record["result"]["refused"] == refused
+    assert "[key]" not in json.dumps([r["messages"] for r in endpoint.requests])  # never in a request body
+    assert KEY not in (Path(record["run_dir"]) / "agent" / "kiss.jsonl").read_text()

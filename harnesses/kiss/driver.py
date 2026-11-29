@@ -19,10 +19,12 @@ line, and Python's standard output and error, have it replaced by ``[key]``.
 Two profiles (``PROFILES``), chosen by the config line: ``stripped`` (Plan 017's first configuration: four tools, no
 compaction, the lane's own system prompt) and ``full`` (the authors' Terminal-Bench profile, ``shell+edit+agents+
 control`` with compaction on and KISS's own system prompt, without the ``agents`` group and the worktree tools; the
-reasons are in ``LEFT_OUT``). For ``full`` the system prompt is KISS's own text: ``SYSTEM.md`` without its web-research
-block, the note KISS adds for a restricted profile, its important instructions and its task settings without the user,
-IP address, OS and machine lines (``plain_io`` keeps KISS from adding those itself, and also its usage line after
-each step). KISS adds its "web tools are off" note only for a profile with browser tools, so it is not added here.
+reasons are in ``LEFT_OUT``). For ``full`` KISS assembles its own system prompt from ``SYSTEM.md`` without its
+web-research block (its restricted-profile note, important instructions and task settings) and appends its usage line
+after each step, as in the authors' runs; two KISS items are replaced (``HOST_LINES``: the user, IP address, OS and
+machine lines of its task settings, which never leave this machine; ``NOTE_TOOLS``: the restricted-profile note lists
+the tools the run has, as KISS writes it in the authors' container runs). KISS's root agent layer (``BaseSea``, the
+``summary`` reminder from every tenth step) runs in this process through the hooks, as the authors' daemon applies it.
 
 The process names itself ``sapper-kiss`` (threads made later inherit it), so egress can tell it from the agent's own
 Python. ``composio`` and ``srt`` are not installed (Plan 017, step 0); an attempt to import either is written to the
@@ -38,18 +40,21 @@ import shutil
 import signal
 import sys
 import ctypes
+from pathlib import Path
 import logging
 import threading
 import time
-from datetime import UTC, datetime
 
 FORMAT = 1
 PROFILES = {  # each: what run() is given besides the fixed settings below, the tools kept (KISS adds ``finish``)
-    "stripped": {"tool_profile": "shell+edit", "compaction": False, "system_prompt": "lane",
-                 "tools": ("Bash", "Read", "Edit", "Write")},
-    "full": {"tool_profile": "shell+edit+control", "compaction": True, "system_prompt": "kiss",
+    "stripped": {"tool_profile": "shell+edit", "compaction": False, "system_prompt": "lane", "plain_io": True,
+                 "root_layer": False, "tools": ("Bash", "Read", "Edit", "Write")},
+    "full": {"tool_profile": "shell+edit+control", "compaction": True, "system_prompt": "kiss", "plain_io": False,
+             "root_layer": True,
              "tools": ("Bash", "bash_job", "Read", "run_commands_parallel", "Edit", "Write", "summary", "set_model")},
 }
+HOST_LINES = "kiss.agents.sorcar.relentless_agent._host_settings"  # replaced in the full profile (see main)
+NOTE_TOOLS = "kiss.agents.sorcar.sorcar_agent.RESTRICTED_PROFILE_NOTE"  # its tool list, as a container run writes it
 LEFT_OUT = {  # of the authors' profile "shell+edit+agents+control", with the reason
     "full": {**dict.fromkeys(("run_agent", "agent_job", "run_parallel", "number_of_cores"),
                              "the agents group needs KISS's daemon (kiss-web) in the view"),
@@ -57,7 +62,7 @@ LEFT_OUT = {  # of the authors' profile "shell+edit+agents+control", with the re
                              "not offered in the authors' container runs (git worktrees; commit_and_merge asks an "
                              "unpinned helper model)")},
 }
-COMMON = {"web_tools": False, "is_parallel": False, "use_memory": False, "plain_io": True, "trajectories_saved": False,
+COMMON = {"web_tools": False, "is_parallel": False, "use_memory": False, "trajectories_saved": False,
           "classifier": False}
 EXIT_REFUSED, EXIT_CHECK, EXIT_ERROR, EXIT_STOPPED = 3, 4, 1, 143
 RESEND = "Failed to get response from Model: "
@@ -134,30 +139,31 @@ def name_process(name: bytes) -> None:
         pass
 
 
-def kiss_system_prompt(profile: dict, model: str, budget: float, work_dir: str) -> tuple[str, str]:
-    """KISS's own system prompt for ``profile`` as KISS would assemble it without ``plain_io``, less its web-research
-    block and the user, IP address, OS and machine lines; and the hash of its fixed part (the rest names the run).
-    Built from KISS's own text only (its constants), so no KISS function is replaced. KISS's "web tools are off" note
-    is not added: KISS adds it only for a profile that names browser tools."""
-    from kiss.agents.sorcar.relentless_agent import IMPORTANT_INSTRUCTIONS, TASK_SETTINGS_HEADER, WORK_DIR_LINE
-    from kiss.agents.sorcar.sorcar_agent import RESTRICTED_PROFILE_NOTE
+def kiss_base_prompt() -> str:
+    """KISS's own ``SYSTEM.md`` (as KISS renders it) without its web-research block; KISS itself appends the rest
+    (its restricted-profile note, important instructions, task settings and the usage line after each step)."""
     from kiss.core.base import SYSTEM_PROMPT
-    from kiss.core.kiss_tmp import kiss_tmp_dir
 
     base = re.sub(r"\n*<web_research>.*?</web_research>\n*", "\n\n", SYSTEM_PROMPT, flags=re.S)
     if "<web_research>" in base or "search the Internet using Google" in base:
         raise ValueError("KISS's web-research block was not found as expected; check the pinned release")
-    fixed = base + RESTRICTED_PROFILE_NOTE.format(profile=profile["tool_profile"], tools=", ".join(profile["tools"]))
-    scratch = str(kiss_tmp_dir())  # where KISS's own tools put job logs and reports
-    now = datetime.now(UTC)
-    settings = {"Model name": model, "Max budget (USD)": f"${budget:.2f}",
-                "Starting time": now.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-                + " (" + now.strftime("%Y-%m-%d %H:%M:%S UTC") + ")",
-                "Parallel mode": "sequential", "Scratch dir": scratch}
-    text = (fixed + IMPORTANT_INSTRUCTIONS.format(work_dir_line=WORK_DIR_LINE.format(work_dir=work_dir),
-                                                  current_pid=str(os.getpid()))
-            + TASK_SETTINGS_HEADER + "".join(f"- {label}: {value}\n" for label, value in settings.items()))
-    return text, hashlib.sha256(fixed.encode()).hexdigest()
+    return base
+
+
+def names_home(text: str) -> bool:
+    """Whether a path KISS puts in its system prompt (the whole value of its Interpreter, Work dir and Scratch dir
+    lines, which may hold spaces) lies under the home folder or has the user name as one of its parts."""
+    import getpass
+
+    home, user = str(Path.home()), getpass.getuser()
+    for label, value in re.findall(r"^- (Interpreter|Work dir|Scratch dir): (.+)$", text, re.M):
+        path = re.sub(r" \(Python [^)]*\)$", "", value) if label == "Interpreter" else value
+        # KISS writes Work dir verbatim and collapses runs of spaces in the other two: match either form (a false
+        # match only stops the run)
+        for seen, mine in ((path, home), (" ".join(path.split()), " ".join(home.split()))):
+            if seen == mine or seen.startswith(mine.rstrip("/") + "/") or user in Path(seen).parts:
+                return True
+    return False
 
 
 def own_sha256() -> str:
@@ -182,7 +188,8 @@ def main() -> None:
         end("check_failed", EXIT_CHECK, error=f"no driver profile {profile_name!r}")
     profile = PROFILES[profile_name]
     TOOLS = profile["tools"]
-    FIXED = {"tool_profile": profile["tool_profile"], "compaction": profile["compaction"], **COMMON}
+    FIXED = {"tool_profile": profile["tool_profile"], "compaction": profile["compaction"], "plain_io": profile["plain_io"],
+             **({"root_layer": True} if profile["root_layer"] else {}), **COMMON}
     wrong = {name: os.environ.get(name) for name, value in REQUIRED_ENV.items() if os.environ.get(name) != value}
     if not os.environ.get("KISS_HOME") or wrong:
         end("check_failed", EXIT_CHECK, error=f"KISS_HOME unset or wrong settings: {wrong}")
@@ -208,19 +215,36 @@ def main() -> None:
              "find_codex_executable": find_codex_executable(), "default model": model_info.get_default_model(),
              "fast model": model_info.get_fast_model(), "image helper": vision_model()}
     providers = model_info._configured_providers()
+    replaced = []
     if profile["system_prompt"] == "kiss":
-        system_prompt, base_sha256 = kiss_system_prompt(profile, model, float(config.get("max_budget") or 0),
-                                                        config["work_dir"])
-        prompt_source = "KISS's own system prompt (SYSTEM.md without <web_research>, notes, instructions, settings)"
+        system_prompt = kiss_base_prompt()
+        prompt_source = "KISS's own SYSTEM.md without <web_research>; KISS appends its notes, instructions and settings"
+        import kiss.agents.sorcar.relentless_agent as relentless
+
+        relentless._host_settings = lambda: {}  # no user, IP, OS or machine lines
+        import kiss.agents.sorcar.sorcar_agent as sorcar
+
+        # KISS lists in this note the tools of the profile less those a run lacks; in the authors' container runs that
+        # drops the four worktree tools, which only a run on the host (as here) would keep listing. So the note lists
+        # what the authors' model reads for this profile: the kept tools, in KISS's own (sorted) order.
+        sorcar.RESTRICTED_PROFILE_NOTE = sorcar.RESTRICTED_PROFILE_NOTE.replace("{tools}", ", ".join(sorted(TOOLS)))
+        replaced = [HOST_LINES, NOTE_TOOLS]
     else:
-        system_prompt, base_sha256, prompt_source = config["system_prompt"], None, config.get("prompt_source")
+        system_prompt, prompt_source = config["system_prompt"], config.get("prompt_source")
+    sea = None
+    if profile["root_layer"]:
+        from kiss.agents.seas.base.base_sea import BaseSea
+
+        sea = BaseSea()  # KISS's root layer: pure hooks, no model, file or socket
     emit("driver_start", format=FORMAT, release=version("kiss-agent-framework"), driver_sha256=own_sha256(),
          profile=profile_name, tools=[*TOOLS, "finish"], left_out=LEFT_OUT.get(profile_name, {}),
          env={k: os.environ.get(k) for k in sorted(os.environ) if k.startswith("KISS_")},
          settings={k: v for k, v in config.items() if k not in ("prompt", "system_prompt")},
-         prompt_source=prompt_source,  # the hash of the prompt as sent (KISS strips its cache-break marker)
-         system_prompt_sha256=hashlib.sha256(strip_system_cache_break(system_prompt).encode()).hexdigest(),
-         base_prompt_sha256=base_sha256, replaced=[], without=list(WITHOUT), fixed=FIXED, refusal_rule=REFUSAL_RULE,
+         prompt_source=prompt_source,  # for full, the hash of the prompt as sent follows (system_prompt_sent)
+         system_prompt_sha256=None if replaced else hashlib.sha256(
+             strip_system_cache_break(system_prompt).encode()).hexdigest(),
+         base_prompt_sha256=hashlib.sha256(system_prompt.encode()).hexdigest() if replaced else None,
+         replaced=replaced, without=list(WITHOUT), fixed=FIXED, refusal_rule=REFUSAL_RULE,
          startup_check=found, providers=providers)
     bad = {k: v for k, v in found.items() if v not in (None, "No model")}
     stand_ins = config.get("stand_ins")  # tests only: a folder of recording stand-ins named claude and codex
@@ -231,7 +255,6 @@ def main() -> None:
         providers = {k: v for k, v in providers.items() if k not in ("Claude Code CLI", "Codex CLI")}
     if bad or any(providers.values()):
         end("check_failed", EXIT_CHECK, error=f"a model route other than the lane's is configured: {bad or providers}")
-
     add_secrets({"SAPPER_ACCOUNT_KEY": key})
     refusal_re = re.compile(config["refusal_pattern"], re.I) if config.get("refusal_pattern") else None
 
@@ -252,11 +275,14 @@ def main() -> None:
             error = record.exc_info[1] if record.exc_info else None
             if error is None or record.funcName != "_run_agentic_loop":
                 return
-            text = scrub(f"{type(error).__name__}: {error}")
+            raw = f"{type(error).__name__}: {error}"
+            text = scrub(raw)
             if isinstance(error, ModelRefusalError):
                 end("refused", EXIT_REFUSED, evidence=text[:300], failed_request=answered[0] == 0)
             if counted_refusal(error):
                 end("refused", EXIT_REFUSED, evidence=text[:300], failed_request=True)  # KISS's rule, or Sapper's
+            if raw != text:  # the provider echoed the key: KISS would put this text in its next request
+                end("error", EXIT_ERROR, error=f"the provider's error held the key: {text[:300]}", failed_request=True)
             emit("caught_error", error=text[:300])  # any loop's, the summarizer's too
 
     class EffortDropped(logging.Handler):
@@ -311,24 +337,31 @@ def main() -> None:
     def reply_hook(reply):
         emit("reply", text=reply.text, tool_calls=reply.tool_calls, stop_reason=(reply.usage or {}).get("stop_reason"),
              step=reply.step)
-        return ALLOW
+        return sea.llm_response_hook(reply) if sea else ALLOW
 
     calls = iter(range(1, 1 << 30))
 
     def tool_hook(name: str, args: dict):
         emit("sapper_tool_call", id=str(next(calls)), tool=name, args=args)  # before the tool runs
-        return ALLOW
+        return sea.tool_call_hook(name, args) if sea else ALLOW
 
     def keep_tools(tools: list) -> list:
         kept = [tool for tool in tools if getattr(tool, "__name__", "") in TOOLS]
         emit("tools", offered=sorted(getattr(t, "__name__", "?") for t in tools),
              kept=[getattr(t, "__name__", "?") for t in kept])
-        return kept
+        return sea.tools(kept) if sea else kept
+
+    sent_once: list = []
 
     class Events(Printer):
         def print(self, content, type="text", **kwargs) -> None:  # noqa: A002 (KISS's signature)
             if type == "llm_call":
                 answered[0] += 1
+            if replaced and type == "system_prompt" and isinstance(content, str) and not sent_once:  # as KISS sends it
+                sent_once.append(True)  # the first only (KISS also prints its own notices under this type)
+                if names_home(content):  # printed before the first request: nothing has been sent yet
+                    end("check_failed", EXIT_CHECK, error="KISS's system prompt would name the home folder or the user")
+                emit("system_prompt_sent", sha256=hashlib.sha256(strip_system_cache_break(content).encode()).hexdigest())
             emit("kiss", event=type, content=content, **kwargs)
 
         def token_callback(self, token: str) -> None:
