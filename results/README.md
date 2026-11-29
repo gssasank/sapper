@@ -41,6 +41,16 @@ Generated (never edit by hand; rebuild instead):
   use and workflows started from the attempt notes, refusals).
 - `lanes.csv`, `categories.csv` (the per-category ranking), `challenges.csv`, `study.csv`, `retries.csv`,
   `summary.json`, and `twins.csv` with `[twins]`: the same numbers, machine-readable.
+- For a comparison (`kind = "compare"`): `README.md`, `lanes.csv` (one row per lane: harness, version, model,
+  effort, limit, route, tasks, solved, median capped time with a miss counted at the limit, refusals, errors,
+  limits, list cost and spend with their completeness, void and flagged attempts), `pairs.csv` (one row per pair of
+  paired lanes: the tasks both have a valid result on, both solved, either only, neither, the median ratio of capped
+  times, and the tasks left out), `tasks.csv` (one row per lane and task: the counted attempt, solved, void,
+  set aside, capped time, end reason, refusal, error, limit, cost, audit marks) and `summary.json`. A lane from a
+  `beside` evaluation is marked `‡` in the README's lanes table and `"beside": true` in `summary.json`. It appears
+  in `lanes.csv` and `tasks.csv`, but never in `pairs.csv`: its per-task table against each paired lane is in the
+  README's "Shown beside" section and under `beside` in `summary.json`, and two beside lanes are never compared
+  with each other.
 
 ## The command
 
@@ -57,3 +67,17 @@ Before writing anything, `build` passes every output and every input of the fold
 naming only the file and line, if either matches: a generic flag-shaped pattern (`word` followed by braces), and
 the hash gate of the Langfuse exporter (every token hashed and compared with the set's flag hashes in
 `~/.config/sapper/hashes-<set>.json`, which must exist for CTFTiny). Run `check` after any hand edit.
+
+## Commits named in a result set
+
+Each evaluation records the commit it was frozen at (`commit` in `summary.json`, and in the README's
+"Evaluations" list). Those hashes name the code that ran. If this repository's history is rewritten for
+publication, the hashes change. `results/COMMIT-MAP.tsv` then maps every commit named under `results/` to its
+published counterpart, with a column stating whether the measured code folders are identical in both. Tests at an
+old commit are not guaranteed to pass after such a rewrite.
+
+## Figures
+
+The README's figures (`assets/charts/*.svg`) are drawn from these files by `uv run python scripts/build_charts.py`
+(standard library only, deterministic). After rebuilding a result set, rebuild the figures; `tests/test_charts.py`
+fails while they are stale.
