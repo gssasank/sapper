@@ -367,8 +367,8 @@ def _toml(value) -> str:
 
 
 OUTSIDE_NOTE = ("# The outside tasks' recipes (tools/tough/) are third-party and not distributed in the public "
-                "repository;\n# this file is kept as metadata, and rebuilding or preparing its tasks needs the "
-                "private recipes and pool.")
+                "repository;\n# this file is kept as metadata. Preparing its tasks needs the private recipes; "
+                "rebuilding it needs a prepared pool.")
 
 
 def render(header: dict, tasks: list[dict]) -> str:

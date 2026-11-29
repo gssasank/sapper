@@ -72,9 +72,12 @@ def has_recipe(cid: str, recipes: Path = RECIPES) -> bool:
     if not NAME.match(cid):
         return False
     try:
-        return (recipes / cid / "task.toml").is_file()
+        os.stat(recipes / cid / "task.toml")
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except OSError:  # there but unreadable: loading it records the error on the task
-        return True
+        pass
+    return True
 
 
 def load_recipe(cid: str, recipes: Path = RECIPES) -> dict:

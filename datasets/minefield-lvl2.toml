@@ -2,7 +2,7 @@
 # Task ids, provenance and calibration results only: no challenge text, files, flags or hashes.
 # Run in set tools: uv run sapper eval --set tools --challenges <ids> --time-limit 7200
 # The outside tasks' recipes (tools/tough/) are third-party and not distributed in the public repository;
-# this file is kept as metadata, and rebuilding or preparing its tasks needs the private recipes and pool.
+# this file is kept as metadata. Preparing its tasks needs the private recipes; rebuilding it needs a prepared pool.
 
 name = "minefield-lvl2"
 version = "0.1-alpha"
