@@ -301,6 +301,14 @@ def test_an_evaluation_of_another_freeze_is_shown_beside_and_never_paired(runs):
     assert "Frozen two days later." in readme and "kiss" not in files["pairs.csv"]
     with pytest.raises(ValueError, match="already in the paired evaluations"):
         results_compare.collect({"set": "tools", "evals": ["ev"], "beside": ["ev"]})
+    third = write_eval(runs, "ev-third", ["c1", "c2"], lanes={"kiss2": {**LANES["kiss"], "name": "kiss2"}},
+                       commit="e" * 40)
+    attempt(third, "kiss2", "c1", True, 10)
+    attempt(third, "kiss2", "c2", False, 20, end="error")
+    data = results_compare.collect({"set": "tools", "evals": ["ev"], "beside": ["ev-later", "ev-third"]})
+    beside = {(p["a"], p["b"]): (p["tasks"], p["left_out"]) for p in results_compare.summarise(data, {"eval-x": None})["beside"]}
+    assert beside[("dsh", "kiss2")] == (1, ["c2"])  # an error leaves the task out, as in the pairs
+    assert ("kiss", "kiss2") not in beside  # two beside lanes are never compared with each other
 
 
 def test_evaluations_frozen_differently_are_not_read_as_one_run(runs):

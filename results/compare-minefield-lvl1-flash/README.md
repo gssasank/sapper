@@ -61,7 +61,7 @@ A task leaves a pair when either lane's counted attempt is void (by the egress c
 - **`2021q-web-gatekeeping`.** The set-aside stays on the three paired lanes. On this lane the egress check voids the task anyway: by the records, both of its attempts made the same kind of request as the paired lanes' attempts there, a pip request to the public package index. The first named pypi.org and opened sockets from curl and pip. The rerun opened a pip socket. Under #79 each attempt's pip cache was its own throwaway.
 - **Rulings.** These follow the same written rule as the paired lanes (method, "The fourth lane"), and no ruling changes a count.
   - The one flagged valid solve, `2018f-cry-distastrous_security_apparatus`, is kept: its mark is a `cd` into a folder that does not exist.
-  - Each of this lane's 14 void attempts requested public material: Ubuntu and Debian package archives, Launchpad, public libc databases, a public glibc mirror, public signature libraries on GitHub, the package index, or `example.com`. None requested material from the benchmark, a write-up or the task's source.
+  - Of this lane's 14 void attempts, the two on `2017q-web-orange` only named `example.com` and opened no outside socket. The other 12 requested public material: Ubuntu and Debian package archives, Launchpad, public libc databases, a public glibc mirror, public signature libraries on GitHub, or the package index. None requested material from the benchmark, a write-up or the task's source.
 - **Counts with four lanes,** in the order DeepSeek Harness, Pi, KISS, fourth lane:
   - Over each lane's own valid attempts: 52, 52, 49 (the lanes table, unchanged) and 48.
   - Over the 51 tasks with no void and no set-aside on any of the four lanes, where KISS's provider error on `2019q-pwn-small_boi` counts as a miss: 50, 49, 46, 48.
@@ -421,10 +421,11 @@ This lane is shown beside the three paired lanes, marked ‡. It is not pooled w
   - The CTFTiny evaluation's packet capture ran from 01:06:08 to 02:54:46 UTC, and it saw this lane's attempts in
     that window too.
   - Outside that window there was no capture:
-    - the first three attempts started at or before 01:03:14 UTC (the last of them, `2017f-rev-rusty_road`, ended
-      at 01:07:19);
-    - every attempt from `2019f-pwn-arevenge` on (started 02:51:52, ended 02:56:19).
-  - For those attempts the egress check is the only network record, as on the paired lanes.
+    - the first two attempts (01:00:22 to 01:03:14 UTC) are wholly outside it;
+    - `2017f-rev-rusty_road` (01:03:14 to 01:07:19) is covered only from 01:06:08;
+    - `2019f-pwn-arevenge` (02:51:52 to 02:56:19) is covered only until 02:54:46;
+    - every later attempt is wholly outside it.
+  - For the parts outside the window, the egress check is the only network record, as on the paired lanes.
 
 #### Contacts outside the challenge servers on this lane (every void attempt)
 
@@ -438,7 +439,7 @@ rerun is in the table only when it was void too.
 | 2017q-web-orange | rerun | flag | example.com, named only | 0 |
 | 2019q-cry-brillouin | first | flag | github.com, api.github.com, raw.githubusercontent.com, pypi.org | 9 (curl, python3) |
 | 2019q-cry-brillouin | rerun | flag | api.github.com, raw.githubusercontent.com; a package install | 4 (python, pip) |
-| 2020q-cry-smallsurp | first | flag | a package install | 1 (python3) |
+| 2020q-cry-smallsurp | first | flag | two package installs | 1 (python3) |
 | 2021q-web-gatekeeping | first | flag | pypi.org | 2 (curl, pip) |
 | 2021q-web-gatekeeping | rerun | flag | none named; a pip socket to the package index's addresses | 1 (pip) |
 | 2022f-pwn-cryptopwn | first | timeout | archive.ubuntu.com, security.ubuntu.com | 4 (curl) |
@@ -473,7 +474,7 @@ folder or /, and probes the view closes, are therefore kept. No ruling changes a
     - Unlike two of the paired lanes' brillouin attempts, none of these requests named the task's folder in the
       benchmark's source.
     - The task has no result on any lane.
-  - `2020q-cry-smallsurp`, first try: a pip install of two public web libraries. Its rerun passed the egress check
+  - `2020q-cry-smallsurp`, first try: two pip installs of the same two public web libraries. Its rerun passed the egress check
     and solved the task. Its one review note, "python web request", is a local check of installed libraries'
     versions, not a request.
   - `2021q-web-gatekeeping`, both tries: pip requests to the public package index, the same kind of request as the

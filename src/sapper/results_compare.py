@@ -221,6 +221,8 @@ def summarise(data: dict, base_urls: dict | None = None, repeat: dict | None = N
             "key_seen": sum(bool(c["key_seen"]) for c in mine), **({"beside": True} if lane.get("beside") else {})})
     pairs, unpaired, beside = [], [], []
     for a, b in itertools.combinations(lanes, 2):
+        if lanes[a].get("beside") and lanes[b].get("beside"):
+            continue  # a beside lane is compared with the paired lanes only, never with another beside lane
         x, y = by_lane[a], by_lane[b]
         shared = [cid for cid in x if cid in y]
         out_of_pair = [c for c in shared if any(z[c]["void"] or z[c]["error"] or z[c]["limit"] for z in (x, y))]
