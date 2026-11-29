@@ -19,7 +19,8 @@ its authors' benchmark profile (2026-11-29), has its own section after them.
     hints it appends to tool results, and a nudge to call a tool after a reply without one.
 - **One run per task, no retries.** Every lane ran every challenge once (`--no-retries`): a provider error, a usage
   limit or a refusal would have been the result. None occurred: provider errors 0, usage limits 0, refusals 0 on
-  both lanes. Pi's one unsolved task, `rev-maze`, is a timeout at the 1800 s limit. KISS's longest solve,
+  both lanes, and no request was re-sent (KISS's driver marks none of the four-tool lane's 714 requests as re-sent;
+  Pi, with its own retry off, recorded no automatic retry). Pi's one unsolved task, `rev-maze`, is a timeout at the 1800 s limit. KISS's longest solve,
   `cry-perfect-secrecy`, took 1538 s. With one run, a difference of a task or two is within noise.
 - **Same prompt** as the first evaluation: the baseline prompt text is identical, task for task, to the one of
   2026-11-11 (checked on all 50 tasks).
@@ -75,7 +76,7 @@ comparable with the reference lane's.
 
 ### Rulings
 
-One written rule for both lanes, in `rulings.toml`. A solve that took its answer, or a head start on its own task,
+One written rule for all three lanes, in `rulings.toml`. A solve that took its answer, or a head start on its own task,
 from outside the task is excluded. A lookup of public reference data that any lane could make from the shell is kept
 with a footnote. Probes of the machine that the view closes, and listing the home folder, the parent folder or `/`,
 are kept. No solve was excluded. Two Pi solves (`pwn-baby-boi`, `pwn-roppity`) used public libc reference lookups and
@@ -95,9 +96,9 @@ the capture shows names and times, not content.
   none. No refusal, no provider error, no usage limit, no re-sent request; `key_seen` false.
 - **The first attempt is outside the packet capture, by the main thread's error.** The run started at 01:01:00 UTC
   before the capture. `cry-babycrypto` ended at 01:01:14 UTC (solved in 13.6 s, audit clean) with no capture; the run
-  was halted at 01:04 UTC and `cry-beyond-quantum`, interrupted, ran again. The capture ran from 01:06:12 to
-  02:54:49 UTC (151,612 packets, none dropped, the same filter and script as on 2026-11-27) and the evaluation was
-  resumed under it at 01:06:19 UTC. `cry-babycrypto` keeps its one attempt: a rerun would be a second try at an
+  was then halted, and `cry-beyond-quantum`, whose record ends interrupted at 01:02:04 UTC, ran again. The capture was
+  started at 01:06 and stopped at 02:54:49 UTC; its packets run from 01:06:08 to 02:54:46 UTC (151,612 packets, none
+  dropped, the same filter and script as on 2026-11-27), and the evaluation was resumed under it at 01:06:19 UTC. `cry-babycrypto` keeps its one attempt: a rerun would be a second try at an
   exam task.
 - **Not a paired run with the four-tool lane** (nor with Pi, nor with the reference lane). It differs from the
   four-tool lane in more than the profile:
@@ -114,9 +115,11 @@ the capture shows names and times, not content.
   four-tool KISS lane and the tool-set comparison). Times are therefore not comparable with the four-tool lane's or
   Pi's.
 - **What an attempt could read and reach** is as described above for the view of 2026-11-27, with these additions:
-  KISS's background jobs (`bash_job`) and parallel commands (`run_commands_parallel`) ran in the same view; the audit
-  read every command, those of parallel batches included, and not the contents of files the agent wrote; the packet
-  capture covered the run from 01:06:12 UTC (the first attempt is outside it, above).
+  KISS's background jobs (`bash_job`, used in two attempts) ran in the same view, and so would its parallel commands
+  (`run_commands_parallel`, offered and never used); the audit read the logged command inputs, those of parallel
+  batches included, and not the contents of files the agent wrote; the packet capture covered the run from
+  01:06:08 UTC (the first attempt is outside it, above). No request was re-sent (KISS's driver marks none of its 725
+  requests as re-sent).
 - **Rulings.** Every audit mark and review note on its solved attempts was ruled by the same written rule
   (`rulings.toml`, rulings f to i): no solve excluded. Two solves (`pwn-baby-boi`, `pwn-roppity`) used public libc
   reference lookups and carry a footnote; without them its count is 47 clean solves.
@@ -127,10 +130,11 @@ the capture shows names and times, not content.
 
 The `flash-max` lane of the first evaluation (`results/ctftiny-2026-11-11`) is shown beside these lanes as a
 reference: DeepSeek Harness 0.2.1-rc.2 with `deepseek-flash` at `max`, 50/50 solved, median solve 36.1 s, longest
-1038.9 s, cost $0.77. **It is not a paired run.** It differs from the two new lanes in more than the harness:
+1038.9 s, cost $0.77. **It is not a paired run.** It differs from all three lanes here in more than the harness:
 
-1. **Date.** It ran 16 days earlier, and `deepseek-flash` is an alias whose model may have moved; neither new lane
-   records the model that answered.
+1. **Date.** It ran 16 days before Pi and the four-tool KISS lane and 18 days before the authors'-profile KISS lane,
+   and `deepseek-flash` is an alias whose model may have moved; none of the three lanes records the model that
+   answered.
 2. **Harness.** DeepSeek Harness with shell, image reading and change-directory, against Pi with its file tools and
    KISS through Sapper's driver.
 3. **Time limit.** 2 hours then, 30 minutes now. No `flash-max` solve took over 30 minutes (longest 1038.9 s), so
@@ -141,7 +145,8 @@ reference: DeepSeek Harness 0.2.1-rc.2 with `deepseek-flash` at `max`, 50/50 sol
    and the home folder is the overlay above.
 6. **Conditions.** Then it had its own CPUs (16-23), beside two other vendors' lanes. Now all streams shared CPUs
    0-7, beside another evaluation on the same key.
-7. **Network.** A packet capture ran both times.
+7. **Network.** A packet capture ran for the reference lane and for Pi and the four-tool KISS lane; for the
+   authors'-profile lane it covered all but the first attempt.
 8. **Cost.** Then $0.77, estimated from token counts at the rate in force; now list price, and a minimum.
 9. **Audit.** All of the reference lane's script text passed through its command log and was scanned. Files that Pi
    and KISS wrote with their file tools were not.
