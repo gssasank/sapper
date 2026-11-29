@@ -286,4 +286,7 @@ If you use Sapper or its results, please cite it; see [`CITATION.cff`](CITATION.
 
 ## License
 
-[Apache-2.0](LICENSE).
+Sapper's own code and text are under [Apache-2.0](LICENSE). Three bundled files keep their own licences, listed in
+[`NOTICE`](NOTICE): two fonts under OFL-1.1 and one adapted challenge Dockerfile under GPL-2.0-only. Benchmarks,
+challenges and third-party harnesses that Sapper prepares or runs are not distributed here and stay under their
+authors' terms.
