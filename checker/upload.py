@@ -24,7 +24,8 @@ prepared folder (challenge.json and files/, with the members of zip and tar arch
 players see) is searched for its flag text; matches are printed as task ids and file names. A match
 in an extra task refuses the upload; the frozen pool and the tuning set predate the search and are
 only reported. Tough tasks (role ``tough``: outside sources, packaged by ``sapper.tough``) take their flag
-from their recipe (tools/tough/<id>/task.toml): a file in the source checkout under
+from their recipe (tools/tough/<id>/task.toml, not distributed in the public repository: hashing them
+needs a private copy, and the upload refuses when a recipe is missing): a file in the source checkout under
 /srv/sapper/work/tough-outside/src (clean, at the recipe's commit), a generated or derived flag in
 /srv/sapper/work/tough-outside/flags (mode 0600), or a published SHA-256; the flag search gates them too
 (a task known only by its hash cannot be searched and is reported so). The four toys get public dummy flags. After the upload the hashes are also written to ~/.config/sapper/hashes-tools.json
@@ -312,6 +313,13 @@ def tough_flag(cid: str, recipes: Path | None = None, work: Path | None = None) 
     recipes, work = recipes or TOUGH_RECIPES, work or TOUGH_WORK
     if not NAME_RE.match(cid):
         sys.exit(f"refusing: bad tough task id {cid!r}")
+    try:
+        os.stat(recipes / cid / "task.toml")  # only a missing recipe is refused here; unreadable fails on reading
+    except (FileNotFoundError, NotADirectoryError):
+        sys.exit(f"refusing: {cid}: no recipe at {recipes / cid / 'task.toml'}; outside recipes are not "
+                 "distributed in the public repository, so hashing tough tasks needs a private copy of tools/tough/")
+    except OSError:
+        pass
     recipe = tomllib.loads((recipes / cid / "task.toml").read_text())
     spec, source = recipe["flag"], recipe["source"]
     if "sha256" in spec:

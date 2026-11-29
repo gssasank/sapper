@@ -1,7 +1,7 @@
-"""Pi (``@earendil-works/pi-coding-agent``, pinned 1.6.0, ``docs/tools/kali-installed.md``) as a Sapper harness.
+"""Pi (``@earendil-works/pi-coding-agent``, pinned 1.6.0) as a Sapper harness.
 
 ``pi --mode json -p`` with sessions, context files, skills, prompt templates, extensions, themes, project settings
-and MCP off; the prompt on stdin; one JSON event per line into ``pi.jsonl``. Experiments: ``docs/tools/pi-spike.md``.
+and MCP off; the prompt on stdin; one JSON event per line into ``pi.jsonl``.
 
 **Account.** Pi has no built-in account: a lane names a declared one (``sapper.accounts``), of any provider. Pi's
 settings folder (``PI_CODING_AGENT_DIR``) is made per attempt in the run folder: ``settings.json`` (automatic retry,

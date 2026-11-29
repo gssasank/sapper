@@ -317,8 +317,8 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     assert stub.auth and all(a == f"Bearer {CANARY_TOKEN}" for a in stub.auth)
 
     events = client.events()
-    assert len(events) == 3 and [e.id for e in events] == [9001, 9002, 9999]  # three rows cut from the recording
-    assert events[2] == hc.Event(9999, "Example CTF", "2026-03-02T12:00:00.000000Z", "2026-03-02T12:00:00.000000Z",
+    assert len(events) == 3 and [e.id for e in events] == [9001, 9002, 9999]  # three rows, each in a real row's shape
+    assert events[2] == hc.Event(9999, "Example CTF", "2026-03-02T09:00:00.000000Z", "2026-03-04T09:00:00.000000Z",
                                  "Ongoing", "both", True)  # hasJoined is the int 1
     # team solves before any details: the team is Get My Teams' only one (a bare list)
     solved = client.team_solves(9999)
@@ -330,10 +330,10 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     assert stub.called("retrieve_ctf")[-1]["arguments"] == {"ctf_id": 9999}
     assert (details.name, details.flag_format, details.team_id, details.team_name, details.ai_usage_policy,
             details.starts_at, details.ends_at, details.status) == (
-        "Example CTF", None, 100001, "[AI] ai-agent-of-our-team", "agentic_ai", "2026-03-02T12:00:00.000000Z",
-        "2026-03-02T12:00:00.000000Z", "Ongoing")
+        "Example CTF", None, 100001, "[AI] ai-agent-of-our-team", "agentic_ai", "2026-03-02T09:00:00.000000Z",
+        "2026-03-04T09:00:00.000000Z", "Ongoing")
     challenge = details.challenges[0]
-    assert challenge == hc.Challenge(20001, "Sample Challenge", None, challenge.description, 825, 3, True, False, "easy",
+    assert challenge == hc.Challenge(20001, "Sample Challenge", None, challenge.description, 500, 3, True, False, "easy",
                                      2, True)
     assert challenge.description.startswith("A sample web challenge")
     client._my_team = None  # from now on the team id comes from the details' participating_team
@@ -342,16 +342,16 @@ def test_real_client_against_stub(stubs, downloads, tmp_path):
     assert len(stub.called("retrieve_my_teams")) == 1
     assert client.challenge_solves(20001) == 3
     assert client.all_solves(9999) == [
-        {"team_id": 100001, "team_name": "[AI] ai-agent-of-our-team", "challenge_id": None, "challenge_name": "Sample Challenge",
-         "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"},
         {"team_id": 100004, "team_name": "rival-b", "challenge_id": None, "challenge_name": "Sample Challenge",
-         "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"},
+         "challenge_category": "Web", "at": "2026-03-02T13:45:00.000000Z"},
+        {"team_id": 100001, "team_name": "[AI] ai-agent-of-our-team", "challenge_id": None, "challenge_name": "Sample Challenge",
+         "challenge_category": "Web", "at": "2026-03-02T11:30:00.000000Z"},
         {"team_id": 100003, "team_name": "[AI] ai-agent-of-rival-a", "challenge_id": None,
-         "challenge_name": "Sample Challenge", "challenge_category": "Web", "at": "2026-03-02T12:00:00.000000Z"}]
+         "challenge_name": "Sample Challenge", "challenge_category": "Web", "at": "2026-03-02T10:15:00.000000Z"}]
     scores = client.scores(9999)
-    assert isinstance(scores, hc.Scores) and len(scores) == 12 and [r.rank for r in scores] == list(range(1, 13))
-    assert scores[2] == hc.ScoreRow("[AI] ai-agent-of-our-team", 825, 3, 100001, 1, None)  # latestOwn is an id, not a time
-    assert (scores.team_count, scores.our_team, scores.our_position) == (12, hc.Team(100001, "[AI] ai-agent-of-our-team"), 3)
+    assert isinstance(scores, hc.Scores) and len(scores) == 8 and [r.rank for r in scores] == list(range(1, 9))
+    assert scores[1] == hc.ScoreRow("[AI] ai-agent-of-our-team", 500, 2, 100001, 1, None)  # latestOwn is an id, not a time
+    assert (scores.team_count, scores.our_team, scores.our_position) == (8, hc.Team(100001, "[AI] ai-agent-of-our-team"), 2)
     assert client.my_teams() == [hc.Team(100001, "[AI] ai-agent-of-our-team")]
     assert client.container_start(20001) == hc.ContainerStatus(None, None)  # success: no key is read
     assert client.container_status(20001) == hc.ContainerStatus("ready", "203.0.113.70:31540")
@@ -466,12 +466,12 @@ def test_scoreboard_from_the_recorded_replies(tmp_path, monkeypatch):
             raise hc.HTBError("not asked")
 
     doc = scoreboard.build(store, Recorded(), None, 100.0, 180)
-    assert doc["ok"] and doc["error"] is None and doc["team_count"] == 12
+    assert doc["ok"] and doc["error"] is None and doc["team_count"] == 8
     assert doc["our_team"] == {"id": 100001, "name": "[AI] ai-agent-of-our-team"}
-    assert [t["rank"] for t in doc["teams"]] == list(range(1, 11))
-    assert doc["teams"][2]["id"] == 100001 and doc["teams"][2]["solves"] == 1
+    assert [t["rank"] for t in doc["teams"]] == list(range(1, 9))
+    assert doc["teams"][1]["id"] == 100001 and doc["teams"][1]["solves"] == 1
     assert [s["challenge_id"] for s in doc["solves"]] == ["sample-challenge"] * 3
-    assert doc["solves"][0]["team_id"] == 100001  # newest first
+    assert [s["team_id"] for s in doc["solves"]] == [100004, 100001, 100003]  # newest first
 
 
 def test_outcome_phases(stubs, tmp_path):
