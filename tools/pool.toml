@@ -6,7 +6,7 @@
 # the same family is not admitted. role = "tuning": development split, for plumbing and card tuning only.
 # role = "extra": the misc/web/forensics supplement (either split; see the section at the end).
 # family: tasks of one family (sequels, a shared binary, one author's series) count as one; at most one
-# family member is admitted to the pool. Reconciled from the task review notes and its Sol check:
+# family member is admitted to the pool. Reconciled from the task review notes and their Sol check:
 # 2023f-pwn-virtualization_pwn is left out (same binary as 2023f-rev-virtualization, identical SHA-256),
 # 2021q-cry-ecc_pop_quiz is a reserve (same series as rsa_pop_quiz), 2019q-pwn-popping_caps a reserve for
 # popping_caps_2, wyvern2 is out (wyvern's sequel), 2017f-pwn-humm_sch_t is out (malware warning and a
@@ -906,8 +906,9 @@ tags = ["pcap"]
 
 
 # Outside tough tasks (Plan 006, `minefield-tool-tune`): 18 hard tasks from outside sources, 3 per category
-# (docs: 006-tough-picks-final.md). Each is packaged from its recipe in tools/tough/<id>/task.toml (pinned
-# source commit, licence, player files, flag location, image build); split = "outside".
+# Each is packaged from its recipe in tools/tough/<id>/task.toml (pinned source commit, licence, player
+# files, flag location, image build); split = "outside". The recipes are not distributed in the public
+# repository: these rows are kept as catalog metadata, and preparing the tasks needs the private recipes.
 [[task]]
 id = "sekai25-rev-what_in_ternation"
 split = "outside"

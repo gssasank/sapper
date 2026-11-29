@@ -366,13 +366,21 @@ def _toml(value) -> str:
     raise TypeError(f"cannot write {type(value).__name__}")
 
 
+OUTSIDE_NOTE = ("# The outside tasks' recipes (tools/tough/) are third-party and not distributed in the public "
+                "repository;\n# this file is kept as metadata. Preparing its tasks needs the private recipes; "
+                "rebuilding it needs a prepared pool.")
+
+
 def render(header: dict, tasks: list[dict]) -> str:
     """TOML with no inline tables (sub-tables as dotted keys), so a ``{`` in the file is always a mistake."""
     lines = [f"# {header['name']} {VERSION}: built by `uv run python -m sapper.datasets` from the prepared "
              "tool-study pool; do not edit by hand.",
              "# Task ids, provenance and calibration results only: no challenge text, files, flags or hashes.",
              f"# Run in set tools: uv run sapper eval --set tools --challenges <ids> --time-limit "
-             f"{header['time_limit_s']}", ""]
+             f"{header['time_limit_s']}"]
+    if any(LISTS[name] == "tough" for name in header["lists"]):
+        lines += [OUTSIDE_NOTE]
+    lines += [""]
     lines += [f"{k} = {_toml(v)}" for k, v in header.items()]
     lines += ["", "[calibration]", f"note = {_toml(CALIBRATION_NOTE)}", f"evaluations = {_toml(list(CALIBRATION))}"]
     lines += [f"{h} = {_toml(lane)}" for h, lane in HARNESSES.items()]

@@ -4,7 +4,7 @@ KISS runs in its own locked uv environment, ``<data>/harnesses/kiss-<release>`` 
 ``uv.lock``; no builds, so ``composio`` and ``srt``, which PyPI has only as source archives, are left out). The adapter
 starts ``<environment>/bin/python -I harnesses/kiss/driver.py`` inside the view; the driver runs ``SorcarAgent`` with
 the tools ``Bash``, ``Read``, ``Edit``, ``Write`` and ``finish``, the model pinned (``KISS_PIN_TASK_MODEL=1``), and
-writes one JSON event per line to standard output (``kiss.jsonl``). Experiments: ``docs/tools/kiss-spike.md``.
+writes one JSON event per line to standard output (``kiss.jsonl``).
 
 **Account.** A declared account (``sapper.accounts``) of a provider in ``PROVIDERS`` only: providers that send no
 OpenAI ``refusal`` field, which KISS would read as text and answer with one more request (step 0, E6). For now that is

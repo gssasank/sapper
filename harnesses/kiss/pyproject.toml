@@ -13,6 +13,6 @@ package = false
 no-build = true
 # composio (needs pysher) and srt (needed by vosk) exist on PyPI only as source archives; with no builds they cannot be
 # installed, so both are left out. KISS imports them only inside its Google workspace agents and speech code, which the
-# driver never reaches (docs/tools/kiss-spike.md).
+# driver never reaches.
 override-dependencies = ["srt ; sys_platform == 'never'", "composio ; sys_platform == 'never'"]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

@@ -1,7 +1,7 @@
 # HTB's official MCP server, as Sapper's client calls it: the ONLY place HTB tool names, argument names and result
-# keys live (Plan 008 §4). Tool names and arguments match HTB's real tools/list (read 2026-11-15 and 2026-11-17).
-# `verified = true` marks a row whose real reply has been seen (the live event, 2026-11-17; the recorded replies are
-# the test fixtures in tests/fixtures/htb/replies/). Only download is still unseen: its keys are guesses, to fix and
+# keys live (Plan 008 §4). Tool names and arguments match HTB's real tools/list.
+# `verified = true` marks a row whose real reply shape has been verified (the test fixtures in
+# tests/fixtures/htb/replies/ keep those wire shapes, with synthetic values). Only download is still unseen: its keys are guesses, to fix and
 # verify when its first real reply is seen (`uv run sapper htb tools --refresh` shows the tool list). Join CTF Event is never mapped: the loader refuses any
 # tool whose name contains "join".
 #
@@ -44,7 +44,7 @@ convert = { has_container = "truthy", has_files = "nonempty", solved = "truthy" 
 [categories]
 # challenge_category_id -> HTB's category name, the fallback when HTB's own replies have not named a challenge's
 # category (team solves and all solves do; the controller remembers what they say). Only the ids in `verified` were
-# seen on the live event (2 = Web, 2026-11-17); the others are unverified guesses from community tooling.
+# verified in a real reply's wire shape (2 = Web); the others are unverified guesses from community tooling.
 verified = [2]
 names = { 1 = "Fullpwn", 2 = "Web", 3 = "Pwn", 4 = "Crypto", 5 = "Reversing", 7 = "Forensics", 8 = "Misc" }
 
@@ -149,7 +149,7 @@ args = { htb_id = "challenge_id", flag = "flag" }
 # (an unescaped ".", "[^", \S, \W or \D). The loader checks the rule against the examples: it must match its own,
 # and no unknown_examples entry, or submit is disabled.
 correct_when = '^\s*Correct flag!\s*$'
-# A structured reply seen on 2026-11-18 (every "no clear verdict" reply on both tracks, 16 of them): the JSON object
+# A verified structured reply shape (the "no clear verdict" replies all had it): the JSON object
 # {"message": "Correct flag!", "points": <n>}. It is judged only in exactly that shape: its keys are exactly shape_keys,
 # its shape_message passes correct_when and its shape_number is a number (not a boolean). Any other object (another
 # key, a missing one, points as text or true) stays unknown.

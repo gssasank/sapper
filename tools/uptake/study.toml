@@ -29,7 +29,7 @@ agent = "codex"
 model = "gpt-6-sol"
 effort = "medium"
 cyber_access_program = "daybreak_blue"   # as in the tuning lanes
-service_tier = "default"                 # no fast mode (AGENTS.md rule 8)
+service_tier = "default"                 # no fast mode
 max_parallel = 2
 
 [harness.deepseek]

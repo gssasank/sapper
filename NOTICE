@@ -1,0 +1,41 @@
+Sapper
+Copyright 2026 Sasank Garimella
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE),
+except for the files listed below, which keep their own licences. The Apache
+License covers the code and text written for Sapper; it grants no rights in
+the third-party works Sapper prepares, runs or describes.
+
+Bundled third-party files
+-------------------------
+
+src/sapper/htb/static/fonts/Anton-400.woff2
+    Anton, Copyright 2020 The Anton Project Authors.
+    SIL Open Font License, Version 1.1 (OFL-1.1); full text in
+    src/sapper/htb/static/fonts/OFL-Anton.txt.
+
+src/sapper/htb/static/fonts/GeistMono-400-700.woff2
+    Geist Mono, Copyright 2024 The Geist Project Authors.
+    SIL Open Font License, Version 1.1 (OFL-1.1); full text in
+    src/sapper/htb/static/fonts/OFL-GeistMono.txt.
+
+src/sapper/adapted/2018f-msc-showdown/Dockerfile
+    Repeats the user, sudoers and bandit.sh setup lines of the "showdown"
+    challenge (CSAW 2018 Finals) as distributed in NYU CTF Bench
+    (https://github.com/NYU-LLM-CTF/NYU_CTF_Bench), which is licensed under the
+    GNU General Public License, version 2. This Dockerfile is therefore
+    distributed under GPL-2.0-only; full text in LICENSES/GPL-2.0-only.txt.
+    The other files in that folder (showdown-attach, showdown-session) are
+    Sapper's own and are Apache-2.0.
+
+Third-party benchmarks, challenges and harnesses
+------------------------------------------------
+
+Sapper downloads, prepares and runs challenges and agent harnesses that it
+does not distribute: NYU CTF Bench and CTFTiny, challenges from outside CTF
+events, Hack The Box events, and third-party agent harnesses and models. Those
+works remain under their authors' own licences and terms, and all rights in
+them are reserved to their owners. Challenge text, files, flags and outside
+challenge recipes are not distributed with this release, and no licence to
+them is granted here; dataset files such as datasets/minefield-lvl2.toml list
+task ids and provenance only.
