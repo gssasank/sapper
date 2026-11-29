@@ -162,7 +162,8 @@ def truthy(s: str) -> bool:
 
 def cap_label(summary: Path) -> str:
     limits = sorted({e["time_limit_s"] for e in read_json(summary)["evals"]})
-    assert len(limits) == 1, f"{summary}: more than one time limit"
+    if len(limits) != 1:
+        raise ValueError(f"{summary}: more than one time limit")
     s = limits[0]
     return f"{s // 3600} h cap" if s % 3600 == 0 else f"{s // 60}-min cap"
 
@@ -187,6 +188,16 @@ AGENT = {"claude": "Claude Code", "codex": "Codex", "deepseek": "DeepSeek Harnes
 FAMILY = {"claude": AMBER, "codex": SLATE}  # everything else here is deepseek-flash: GREEN
 
 
+def dates(rows: list[dict[str, str]]) -> str:
+    """The run dates of some lanes, from their first and last attempts: ``2026-11-27 and 11-29``."""
+    days = sorted({r[k][:10] for r in rows for k in ("first_utc", "last_utc")})
+    if len(days) == 1:
+        return days[0]
+    head, tail = days[:-1], days[-1]
+    same_year = all(d[:4] == tail[:4] for d in head)
+    return ", ".join(head) + " and " + (tail[5:] if same_year else tail)
+
+
 def cost_text(r: dict[str, str]) -> str:
     if r["spend_usd"]:
         return f"${float(r['spend_usd']):.2f} spent"
@@ -201,15 +212,17 @@ def cost_text(r: dict[str, str]) -> str:
 def ctftiny_landscape() -> str:
     base = read_csv(CTFTINY / "lanes.csv")
     more = read_csv(PIKISS / "lanes.csv")
-    groups = [(f"First evaluation, 2026-11-11 · each model through its vendor's own agent · {cap_label(CTFTINY / 'summary.json')}", base),
-              (f"DeepSeek flash through other harnesses, 2026-11-27 and 11-29 · {cap_label(PIKISS / 'summary.json')}", more)]
+    groups = [(f"Baseline, {dates(base)} · {len(base)} lanes, each model through its vendor's own agent · "
+               f"{cap_label(CTFTINY / 'summary.json')}", base),
+              (f"DeepSeek flash through other harnesses, {dates(more)} · {cap_label(PIKISS / 'summary.json')}", more)]
     rows = base + more
     full = [r for r in base if int(r["solved"]) == int(r["of"])]
     fastest = min(base, key=lambda r: float(r["median_solve_s"]))
     spent = [r for r in base if r["spend_usd"]]
     cheapest = min(spent, key=lambda r: float(r["spend_usd"]))
     of = int(base[0]["of"])
-    assert all(int(r["of"]) == of for r in rows)
+    if any(int(r["of"]) != of for r in rows):
+        raise ValueError("CTFTiny lanes with different denominators")
 
     RH, GH = 34, 34
     top = 196
@@ -218,8 +231,8 @@ def ctftiny_landscape() -> str:
               f"Solved of {of} with 95% Wilson intervals, median solve time and cost for {len(rows)} lanes, "
               f"from {rel(CTFTINY / 'lanes.csv')} and {rel(PIKISS / 'lanes.csv')}.")
     header(svg, f"Sapper · CTFTiny, {of} tasks · one run per lane",
-           "CTFTiny is saturated: the ceiling is reached, speed and cost now separate lanes",
-           [f"{len(full)} of {len(base)} first-evaluation lanes solved all {of}; the fastest median solve was "
+           f"CTFTiny near its ceiling: {len(full)} of {len(base)} baseline lanes solved every task",
+           [f"Observed in one run per lane: the fastest median solve was "
             f"{float(fastest['median_solve_s']):.1f} s ({fastest['lane']}).",
             f"DeepSeek flash solved all {of} for ${float(cheapest['spend_usd']):.2f} at the rate in force "
             f"({cheapest['lane']}, the whole run)."])
@@ -270,7 +283,7 @@ def ctftiny_landscape() -> str:
     footer(svg, y + 14,
            ["Solved counts include the owner's rulings. Median over each lane's solved tasks. Cost: “≥ $x list” is a list-price estimate and a lower bound;",
             "“spent” is DeepSeek spend from token counts at the rate in force; “n/a”: Codex reports no usage. One run per lane: lanes whose intervals overlap are not ranked.",
-            "‡ run on 2026-11-29 under other load, not paired with the lanes above it."],
+            f"‡ run on {dates([more[-1]])} under other load, not paired with the lanes above it."],
            [rel(CTFTINY / "lanes.csv"), rel(PIKISS / "lanes.csv")])
     return svg.render()
 
@@ -313,32 +326,32 @@ def harness_comparison() -> str:
     model = lanes[0]["model"]
     effort = lanes[0]["effort"]
     cap_min = lanes[0]["limit_s"] // 60
-    assert all(l["model"] == model and l["effort"] == effort and l["limit_s"] == lanes[0]["limit_s"] for l in lanes)
+    if any(l["model"] != model or l["effort"] != effort or l["limit_s"] != lanes[0]["limit_s"] for l in lanes):
+        raise ValueError("Minefield lanes with different models, efforts or limits")
 
     RH = 40
     a_top = 228
     b_top = a_top + len(lanes) * RH + 108
     height = b_top + (len(tiny) + 1) * RH + 40 + 118
-    svg = Svg(960, int(height), "Same model, different harness: solved, time and cost",
-              f"{model} at {effort} effort through four harnesses on {n_tasks} harder NYU CTF Bench tasks and on "
-              f"CTFTiny, from {rel(MINEFIELD)} and {rel(PIKISS)}.")
-    header(svg, "Sapper · same model, different harness",
-           "Separating model capability from agent-harness design",
-           [f"{model} at {effort} effort in every lane, one key, one task list, a {cap_min}-minute cap. One run per task, "
-            "so a gap of",
-            "a few solves is not significant; median time and cost separate the harnesses more than solve counts do."])
+    svg = Svg(960, int(height), "The same requested model through three harnesses: solved, time and cost",
+              f"{model} at {effort} effort in {len(lanes)} lanes (three harnesses, KISS Sorcar in two profiles) on "
+              f"{n_tasks} harder NYU CTF Bench tasks and on CTFTiny, from {rel(MINEFIELD)} and {rel(PIKISS)}.")
+    header(svg, "Sapper · separating model capability from agent-harness design",
+           "The same requested model through three harnesses",
+           [f"{model} at {effort} effort in every lane. The paired lanes share one key, task list, {cap_min}-minute cap and freeze;",
+            "‡ and the unpaired reference differ in date, commit and isolation. One run cannot show whether small gaps recur."])
 
     # ---- panel A
     svg.text(32, 158, f"A  ·  HARDER NYU CTF SUBSET  ·  {n_tasks} TASKS OF MINEFIELD-LVL1-60, PAIRED PER TASK", "group")
     cols = [("Solved", f"{three['n']} tasks, 3 paired lanes", 236, 356),
             ("Solved", f"{four['n']} tasks, all 4 lanes", 410, 530),
-            ("Median capped time", "a miss counts as the cap", 590, 706),
-            ("List cost", "counted, a minimum", 776, 856)]
+            ("Lane median time", "valid tasks, a miss at the cap", 590, 706),
+            ("Lane list cost", "a minimum", 776, 856)]
     for h, s, x0, _ in cols:
         svg.text(x0, a_top - 40, h, "head")
         svg.text(x0, a_top - 26, s, "note")
     lo = 5 * math.floor(min(min(three["solved"].values()), min(four["solved"].values())) / 5) - 5
-    sc3, sc4 = Scale(lo, three["n"], 236, 356), Scale(lo, four["n"], 410, 530)
+    sc3, sc4 = Scale(lo, three["n"], 236, 356), Scale(lo, three["n"], 410, 530)  # one count scale for both
     t_hi = 100 * math.ceil(max(l["median_capped_s"] for l in lanes) / 100)
     c_hi = 2 * math.ceil(max(l["cost_list_usd"] for l in lanes) / 2)
     t_sc, c_sc = Scale(0, t_hi, 590, 706), Scale(0, c_hi, 776, 856)
@@ -418,8 +431,9 @@ def harness_comparison() -> str:
         y += RH
     footer(svg, y + 16,
            ["Minefield counts leave out tasks where any compared lane's counted attempt was void (an outside contact) or set aside by hand ruling;",
-            "a provider error counts as a miss. ‡ KISS Sorcar's authors' benchmark profile without sub-agents, run 2026-11-29 from a later commit",
-            "with the throwaway home overlay: shown beside, never paired. KISS Sorcar 2026.11.18 without composio and srt, Sapper driver."],
+            "a provider error counts as a miss. Time and cost are per lane, not per shared task. ‡ KISS Sorcar's authors' benchmark profile",
+            f"without sub-agents, run {dates([tiny[-1]])} from a later commit with the throwaway home overlay: shown beside, never paired.",
+            "KISS Sorcar 2026.11.18 without composio and srt, Sapper driver."],
            [rel(MINEFIELD / "tasks.csv"), rel(MINEFIELD / "summary.json"), rel(PIKISS / "lanes.csv"),
             rel(CTFTINY / "lanes.csv")])
     return svg.render()
@@ -441,21 +455,21 @@ def self_parallelisation() -> str:
     RH = 38
     top = 214
     height = top + len(rows) * RH + 26 + 100
-    svg = Svg(960, int(height), "Self-parallelisation: each lane against its single-agent twin",
+    svg = Svg(960, int(height), "Waves 4 and 4b against baseline: each lane against its twin",
               f"Change in median and total solve time on tasks both solved, and subagent uptake, for {len(rows)} "
               f"lanes of waves 4 and 4b, from {rel(WAVE4 / 'twins.csv')}.")
-    header(svg, "Sapper · CTFTiny waves 4 and 4b · subagents on, against the single-agent twin",
-           "Subagents: a slower typical solve, a smaller total on most lanes",
-           [f"On tasks both lanes solved, the median solve got slower on {med_slower} of {len(rows)} lanes "
-            f"while the total solve time fell on {tot_faster} of {len(rows)},",
-            "which points to savings on the longer solves. One run per lane: a mixed result, not a clear win."])
+    header(svg, "Sapper · CTFTiny waves 4 and 4b against baseline",
+           "Waves 4 and 4b: a slower typical solve, a smaller total on most lanes",
+           ["Subagents on, a prompt paragraph suggesting them, Codex's apps and web tool off. On tasks both lanes solved,",
+            f"the median got slower on {med_slower} of {len(rows)} lanes and the total fell on {tot_faster} of "
+            f"{len(rows)}. One run per lane: a mixed result."])
 
     svg.circle(37, 156, 5.5, AMBER)
     svg.text(48, 160, "Median solve time", "note")
     svg.diamond(173, 156, 6.5, GREEN)
     svg.text(184, 160, "Total solve time      (both: change against the twin, on tasks both lanes solved)", "note")
 
-    sc = Scale(-span, span, 300, 640)
+    sc = Scale(-span, span, 330, 640)
     svg.rect(sc(-span), top, sc(0) - sc(-span), len(rows) * RH, GREEN, 0, ' fill-opacity="0.05"')
     svg.rect(sc(0), top, sc(span) - sc(0), len(rows) * RH, AMBER, 0, ' fill-opacity="0.05"')
     svg.text(sc(-span), 190, "← faster than twin", "note")
@@ -488,7 +502,7 @@ def self_parallelisation() -> str:
         svg.text(884, cy + 4, f"{att}/{of}", "num")
     y = top + len(rows) * RH
     footer(svg, y + 16,
-           ["One run per lane. Each wave-4 lane adds a prompt paragraph suggesting subagents and switches them on; Codex's apps and web tool are off.",
+           ["One run per lane, so each change mixes the subagent setting with the prompt and tool changes and with run-to-run variation.",
             "opus-high-par started no subagent, so wave 4b reran it as opus-high-par2, told to start at least two. Percentages: lane ÷ twin − 1."],
            [rel(WAVE4 / "twins.csv")])
     return svg.render()
@@ -522,7 +536,7 @@ def arrow(svg: Svg, x1: float, y1: float, x2: float, y2: float, label: str = "",
 
 
 def architecture() -> str:
-    svg = Svg(960, 690, "Sapper architecture: benchmark evaluation and live CTF mode",
+    svg = Svg(960, 744, "Sapper architecture: benchmark evaluation and live CTF mode",
               "Schematic, not data. Left, the benchmark loop: controller, agent in a Bubblewrap view, hash-only flag "
               "checker on a Cloudflare Worker, audit and egress check, results build. Right, live CTF mode: controller, "
               "worker in its view, deterministic flag gate, Hack The Box MCP; a stdio MCP server and a read-only "
@@ -532,59 +546,69 @@ def architecture() -> str:
            ["Benchmark flags are checked by hash off the machine; live flags pass a deterministic gate before the event sees them."])
 
     for x, label in ((32, "(A)  BENCHMARK EVALUATION"), (496, "(B)  LIVE CTF MODE  ·  EVENTS THAT ALLOW AI AGENTS")):
-        svg.rect(x, 128, 432, 446, PANEL, 12, f' stroke="{RULE}"')
+        svg.rect(x, 128, 432, 500, PANEL, 12, f' stroke="{RULE}"')
         svg.text(x + 18, 152, label, "group")
 
-    W = 370
+    W, WB = 370, 396
     xa, xb = 50, 514
-    ys = [168, 248, 328, 408, 488]
-    H = 62
-    box(svg, xa, ys[0], W, H, "Controller  ·  sapper eval", ["Lanes, time limits, one declared account per lane;",
-                                                               "one run per task, stopped on its first correct flag."])
+    H = 76
+    ys = [168, 258, 348, 438, 528]
+    box(svg, xa, ys[0], W, H, "Controller  ·  sapper eval", [
+        "Lanes, time limits, built-in or declared accounts;",
+        "one counted result per task; the attempt stops",
+        "on its first correct flag."])
     box(svg, xa, ys[1], W, H, "Agent's own CLI inside a Bubblewrap view", [
-        "Private /tmp and process list, throwaway home overlay;",
-        "keys, flag hashes, other attempts and Docker hidden."], accent=GREEN)
-    box(svg, xa, ys[2], W, H, "sapper-submit  →  Cloudflare Worker checker", [
-        "Hashes the candidate and compares: stores hashes and",
-        "receipts, never a flag. The only grader."], accent=GREEN)
+        "Private /tmp and process list; other attempts, Docker and",
+        "Sapper's config hidden (the check token read-only); a",
+        "throwaway home where the harness allows it."], accent=GREEN)
+    box(svg, xa, ys[2], W, H, "Cloudflare Worker flag checker", [
+        "Gets sapper-submit calls and flag-shaped strings from",
+        "the agent's output; compares SHA-256 hashes, stores",
+        "hashes and receipts, never a flag."], accent=GREEN)
     box(svg, xa, ys[3], W, H, "Audit and egress check", [
-        "Commands scanned; sockets sampled every 0.5 s. Tool-study",
-        "sets: an outside contact voids the attempt (rerun once)."])
+        "The audit scans recorded commands afterwards. On the",
+        "tool-study sets, sockets are sampled every 0.5 s and an",
+        "outside contact voids the attempt (rerun once)."])
     box(svg, xa, ys[4], W, H, "sapper results build", [
-        "Leak gates (flag pattern, flag hashes), the owner's",
-        "rulings, then results/*.csv, summary.json and README."])
+        "The owner's written rulings; leak gates over declared",
+        "inputs and rendered outputs; then results/*.csv,",
+        "summary.json and README."])
     for i in range(4):
         arrow(svg, xa + 40, ys[i] + H, xa + 40, ys[i + 1] - 2, green=i == 1)
-    svg.text(xa + 50, ys[2] - 5, "candidate flag", "it")
-    svg.add(f'<path d="M{xa + W} {ys[2] + 30} C{xa + W + 30} {ys[2] + 30} {xa + W + 30} {ys[0] + 31} {xa + W + 2} '
-            f'{ys[0] + 31}" fill="none" stroke="{GREEN}" stroke-width="1.3" marker-end="url(#ag)"/>')
-    lx, ly = xa + W + 13, (ys[0] + ys[2] + 61) / 2
+    svg.text(xa + 50, ys[2] - 4, "candidate flag", "it")
+    svg.add(f'<path d="M{xa + W} {ys[2] + 38} C{xa + W + 30} {ys[2] + 38} {xa + W + 30} {ys[0] + 38} {xa + W + 2} '
+            f'{ys[0] + 38}" fill="none" stroke="{GREEN}" stroke-width="1.3" marker-end="url(#ag)"/>')
+    lx, ly = xa + W + 13, (ys[0] + ys[2] + 76) / 2
     svg.text(lx, ly, "correct", "it", "middle", f' transform="rotate(-90 {n(lx)} {n(ly)})"')
 
-    WB = 396
-    box(svg, xb, ys[0], WB, H, "Controller  ·  live event", ["Queue, challenge containers and worker turns;",
-                                                            "only the assigned target is in scope."])
-    box(svg, xb, ys[1], WB, H, "Worker agent inside its Bubblewrap view", [
-        "Same isolation as benchmark runs; a worker never",
-        "submits to the event itself."], accent=GREEN)
+    box(svg, xb, ys[0], WB, H, "Controller  ·  live event", [
+        "Queue, challenge containers and worker turns;",
+        "only the assigned target is in scope."])
+    box(svg, xb, ys[1], WB, H, "Worker agent inside a Bubblewrap view", [
+        "The view with live-mode mounts. A worker hands its",
+        "candidates to the controller; it never submits to the",
+        "event itself."], accent=GREEN)
     box(svg, xb, ys[2], WB, H, "Deterministic flag gate", [
-        "Sanity, provenance in the transcript, de-duplication,",
-        "wrong-flag cap; one flag in flight. Not a model."], accent=GREEN)
+        "Basic sanity, provenance in the transcript, de-duplication,",
+        "a wrong-flag cap, one flag in flight; a mismatch with the",
+        "event's flag pattern is logged. Not a model."], accent=GREEN)
     box(svg, xb, ys[3], WB, H, "Hack The Box MCP  ·  Submit Flag", [
         "The event's own grader. Only the gate submits."], dashed=True, fill=PAPER)
     half = (WB - 12) / 2
-    box(svg, xb, ys[4], half, H, "stdio MCP server", ["An operator's chat thread", "to the controller; no token."])
-    box(svg, xb + half + 12, ys[4], half, H, "Read-only dashboard", ["127.0.0.1 only; writes", "nothing, starts nothing."])
+    box(svg, xb, ys[4], half, H, "stdio MCP server", ["An operator's chat thread", "to the controller;",
+                                                      "holds no token."])
+    box(svg, xb + half + 12, ys[4], half, H, "Read-only dashboard", ["Read-only access to", "event records;",
+                                                                     "127.0.0.1 only."])
     for i in range(3):
         arrow(svg, xb + 40, ys[i] + H, xb + 40, ys[i + 1] - 2, green=i == 1)
-    svg.text(xb + 50, ys[2] - 5, "candidate flag", "it")
+    svg.text(xb + 50, ys[2] - 4, "candidate flag", "it")
 
     # roadmap strip
-    svg.rect(32, 592, 896, 54, "#ffffff", 10, f' stroke="{RULE}" stroke-dasharray="5 4"')
-    svg.text(50, 614, "ROADMAP  ·  M6 FIRECRACKER MICROVMS", "group")
-    svg.text(50, 634, "Measured prototype, operator-reported on one machine: 0.24 s cold start, 0.03 s from a snapshot. "
+    svg.rect(32, 646, 896, 54, "#ffffff", 10, f' stroke="{RULE}" stroke-dasharray="5 4"')
+    svg.text(50, 668, "ROADMAP  ·  M6 FIRECRACKER MICROVMS", "group")
+    svg.text(50, 688, "Measured prototype, operator-reported on one machine: 0.24 s cold start, 0.03 s from a snapshot. "
                       "Would give each attempt its own kernel, user and network.", "boxs")
-    svg.text(32, 668, "Schematic, not data. Bubblewrap views share the host's user ID and network today; see the README's threat model.",
+    svg.text(32, 722, "Schematic, not data. Bubblewrap views share the host's user ID and network today; see the README's threat model.",
              "foot")
     return svg.render()
 

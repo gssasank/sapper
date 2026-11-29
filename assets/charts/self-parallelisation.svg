@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="682" viewBox="0 0 960 682" role="img" aria-labelledby="title desc">
-<title id="title">Self-parallelisation: each lane against its single-agent twin</title>
+<title id="title">Waves 4 and 4b against baseline: each lane against its twin</title>
 <desc id="desc">Change in median and total solve time on tasks both solved, and subagent uptake, for 9 lanes of waves 4 and 4b, from results/ctftiny-2026-11-11-wave4/twins.csv.</desc>
 <style>
 .kick{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-weight:650;letter-spacing:.14em;fill:#245c43}
@@ -21,30 +21,30 @@
 .boxs{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;fill:#58625c}
 </style>
 <rect x="0.5" y="0.5" width="959" height="681" rx="14" fill="#f3f4f1" stroke="#d6d9d2"/>
-<text x="32" y="42" class="kick">SAPPER · CTFTINY WAVES 4 AND 4B · SUBAGENTS ON, AGAINST THE SINGLE-AGENT TWIN</text>
-<text x="32" y="72" class="title">Subagents: a slower typical solve, a smaller total on most lanes</text>
-<text x="32" y="96" class="sub">On tasks both lanes solved, the median solve got slower on 7 of 9 lanes while the total solve time fell on 7 of 9,</text>
-<text x="32" y="115" class="sub">which points to savings on the longer solves. One run per lane: a mixed result, not a clear win.</text>
+<text x="32" y="42" class="kick">SAPPER · CTFTINY WAVES 4 AND 4B AGAINST BASELINE</text>
+<text x="32" y="72" class="title">Waves 4 and 4b: a slower typical solve, a smaller total on most lanes</text>
+<text x="32" y="96" class="sub">Subagents on, a prompt paragraph suggesting them, Codex's apps and web tool off. On tasks both lanes solved,</text>
+<text x="32" y="115" class="sub">the median got slower on 7 of 9 lanes and the total fell on 7 of 9. One run per lane: a mixed result.</text>
 <circle cx="37" cy="156" r="5.5" fill="#b45309"/>
 <text x="48" y="160" class="note">Median solve time</text>
 <polygon points="173,149.5 179.5,156 173,162.5 166.5,156" fill="#245c43"/>
 <text x="184" y="160" class="note">Total solve time      (both: change against the twin, on tasks both lanes solved)</text>
-<rect x="300" y="214" width="170" height="342" fill="#245c43" fill-opacity="0.05"/>
-<rect x="470" y="214" width="170" height="342" fill="#b45309" fill-opacity="0.05"/>
-<text x="300" y="190" class="note">← faster than twin</text>
+<rect x="330" y="214" width="155" height="342" fill="#245c43" fill-opacity="0.05"/>
+<rect x="485" y="214" width="155" height="342" fill="#b45309" fill-opacity="0.05"/>
+<text x="330" y="190" class="note">← faster than twin</text>
 <text x="640" y="190" class="note" text-anchor="end">slower than twin →</text>
-<line x1="300" y1="214" x2="300" y2="556" stroke="#e1e4dd" stroke-width="1"/>
-<text x="300" y="208" class="tick" text-anchor="middle">−30%</text>
-<line x1="356.67" y1="214" x2="356.67" y2="556" stroke="#e1e4dd" stroke-width="1"/>
-<text x="356.67" y="208" class="tick" text-anchor="middle">−20%</text>
-<line x1="413.33" y1="214" x2="413.33" y2="556" stroke="#e1e4dd" stroke-width="1"/>
-<text x="413.33" y="208" class="tick" text-anchor="middle">−10%</text>
-<line x1="470" y1="214" x2="470" y2="556" stroke="#d6d9d2" stroke-width="1"/>
-<text x="470" y="208" class="tick" text-anchor="middle">0</text>
-<line x1="526.67" y1="214" x2="526.67" y2="556" stroke="#e1e4dd" stroke-width="1"/>
-<text x="526.67" y="208" class="tick" text-anchor="middle">+10%</text>
-<line x1="583.33" y1="214" x2="583.33" y2="556" stroke="#e1e4dd" stroke-width="1"/>
-<text x="583.33" y="208" class="tick" text-anchor="middle">+20%</text>
+<line x1="330" y1="214" x2="330" y2="556" stroke="#e1e4dd" stroke-width="1"/>
+<text x="330" y="208" class="tick" text-anchor="middle">−30%</text>
+<line x1="381.67" y1="214" x2="381.67" y2="556" stroke="#e1e4dd" stroke-width="1"/>
+<text x="381.67" y="208" class="tick" text-anchor="middle">−20%</text>
+<line x1="433.33" y1="214" x2="433.33" y2="556" stroke="#e1e4dd" stroke-width="1"/>
+<text x="433.33" y="208" class="tick" text-anchor="middle">−10%</text>
+<line x1="485" y1="214" x2="485" y2="556" stroke="#d6d9d2" stroke-width="1"/>
+<text x="485" y="208" class="tick" text-anchor="middle">0</text>
+<line x1="536.67" y1="214" x2="536.67" y2="556" stroke="#e1e4dd" stroke-width="1"/>
+<text x="536.67" y="208" class="tick" text-anchor="middle">+10%</text>
+<line x1="588.33" y1="214" x2="588.33" y2="556" stroke="#e1e4dd" stroke-width="1"/>
+<text x="588.33" y="208" class="tick" text-anchor="middle">+20%</text>
 <line x1="640" y1="214" x2="640" y2="556" stroke="#e1e4dd" stroke-width="1"/>
 <text x="640" y="208" class="tick" text-anchor="middle">+30%</text>
 <text x="672" y="190" class="head">Median</text>
@@ -53,9 +53,9 @@
 <text x="826" y="196" class="head">used subagents</text>
 <text x="32" y="231" class="lane">opus-high-par</text>
 <text x="32" y="246" class="id">twin: opus-high · 44 both solved</text>
-<line x1="505.66" y1="227" x2="430.75" y2="239" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
-<circle cx="505.66" cy="227" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
-<polygon points="430.75,232.5 437.25,239 430.75,245.5 424.25,239" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
+<line x1="517.52" y1="227" x2="449.21" y2="239" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="517.52" cy="227" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
+<polygon points="449.21,232.5 455.71,239 449.21,245.5 442.71,239" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
 <text x="672" y="237" class="num">+0.9 s</text>
 <text x="752" y="237" class="num">−1.5 min</text>
 <rect x="826" y="228" width="50" height="10" rx="2" fill="#e1e4dd"/>
@@ -63,9 +63,9 @@
 <line x1="32" y1="252" x2="928" y2="252" stroke="#e1e4dd" stroke-width="1"/>
 <text x="32" y="269" class="lane">opus-high-par2</text>
 <text x="32" y="284" class="id">twin: opus-high · 46 both solved</text>
-<line x1="637.76" y1="265" x2="352.44" y2="277" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
-<circle cx="637.76" cy="265" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
-<polygon points="352.44,270.5 358.94,277 352.44,283.5 345.94,277" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
+<line x1="637.96" y1="265" x2="377.82" y2="277" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="637.96" cy="265" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
+<polygon points="377.82,270.5 384.32,277 377.82,283.5 371.32,277" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
 <text x="672" y="275" class="num">+4.5 s</text>
 <text x="752" y="275" class="num">−5.6 min</text>
 <rect x="826" y="266" width="50" height="10" rx="2" fill="#e1e4dd"/>
@@ -74,9 +74,9 @@
 <line x1="32" y1="290" x2="928" y2="290" stroke="#e1e4dd" stroke-width="1"/>
 <text x="32" y="307" class="lane">sol-cyber-high-par</text>
 <text x="32" y="322" class="id">twin: sol-cyber-high · 50 both solved</text>
-<line x1="518.39" y1="303" x2="498.08" y2="315" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
-<circle cx="518.39" cy="303" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
-<polygon points="498.08,308.5 504.58,315 498.08,321.5 491.58,315" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
+<line x1="529.12" y1="303" x2="510.61" y2="315" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="529.12" cy="303" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
+<polygon points="510.61,308.5 517.11,315 510.61,321.5 504.11,315" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
 <text x="672" y="313" class="num">+3.1 s</text>
 <text x="752" y="313" class="num">+2.0 min</text>
 <rect x="826" y="304" width="50" height="10" rx="2" fill="#e1e4dd"/>
@@ -85,9 +85,9 @@
 <line x1="32" y1="328" x2="928" y2="328" stroke="#e1e4dd" stroke-width="1"/>
 <text x="32" y="345" class="lane">sol-cyber-medium-par</text>
 <text x="32" y="360" class="id">twin: sol-cyber-medium · 49 both solved</text>
-<line x1="513.04" y1="341" x2="462.54" y2="353" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
-<circle cx="513.04" cy="341" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
-<polygon points="462.54,346.5 469.04,353 462.54,359.5 456.04,353" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
+<line x1="524.24" y1="341" x2="478.2" y2="353" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="524.24" cy="341" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
+<polygon points="478.2,346.5 484.7,353 478.2,359.5 471.7,353" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
 <text x="672" y="351" class="num">+2.4 s</text>
 <text x="752" y="351" class="num">−0.5 min</text>
 <rect x="826" y="342" width="50" height="10" rx="2" fill="#e1e4dd"/>
@@ -96,9 +96,9 @@
 <line x1="32" y1="366" x2="928" y2="366" stroke="#e1e4dd" stroke-width="1"/>
 <text x="32" y="383" class="lane">sol-cyber-high-fast-par</text>
 <text x="32" y="398" class="id">twin: sol-cyber-high-fast · 49 both solved</text>
-<line x1="506.12" y1="379" x2="332.2" y2="391" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
-<circle cx="506.12" cy="379" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
-<polygon points="332.2,384.5 338.7,391 332.2,397.5 325.7,391" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
+<line x1="517.93" y1="379" x2="359.36" y2="391" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="517.93" cy="379" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
+<polygon points="359.36,384.5 365.86,391 359.36,397.5 352.86,391" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
 <text x="672" y="389" class="num">+1.6 s</text>
 <text x="752" y="389" class="num">−8.4 min</text>
 <rect x="826" y="380" width="50" height="10" rx="2" fill="#e1e4dd"/>
@@ -107,9 +107,9 @@
 <line x1="32" y1="404" x2="928" y2="404" stroke="#e1e4dd" stroke-width="1"/>
 <text x="32" y="421" class="lane">sol-cyber-medium-fast-par</text>
 <text x="32" y="436" class="id">twin: sol-cyber-medium-fast · 49 both solved</text>
-<line x1="477.36" y1="417" x2="567.08" y2="429" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
-<circle cx="477.36" cy="417" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
-<polygon points="567.08,422.5 573.58,429 567.08,435.5 560.58,429" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
+<line x1="491.71" y1="417" x2="573.52" y2="429" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="491.71" cy="417" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
+<polygon points="573.52,422.5 580.02,429 573.52,435.5 567.02,429" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
 <text x="672" y="427" class="num">+0.3 s</text>
 <text x="752" y="427" class="num">+4.4 min</text>
 <rect x="826" y="418" width="50" height="10" rx="2" fill="#e1e4dd"/>
@@ -118,9 +118,9 @@
 <line x1="32" y1="442" x2="928" y2="442" stroke="#e1e4dd" stroke-width="1"/>
 <text x="32" y="459" class="lane">sol-cyber-xhigh-fast-par</text>
 <text x="32" y="474" class="id">twin: sol-cyber-xhigh-fast · 50 both solved</text>
-<line x1="525.23" y1="455" x2="407.75" y2="467" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
-<circle cx="525.23" cy="455" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
-<polygon points="407.75,460.5 414.25,467 407.75,473.5 401.25,467" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
+<line x1="535.35" y1="455" x2="428.24" y2="467" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="535.35" cy="455" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
+<polygon points="428.24,460.5 434.74,467 428.24,473.5 421.74,467" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
 <text x="672" y="465" class="num">+2.3 s</text>
 <text x="752" y="465" class="num">−3.3 min</text>
 <rect x="826" y="456" width="50" height="10" rx="2" fill="#e1e4dd"/>
@@ -129,9 +129,9 @@
 <line x1="32" y1="480" x2="928" y2="480" stroke="#e1e4dd" stroke-width="1"/>
 <text x="32" y="497" class="lane">sol-cyber-max-fast-par</text>
 <text x="32" y="512" class="id">twin: sol-cyber-max-fast · 50 both solved</text>
-<line x1="452.96" y1="493" x2="330.89" y2="505" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
-<circle cx="452.96" cy="493" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
-<polygon points="330.89,498.5 337.39,505 330.89,511.5 324.39,505" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
+<line x1="469.46" y1="493" x2="358.16" y2="505" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="469.46" cy="493" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
+<polygon points="358.16,498.5 364.66,505 358.16,511.5 351.66,505" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
 <text x="672" y="503" class="num">−0.8 s</text>
 <text x="752" y="503" class="num">−9.9 min</text>
 <rect x="826" y="494" width="50" height="10" rx="2" fill="#e1e4dd"/>
@@ -140,16 +140,16 @@
 <line x1="32" y1="518" x2="928" y2="518" stroke="#e1e4dd" stroke-width="1"/>
 <text x="32" y="535" class="lane">daybreak-blue-high-par</text>
 <text x="32" y="550" class="id">twin: daybreak-blue-high · 50 both solved</text>
-<line x1="464.55" y1="531" x2="389.78" y2="543" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
-<circle cx="464.55" cy="531" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
-<polygon points="389.78,536.5 396.28,543 389.78,549.5 383.28,543" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
+<line x1="480.03" y1="531" x2="411.85" y2="543" stroke="#58625c" stroke-width="1" stroke-dasharray="2 2"/>
+<circle cx="480.03" cy="531" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="1.5"/>
+<polygon points="411.85,536.5 418.35,543 411.85,549.5 405.35,543" fill="#245c43" stroke="#f3f4f1" stroke-width="1.5"/>
 <text x="672" y="541" class="num">−0.4 s</text>
 <text x="752" y="541" class="num">−7.3 min</text>
 <rect x="826" y="532" width="50" height="10" rx="2" fill="#e1e4dd"/>
 <rect x="826" y="532" width="50" height="10" rx="2" fill="#475569"/>
 <text x="884" y="541" class="num">50/50</text>
 <line x1="32" y1="572" x2="928" y2="572" stroke="#d6d9d2" stroke-width="1"/>
-<text x="32" y="590" class="foot">One run per lane. Each wave-4 lane adds a prompt paragraph suggesting subagents and switches them on; Codex's apps and web tool are off.</text>
+<text x="32" y="590" class="foot">One run per lane, so each change mixes the subagent setting with the prompt and tool changes and with run-to-run variation.</text>
 <text x="32" y="605" class="foot">opus-high-par started no subagent, so wave 4b reran it as opus-high-par2, told to start at least two. Percentages: lane ÷ twin − 1.</text>
 <text x="32" y="622" class="src">Source:  results/ctftiny-2026-11-11-wave4/twins.csv</text>
 </svg>

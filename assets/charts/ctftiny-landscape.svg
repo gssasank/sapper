@@ -22,8 +22,8 @@
 </style>
 <rect x="0.5" y="0.5" width="959" height="853" rx="14" fill="#f3f4f1" stroke="#d6d9d2"/>
 <text x="32" y="42" class="kick">SAPPER · CTFTINY, 50 TASKS · ONE RUN PER LANE</text>
-<text x="32" y="72" class="title">CTFTiny is saturated: the ceiling is reached, speed and cost now separate lanes</text>
-<text x="32" y="96" class="sub">7 of 11 first-evaluation lanes solved all 50; the fastest median solve was 10.8 s (mythos-medium).</text>
+<text x="32" y="72" class="title">CTFTiny near its ceiling: 7 of 11 baseline lanes solved every task</text>
+<text x="32" y="96" class="sub">Observed in one run per lane: the fastest median solve was 10.8 s (mythos-medium).</text>
 <text x="32" y="115" class="sub">DeepSeek flash solved all 50 for $0.77 at the rate in force (flash-max, the whole run).</text>
 <circle cx="37" cy="148" r="5" fill="#b45309"/>
 <text x="48" y="152" class="note">Anthropic models</text>
@@ -58,7 +58,7 @@
 <text x="745" y="196" class="tick" text-anchor="middle">45 s</text>
 <line x1="792" y1="202" x2="792" y2="740" stroke="#e1e4dd" stroke-width="1"/>
 <text x="792" y="196" class="tick" text-anchor="middle">60 s</text>
-<text x="32" y="224" class="group">FIRST EVALUATION, 2026-11-11 · EACH MODEL THROUGH ITS VENDOR'S OWN AGENT · 2 H CAP</text>
+<text x="32" y="224" class="group">BASELINE, 2026-11-11 · 11 LANES, EACH MODEL THROUGH ITS VENDOR'S OWN AGENT · 2 H CAP</text>
 <text x="32" y="251" class="lane">opus-high</text>
 <text x="32" y="265" class="id">Claude Code · claude-opus-5-5</text>
 <line x1="354.76" y1="253" x2="497.56" y2="253" stroke="#18201c" stroke-width="1.2"/>

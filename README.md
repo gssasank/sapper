@@ -6,25 +6,25 @@
 **Sapper is a research harness for measuring AI agents on capture-the-flag (CTF) security challenges: it runs
 vendor agents and open-source agent harnesses side by side under one isolation, grading and audit regime.
 No agent grades its own work. Flags are checked by hash off the machine, every attempt is audited, and every
-published number is rebuilt from the run records by one command.**
+result table is rebuilt from the run records by one command.**
 
 ![Sapper: an illustrated trench map with a French château](assets/sapper-banner.png)
 
 ## Research highlights
 
-- **CTFTiny is saturated, so speed and cost now separate frontier agents.** Of 11 lanes (Claude, GPT and DeepSeek
-  models, each through its vendor's own agent), 7 solved all 50 tasks. The fastest median solve was 10.8 s
-  (`mythos-medium`), and DeepSeek flash solved all 50 for $0.77.
+- **CTFTiny is near its ceiling.** Of 11 baseline lanes (Claude, GPT and DeepSeek models, each through its vendor's
+  own agent), 7 solved all 50 tasks. With the solve count saturated, the lanes differed mainly in time and cost: the
+  fastest median solve was 10.8 s (`mythos-medium`), and DeepSeek flash solved all 50 for $0.77.
   [Results](results/ctftiny-2026-11-11/README.md)
 - **Same model, different harness.** On 58 harder NYU CTF Bench tasks (`minefield-lvl1-60`), `deepseek-flash` was
-  run through DeepSeek's own harness, Pi and KISS Sorcar, paired per task. Over the 53 tasks valid on every lane they
-  solved 52, 51 and 48. Median capped time ran from 139.6 s (Pi) to 206.7 s (KISS), and list cost from $4.54 to
-  $6.54. One finding came from reading code rather than runs: KISS's cost-based context compaction rarely fires
-  on DeepSeek, whose cache reads cost 1/50 of a cache miss.
-  [Study](#same-model-harness-study-separating-model-capability-from-agent-harness-design)
-- **Self-parallelisation is a trade-off, not a free win.** With subagents switched on, the median solve got slower
-  on 7 of 9 lanes, while the total solve time on jointly solved tasks fell on 7 of 9.
-  [Results](results/ctftiny-2026-11-11-wave4/README.md)
+  run through DeepSeek's own harness, Pi and KISS Sorcar, paired per task. Over the 53 shared tasks (void and
+  set-aside attempts excluded, a provider error counted as a miss) they solved 52, 51 and 48. Each lane's median
+  capped time ran from 139.6 s (Pi) to 206.7 s (KISS), and its list cost from $4.54 to $6.54. One integration finding:
+  KISS compacts context only when that pays for the cache miss it causes, and DeepSeek's cache reads cost 1/50 of a
+  miss. [Study](#same-model-harness-study-separating-model-capability-from-agent-harness-design)
+- **Self-parallelisation is a trade-off, not a free win.** With subagents switched on, a prompt paragraph
+  suggesting them and Codex's apps off, the median solve got slower on 7 of 9 lanes, while the total solve time on
+  jointly solved tasks fell on 7 of 9. [Results](results/ctftiny-2026-11-11-wave4/README.md)
 - **Live validation.** At the Duke AI CTF, a 24-hour Hack The Box event that allowed AI agents, the team solved 16
   of 16 challenges and won. Sapper's controller made 9 of the solves and backup agent sessions made the other 7.
   No wrong flag was submitted. *Operator-reported; there is no published record.*
@@ -39,32 +39,38 @@ uv run sapper htb page --demo    # the live dashboard playing its demo script: h
 uv run pytest                    # the offline test suite: no keys, no network, no run records
 ```
 
-The demo reads no files and starts no probes. Running real agents needs the [full setup](#full-setup).
+The demo serves the page's bundled assets with a scripted view: it reads no event records, runs no usage probes
+and needs no keys. Running real agents needs the [full setup](#full-setup).
 
 ## How it works
 
 ![Sapper architecture: benchmark evaluation on the left, live CTF mode on the right](assets/charts/architecture.svg)
 
 **Benchmark evaluation.** The controller (`sapper eval`) runs each lane, meaning a model at a reasoning effort
-through one harness, once on every task. Each attempt starts the agent's own command-line tool inside a
-[Bubblewrap](https://github.com/containers/bubblewrap) view. The view gives it a private `/tmp` and process list
-and a throwaway home folder, and hides the keys, the flag hashes, other attempts and Docker. A candidate flag goes
-through `sapper-submit` to a [Cloudflare Worker](checker/README.md). The Worker hashes the flag and compares it
-with a stored SHA-256; it never stores a flag. The attempt stops on its first correct flag. Afterwards an audit
-scans every command, and an egress check samples the attempt's sockets. `sapper results build` then applies the
-owner's written rulings, passes every file through two leak gates (a flag-shaped pattern and the flag hashes), and
-writes the tables under [`results/`](results/README.md).
+through one harness, on every task, and keeps one counted result per task. Each attempt starts the agent's own
+command-line tool inside a [Bubblewrap](https://github.com/containers/bubblewrap) view. The view gives it a private
+`/tmp` and process list. It hides other attempts, the prepared benchmarks, Docker and Sapper's configuration
+folder; the one exception is the checker token file, shown read-only so that `sapper-submit` works. Harnesses that
+allow it also get a throwaway home folder. Claude Code and Codex keep the real one, because their logins refresh
+there. The [flag checker](checker/README.md), a Cloudflare Worker, receives the agent's `sapper-submit` calls and
+any flag-shaped strings found in its output. It hashes each candidate and compares it with a stored SHA-256; it
+never stores a flag. The attempt stops on its first correct flag. Afterwards an audit scans the recorded commands.
+On the tool-study sets, an egress watcher also samples the attempt's sockets during the run. `sapper results build`
+then applies the owner's written rulings, runs two leak gates over the declared inputs and rendered outputs (a
+flag-shaped pattern and the flag hashes), and writes the tables under [`results/`](results/README.md).
 
 **Live CTF mode** is for events that allow AI agents. A controller takes challenges from a queue and starts worker
-agents in the same kind of view. Every candidate flag passes a deterministic gate before Hack The Box's MCP server
-receives it. The gate checks the flag's form, confirms it appears in the transcript, removes duplicates and caps
-wrong flags; it is not a model. A stdio MCP server lets an operator's chat thread talk to the controller without
-holding a token. A read-only dashboard serves on `127.0.0.1` only.
+agents in Bubblewrap views with live-mode mounts. Every candidate flag passes a deterministic gate before Hack The
+Box's MCP server receives it. The gate checks basic sanity, confirms that the candidate appears in the transcript,
+removes duplicates and caps wrong flags; it also logs a candidate that does not match the event's flag pattern. The
+gate is not a model. A stdio MCP server lets an operator's chat thread talk to the controller without holding a
+token. A dashboard with read-only access to the event records serves on `127.0.0.1` only.
 
 ## Results
 
 All tables below are summaries. Each links to a result set that `sapper results build` regenerated from the run
-records, with its method, rulings, per-task grid and machine-readable CSV/JSON. One run per lane throughout.
+records, with its method, rulings, per-task grid and machine-readable CSV/JSON. Every lane has one counted result
+per task, and each lane ran once.
 
 ### CTFTiny: 50 tasks, 11 frontier lanes
 
@@ -91,8 +97,11 @@ intervals overlap are not ranked.
 ### Same-model harness study: separating model capability from agent-harness design
 
 Agent results usually bundle two things: the model, and the harness around it (prompt, tools, context management,
-error handling). This study holds the model fixed and varies only the harness. Every lane runs `deepseek-flash` at
-`max` effort, on one declared account, with a 30-minute cap and no retries. Three harnesses are compared:
+error handling). This study holds the requested model alias and effort fixed: every lane runs `deepseek-flash` at
+`max` effort. The three paired lanes on the harder subset also share one declared account, one task list, one
+frozen commit and a 30-minute cap. Lanes ran with `--no-retries`, so a provider error or limit is the result; only
+egress reruns and restarts of attempts cut by a halt remain. Run dates, load and isolation differed for some lanes,
+as marked below. Three harnesses are compared:
 
 - **DeepSeek Harness**, the vendor's own command-line agent (0.2.1-rc.2): shell, image reading and change-directory.
 - **Pi** (1.6.0), a minimal open-source coding harness, run with its shell and file tools and no extensions.
@@ -104,22 +113,25 @@ error handling). This study holds the model fixed and varies only the harness. E
     off: they need KISS's daemon listening on loopback, which the agent's own shell could also reach in today's
     shared-network views.
 
-![Same model, different harness: solved, median time and list cost on 58 harder tasks and on CTFTiny](assets/charts/harness-comparison.svg)
+![The same requested model through three harnesses: solved, lane median time and lane list cost on 58 harder tasks and on CTFTiny](assets/charts/harness-comparison.svg)
 
 **Harder NYU CTF subset: 58 tasks of `minefield-lvl1-60`, paired per task**
 ([`results/compare-minefield-lvl1-flash`](results/compare-minefield-lvl1-flash/README.md))
 
-| Harness | Solved, 53 tasks valid on the 3 paired lanes | Solved, 51 tasks valid on all 4 | Median capped time | List cost (minimum) |
+| Harness | Solved, 53 shared tasks (3 paired lanes) | Solved, 51 shared tasks (all 4) | Lane median capped time | Lane list cost (minimum) |
 |---|---|---|---|---|
 | DeepSeek Harness | 52 | 50 | 176.0 s | $4.54 |
 | Pi | 51 | 49 | 139.6 s | $5.52 |
 | KISS Sorcar, four tools | 48 | 46 | 206.7 s | $6.54 |
 | KISS Sorcar, authors' profile ‡ | – | 48 | 246.5 s | $6.74 |
 
-An attempt that contacted a host other than its challenge server, or whose commands named one, is void and rerun once; a task leaves the
-comparison when any compared lane's counted attempt is void or set aside. The capped time counts a miss as the 30
-minutes. ‡ This lane was frozen two days later from a later commit, with the throwaway home folder, so it is shown
-beside the others and never paired with them. Per-task data:
+An attempt that contacted a host other than its challenge server, or whose commands named one, is void and rerun
+once. A shared task is one where no compared lane's counted attempt is void or set aside by hand ruling; KISS's one
+provider error counts as a miss. The published pairwise tables also leave out errors and usage limits. The time and
+cost columns are per lane, not per shared task: the median runs over the lane's own valid tasks with a miss
+counted at 30 minutes, and the cost sums each task's counted attempt. ‡ This lane was frozen two days later from a
+later commit, with the throwaway home folder, so it is shown beside the others and never paired with them. Per-task
+data:
 [`tasks.csv`](results/compare-minefield-lvl1-flash/tasks.csv); pairwise counts and median time ratios:
 [`pairs.csv`](results/compare-minefield-lvl1-flash/pairs.csv).
 
@@ -138,19 +150,18 @@ not a controlled comparison.
 
 **What the study does and does not show.**
 
-- **Solve counts barely move; time and cost do.** On the harder subset the three paired lanes are within four
-  solves of each other. With one run per task, that is not a significant difference. The median capped time differs
-  by about 1.5× (139.6 s against 206.7 s), and the list cost by about 1.4× ($4.54 against $6.54).
+- **Solve counts move little; time and cost move more.** On the harder subset the three paired lanes are within
+  four solves of each other, and one run per task cannot show whether such gaps would recur. Each lane's median
+  capped time differs by about 1.5× (139.6 s against 206.7 s), and its list cost by about 1.4× ($4.54 against
+  $6.54).
 - **Compaction meets cache pricing.** KISS compacts context only when the tokens it drops pay for the cache miss
-  the compaction causes. At DeepSeek's prices, a cache read costs 1/50 of a miss ($0.006 against $0.30 per million
-  tokens, [`prices.toml`](src/sapper/prices.toml)), so that test passes only when about half the context can go.
-  On DeepSeek the heuristic rarely fires before KISS's 70% hand-over to a fresh session. The rule is sound in
-  general; this provider's pricing just means it seldom triggers.
-- **A large fixed prompt.** The authors' profile sends KISS's own system prompt, about 33k characters, with every
-  request. It was slower than the four-tool lane on both task sets: CTFTiny median 50.0 s against 38.7 s (+29%),
-  harder subset 246.5 s against 206.7 s (+19%). The relative gap is larger on the short tasks, as a fixed
-  per-request cost would predict, but those runs also differed in date, load and commit, and no ablation isolates
-  the prompt.
+  the compaction causes. At DeepSeek's prices a cache read costs 1/50 of a miss ($0.006 against $0.30 per million
+  tokens, [`prices.toml`](src/sapper/prices.toml)), which sets a high bar for that test. In one acceptance run of
+  the authors' profile on a long development task, the context reached about 213k tokens without compacting.
+- **A large fixed prompt.** In the authors' profile, the main agent's system prompt is KISS's own (about 33k
+  characters, measured on a scripted run). That lane was slower than the four-tool lane on both task sets: CTFTiny
+  median 50.0 s against 38.7 s (+29%), harder subset 246.5 s against 206.7 s (+19%). Those runs also differed in
+  date, load and commit, and no ablation separates the prompt from the other differences.
 - **Prompts differ by design.** The four-tool KISS lane, DeepSeek Harness and Pi receive Sapper's evaluation prompt.
   The authors' profile receives KISS's own system prompt, with Sapper's prompt as the task.
 - **Scope.** KISS Sorcar reads an OpenAI-style `refusal` field as plain text, so it runs only on providers that
@@ -161,13 +172,14 @@ not a controlled comparison.
 The engineering note on running KISS Sorcar inside Sapper, with both profiles, the safety closures and the open
 caveats, is in [`harnesses/kiss/README.md`](harnesses/kiss/README.md).
 
-### Self-parallelisation: waves 4 and 4b
+### Self-parallelisation: waves 4 and 4b against baseline
 
-![Self-parallelisation: change in median and total solve time against each lane's single-agent twin, and subagent uptake](assets/charts/self-parallelisation.svg)
+![Waves 4 and 4b against baseline: change in median and total solve time against each lane's twin, and subagent uptake](assets/charts/self-parallelisation.svg)
 
 The GPT lanes and Opus 5.5 high ran CTFTiny again with subagents switched on and a prompt paragraph suggesting them.
 Codex's built-in apps and web tool were switched off. Opus started no subagent, so wave 4b reran it as
-`opus-high-par2`, told to start at least two. Each lane is compared with its baseline twin on the tasks both solved.
+`opus-high-par2`, told to start at least two. Each lane is compared with its baseline twin on the tasks both solved, so each difference mixes the subagent
+setting with the prompt and tool changes and with run-to-run variation.
 
 | Lane | Median (lane / twin) | Total (lane / twin) | Attempts with subagents |
 |---|---|---|---|
@@ -179,9 +191,9 @@ Codex's built-in apps and web tool were switched off. Opus started no subagent, 
 
 Five of the 9 lanes are shown. All of them, with mean times, "faster on" counts and refusals:
 [`results/ctftiny-2026-11-11-wave4`](results/ctftiny-2026-11-11-wave4/README.md)
-([`twins.csv`](results/ctftiny-2026-11-11-wave4/twins.csv)). The typical task got a few seconds slower, while the total shrank on most lanes, which points to the
-savings coming on the longer solves. Two lanes (`sol-cyber-high-par`, `sol-cyber-medium-fast-par`) got slower on
-both measures.
+([`twins.csv`](results/ctftiny-2026-11-11-wave4/twins.csv)). The median moved by a few seconds while the total
+shrank on most lanes. Two lanes (`sol-cyber-high-par`, `sol-cyber-medium-fast-par`) got slower on both measures,
+and two (`sol-cyber-max-fast-par`, `daybreak-blue-high-par`) faster on both.
 
 The figures are rebuilt from the committed CSV and JSON files by `uv run python scripts/build_charts.py`
 (standard library only); `tests/test_charts.py` checks that the committed SVGs match byte for byte.
@@ -192,7 +204,7 @@ The figures are rebuilt from the committed CSV and JSON files by `uv run python 
 network are still shared.
 
 - **What the view stops.** It stops an agent from reading other attempts, the prepared benchmarks, Sapper's keys
-  and flag hashes, or the Docker socket by ordinary means. It does not contain an agent that sets out to escape. An
+  and flag hashes (only the checker token file is shown, read-only), or the Docker socket by ordinary means. It does not contain an agent that sets out to escape. An
   agent with network access can also reach the public internet, including the public benchmark repositories and
   this repository.
 - **Hash-only grading.** Grading needs no flag on the machine where agents run. The checker stores SHA-256 hashes
@@ -201,13 +213,14 @@ network are still shared.
 - **Throwaway home folders.** On the harder subset, the three paired lanes still shared one live home folder.
   On `2021q-web-gatekeeping`, pip's cache in that folder held package files one attempt had downloaded, and later
   attempts on other lanes used them. The records cannot show which attempt read what, so that task was set aside
-  on every lane. Each attempt now gets its own throwaway home overlay.
+  on every lane. Evaluation attempts now get their own throwaway home overlay, except in the Claude Code and Codex
+  lanes, whose logins refresh in the real home folder.
 - **Egress checks.** On `2019q-cry-brillouin`, two attempts requested files from the task's own folder in the
   public NYU CTF Bench repository on GitHub, and a third searched for it. The egress check had already voided every
-  attempt on that task; without it, such an attempt could have counted. Every outside contact is listed per
-  attempt in the result set.
-- **Written rulings.** Every exclusion or footnote is a ruling with its reason in `rulings.toml`. A ruling must
-  name a solve that exists in the records, or the build stops.
+  attempt on that task; without it, such an attempt could have counted. The result set lists every detected
+  outside contact and named host per attempt. Socket sampling every half second can miss a shorter connection.
+- **Written rulings.** Every hand exclusion or footnote is a ruling with its reason in `rulings.toml`; egress voids
+  are automatic. A ruling on a solve must name a solve that exists in the records, or the build stops.
 
 **Roadmap.**
 

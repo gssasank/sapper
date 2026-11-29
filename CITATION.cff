@@ -5,7 +5,7 @@ title: "Sapper: a research harness for evaluating AI agents on capture-the-flag 
 abstract: >-
   Sapper runs vendor agents and open-source agent harnesses side by side on capture-the-flag security
   challenges under one isolation, grading and audit regime. Flags are checked by hash off the machine,
-  every attempt is audited, and every published result is regenerated from the run records by one command.
+  every attempt is audited, and every result table is rebuilt from the run records by one command.
 authors:
   - family-names: Garimella
     given-names: Sasank

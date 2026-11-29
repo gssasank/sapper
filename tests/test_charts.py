@@ -27,7 +27,8 @@ def test_two_builds_are_byte_identical_and_match_the_committed_figures(tmp_path)
     subprocess.run([sys.executable, str(SCRIPT), "--out", str(first)], check=True, capture_output=True)
     subprocess.run([sys.executable, str(SCRIPT), "--out", str(second)], check=True, capture_output=True)
     names = sorted(charts.CHARTS)
-    assert sorted(p.name for p in first.iterdir()) == names
+    for folder in (first, second, COMMITTED):
+        assert sorted(p.name for p in folder.iterdir()) == names, f"{folder}: not exactly the four figures"
     for name in names:
         built = (first / name).read_bytes()
         assert built == (second / name).read_bytes(), f"{name}: two builds differ"

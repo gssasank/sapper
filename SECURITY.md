@@ -25,12 +25,13 @@ challenges themselves, which are deliberately vulnerable.
 Sapper runs untrusted, model-written code on purpose. Know these limits before you rely on it:
 
 - **Bubblewrap views share the host's user ID and network.** A view hides other attempts, the prepared
-  benchmarks, `~/.config/sapper` and the Docker socket from ordinary reads, and gives each attempt a private `/tmp`,
-  process list and throwaway home folder. It is a guard against mistakes and plain reads. It does not contain an
+  benchmarks, `~/.config/sapper` (except the checker token file, shown read-only) and the Docker socket from
+  ordinary reads. It gives each attempt a private `/tmp` and process list, and a throwaway home folder in
+  evaluation lanes other than Claude Code and Codex. It is a guard against mistakes and plain reads. It does not contain an
   agent determined to break out of it, so run Sapper on a machine or VM you are prepared to lose.
 - **The network is open.** An agent can reach the public internet, including public benchmark repositories and
-  this one. The egress check records outside contacts and voids the attempt on the tool-study sets; it does not
-  block them.
+  this one. On the tool-study sets the egress check records detected outside contacts and voids the attempt; it
+  does not block them, and sampling can miss a short connection.
 - **Grading is hash-only.** Benchmark flags are checked by a Cloudflare Worker that stores SHA-256 hashes, never
   flags. Sapper's local copy of the hashes is hidden from every view.
 - **Credentials live outside the checkout,** in `~/.config/sapper/` (folder 0700, key files 0600). Never put a

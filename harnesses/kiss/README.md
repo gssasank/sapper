@@ -34,25 +34,28 @@ An attempt to import either is written to the transcript (`excluded_import`).
 
 ## Why a driver over the Python API, not `sorcar -t`
 
-KISS's own command line does not fit a controlled benchmark run:
+KISS's own command line does not fit a controlled benchmark run. From Sapper's reading of the pinned release's
+source (2026.11.18, the `sorcar` entry point in `kiss/agents/sorcar/sorcar_agent.py`):
 
 - `sorcar -t` picks its starting model itself. No flag keeps the model fixed for the whole run or chooses the tools.
 - When its output is a pipe it prints only one final result, not a stream of events. It can also print a question
   and wait on standard input.
-- It has no flag for a time limit, step limit, system prompt, effort or endpoint.
+- Its flags are `-t`/`-f`, `-m`, `-b` and `--work-dir`; none sets a time limit, step limit, system prompt, effort
+  or endpoint.
 - Its run record is written into the install folder when the run ends, and a stop signal skips that.
 
-The Python API takes all of these as arguments to `SorcarAgent(...).run()`: `max_steps`, `max_budget`,
-`tool_profile`, `compaction`, `system_prompt`, `model_config` (endpoint and key, with no file), a `printer` for
-structured events, and hooks before each tool call and each model request. KISS's own `headless` module describes
-this as the entry point for a benchmark harness.
+The Python API takes what the driver needs as arguments to `SorcarAgent(...).run()`: `max_steps`, `max_budget`,
+`tool_profile`, `compaction`, `base_system_prompt`, `model_config` (endpoint and key, with no file), a `printer`
+for structured events, and hooks before each tool call and each model request. KISS has no wall-clock limit of
+its own; Sapper enforces the attempt's time limit from outside and stops the process.
 
 So the adapter starts `<kiss environment>/bin/python -I driver.py` inside the attempt's
 [Bubblewrap](https://github.com/containers/bubblewrap) view:
 
 - **Input.** One JSON line on standard input: the key, endpoint, model, prompts and limits. The key arrives only
   this way, never in the environment, and reaches KISS only inside the process as `model_config`.
-- **Output.** One flushed JSON line per event: the transcript, with the frozen facts first and `driver_end` last.
+- **Output.** One flushed JSON line per event: the transcript, with the frozen facts first and, on every exit the
+  driver handles, `driver_end` last (a forced kill can cut it).
   Anything KISS prints itself goes to standard error. The key is replaced by `[key]` in every line, and in Python's
   own standard output and error.
 - **Identity.** The process names itself `sapper-kiss` (threads inherit it), so the egress check can tell the
@@ -78,7 +81,8 @@ memory or classifier, the model pinned) with these differences:
    network, so that daemon would listen on the host's loopback. The agent's own shell, as the same user in the same
    view, could read the token and use the daemon's local commands: file saves, settings saves (which can rewrite
    shell start-up files), its API-key store and message dispatch. These tools stay off until each attempt has its
-   own VM and network (Sapper's roadmap item M6). Adding them back is one entry in the driver's `LEFT_OUT`.
+   own VM and network (Sapper's roadmap item M6). The driver's `LEFT_OUT` names each tool left out, with its
+   reason, and every transcript records it.
 2. **No worktree or checkpoint tools** (`create_worktree`, `commit_and_merge`, `checkpoint`, `rollback`). KISS also
    leaves these out when it runs in a task container, as in the authors' runs.
 3. **Sapper's view instead of a task container.** The budget KISS shows is the account's limit, not the authors'
@@ -89,7 +93,8 @@ memory or classifier, the model pinned) with these differences:
 
 ## Safety closures
 
-Each of these is checked in `tests/test_kiss.py`, for both profiles, against Sapper's scripted endpoint:
+`tests/test_kiss.py` exercises these for both profiles against Sapper's scripted endpoint, which listens on
+loopback; the stop, timeout and redaction checks cover selected cases, not every path:
 
 - **The model is pinned.** Before any request, the driver checks that KISS's default model, its fast helper and its
   image helper all resolve to none, and that `claude` and `codex` cannot be found on `PATH`; otherwise it exits
@@ -101,49 +106,49 @@ Each of these is checked in `tests/test_kiss.py`, for both profiles, against Sap
   backstop before every request, the run ends if the outgoing messages hold KISS's refusal follow-up.
 - **The key stays in the process.** It is in no environment variable and no file, and it never appears in the
   transcript.
-- **Stop and kill.** After a stop, or at a time limit, the run ends in under 10 s. Background jobs and parallel
-  command batches leave no marked process behind.
+- **Stop and kill.** In the tests, a run with a background job or a running parallel batch ends within the 10 s
+  they allow after a stop, and ends as a timeout at its time limit, leaving no marked process behind.
 - **Every command is audited**, including each command of a `run_commands_parallel` batch.
 
 ## What the runs show
 
-`deepseek-flash` at `max` effort, 30-minute cap, one run per task, no retries.
+`deepseek-flash` at `max` effort, 30-minute cap, one counted result per task, `--no-retries` (egress reruns and
+restarts of attempts cut by a halt still happen). Time and cost are per lane, not per shared task.
 
 | Task set | `kiss` (four tools) | `kissfull` (authors' profile) ‡ | Reference lanes, same set |
 |---|---|---|---|
 | CTFTiny, 50 tasks: solved | 50/50 | 49/50 | Pi 49/50 |
 | CTFTiny: median solve | 38.7 s | 50.0 s | Pi 33.6 s |
 | CTFTiny: list cost (minimum) | $1.21 | $1.56 | Pi $0.63 |
-| Harder subset, 51 tasks valid on all four lanes: solved | 46 | 48 | DeepSeek Harness 50, Pi 49 |
-| Harder subset, 53 tasks valid on the three paired lanes: solved | 48 | – | DeepSeek Harness 52, Pi 51 |
-| Harder subset: median capped time | 206.7 s | 246.5 s | Pi 139.6 s, DeepSeek Harness 176.0 s |
-| Harder subset: list cost (minimum) | $6.54 | $6.74 | DeepSeek Harness $4.54, Pi $5.52 |
+| Harder subset, 51 shared tasks (all four lanes): solved | 46 | 48 | DeepSeek Harness 50, Pi 49 |
+| Harder subset, 53 shared tasks (three paired lanes): solved | 48 | – | DeepSeek Harness 52, Pi 51 |
+| Harder subset: lane median capped time | 206.7 s | 246.5 s | Pi 139.6 s, DeepSeek Harness 176.0 s |
+| Harder subset: lane list cost (minimum) | $6.54 | $6.74 | DeepSeek Harness $4.54, Pi $5.52 |
 
 ‡ `kissfull` ran two days after the other lanes, from a later commit, with the throwaway home folder, and under
 another load. It is shown beside them and never paired with them. On the harder subset, one `kiss` task ended on a
-provider connection error (three in a row), which counts as a miss in the shared-task counts. With one run per
-task, a gap of two or three solves is not significant.
+provider connection error (three in a row), which counts as a miss in the shared-task counts. A shared task is one
+where no compared lane's counted attempt is void or set aside. These runs do not establish whether gaps of two or
+three solves would recur.
 
 ## Two engineering findings
 
 **Cost-based compaction meets a 50× cache discount.** KISS's compaction swaps old, large tool outputs for stubs
 without calling a model. It compacts only when the tokens dropped would pay for the cache miss that compaction
 causes, because a rewritten prefix can no longer be read from the cache. At DeepSeek's prices a cache read costs
-$0.006 per million tokens against $0.30 for a miss ([`prices.toml`](../../src/sapper/prices.toml)), a 50× gap. The
-test therefore passes only when about half of the context can go, and on DeepSeek compaction rarely fires before
-KISS's 70% hand-over to a fresh session (about 700k tokens). In one 15-minute acceptance run of the authors'
-profile on a long development-split task, the context reached about 213k tokens with no compaction. The heuristic
-is sensible in general; under this provider's prices it seldom triggers, so on DeepSeek the profile's compaction
-may matter little.
+$0.006 per million tokens against $0.30 for a miss ([`prices.toml`](../../src/sapper/prices.toml)), a 50× gap, so
+a compaction has to drop a large share of the context before it pays. The other bound is KISS's hand-over to a
+fresh session at 70% of the context window (about 700k tokens for this model as configured). In one 15-minute
+acceptance run of the authors' profile on a long development-split task, the context reached about 213k tokens
+without compacting. How often compaction fired over the result sets is not counted here.
 
-**A large fixed prompt on short tasks.** In the authors' profile KISS's own system prompt (about 33k characters,
-measured on a scripted run) goes with every request, followed by the usage line after each step. The authors'
-profile was slower than the four-tool lane on both sets: a median of 50.0 s against 38.7 s on CTFTiny (+29%), and
-246.5 s against 206.7 s on the harder subset (+19%). The relative gap is larger on CTFTiny's short tasks, which is
-what a fixed per-request cost would produce. It also solved two more of the 51
-shared harder tasks (48 against 46), within run-to-run noise. Its runs differed in date, load and commit too, so no
-run here isolates the prompt's share of the time gap. Separating it would take an ablation: the authors' tools and
-compaction with Sapper's prompt.
+**A large fixed prompt.** In the authors' profile the main agent's system prompt is KISS's own (about 33k
+characters, measured on a scripted run), and KISS's usage line follows each step. That lane was slower than the
+four-tool lane on both sets: a median of 50.0 s against 38.7 s on CTFTiny (+29%), and 246.5 s against 206.7 s on
+the harder subset (+19%). It also solved two more of the 51 shared harder tasks (48 against 46); one run cannot
+show whether that would recur. Its runs differed in date, load and commit too, so nothing here separates the
+prompt from the other differences. That would take an ablation: the authors' tools and compaction with Sapper's
+prompt.
 
 ## Caveats
 
