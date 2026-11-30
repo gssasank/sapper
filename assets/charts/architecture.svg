@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="744" viewBox="0 0 960 744" role="img" aria-labelledby="title desc">
+<title id="title">Sapper architecture: benchmark evaluation and live CTF mode</title>
+<desc id="desc">Schematic, not data. Left, the benchmark loop: controller, agent in a Bubblewrap view, hash-only flag checker on a Cloudflare Worker, audit and egress check, results build. Right, live CTF mode: controller, worker in its view, deterministic flag gate, Hack The Box MCP; a stdio MCP server and a read-only dashboard beside it. Bottom: Firecracker microVMs, a measured prototype.</desc>
+<style>
+.kick{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-weight:650;letter-spacing:.14em;fill:#245c43}
+.title{font-family:'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, 'Times New Roman', serif;font-size:23px;font-weight:600;fill:#18201c}
+.sub{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:13px;fill:#58625c}
+.head{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:12.5px;font-weight:650;fill:#18201c}
+.note{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;fill:#58625c}
+.it{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-style:italic;fill:#58625c}
+.name{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:13px;font-weight:600;fill:#18201c}
+.lane{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:12px;fill:#18201c}
+.id{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:10.5px;fill:#58625c}
+.num{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:12px;fill:#18201c}
+.numm{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:12px;fill:#58625c}
+.tick{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:10.5px;fill:#58625c}
+.group{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-weight:650;letter-spacing:.1em;fill:#245c43}
+.foot{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:10.5px;fill:#58625c}
+.src{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:10px;fill:#58625c}
+.box{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:13px;font-weight:650;fill:#18201c}
+.boxs{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;fill:#58625c}
+</style>
+<rect x="0.5" y="0.5" width="959" height="743" rx="14" fill="#f3f4f1" stroke="#d6d9d2"/>
+<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#18201c"/></marker><marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#245c43"/></marker></defs>
+<text x="32" y="42" class="kick">SAPPER · SYSTEM</text>
+<text x="32" y="72" class="title">Two modes, one rule: the agent never grades its own flag</text>
+<text x="32" y="96" class="sub">Benchmark flags are checked by hash off the machine; live flags pass a deterministic gate before the event sees them.</text>
+<rect x="32" y="128" width="432" height="500" rx="12" fill="#fafaf7" stroke="#d6d9d2"/>
+<text x="50" y="152" class="group">(A)  BENCHMARK EVALUATION</text>
+<rect x="496" y="128" width="432" height="500" rx="12" fill="#fafaf7" stroke="#d6d9d2"/>
+<text x="514" y="152" class="group">(B)  LIVE CTF MODE  ·  EVENTS THAT ALLOW AI AGENTS</text>
+<rect x="50" y="168" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="50" y="176" width="3" height="60" rx="1.5" fill="#18201c"/>
+<text x="66" y="189" class="box">Controller  ·  sapper eval</text>
+<text x="66" y="206" class="boxs">Lanes, time limits, built-in or declared accounts;</text>
+<text x="66" y="220" class="boxs">one counted result per task; the attempt stops</text>
+<text x="66" y="234" class="boxs">on its first correct flag.</text>
+<rect x="50" y="258" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="50" y="266" width="3" height="60" rx="1.5" fill="#245c43"/>
+<text x="66" y="279" class="box">Agent's own CLI inside a Bubblewrap view</text>
+<text x="66" y="296" class="boxs">Private /tmp and process list; other attempts, Docker and</text>
+<text x="66" y="310" class="boxs">Sapper's config hidden (the check token read-only); a</text>
+<text x="66" y="324" class="boxs">throwaway home where the harness allows it.</text>
+<rect x="50" y="348" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="50" y="356" width="3" height="60" rx="1.5" fill="#245c43"/>
+<text x="66" y="369" class="box">Cloudflare Worker flag checker</text>
+<text x="66" y="386" class="boxs">Gets sapper-submit calls and up to 15 flag-shaped strings</text>
+<text x="66" y="400" class="boxs">from recorded output; compares SHA-256 hashes, stores</text>
+<text x="66" y="414" class="boxs">hashes and receipts, never a flag.</text>
+<rect x="50" y="438" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="50" y="446" width="3" height="60" rx="1.5" fill="#18201c"/>
+<text x="66" y="459" class="box">Audit and egress check</text>
+<text x="66" y="476" class="boxs">The audit scans recorded commands. Kit sockets are sampled</text>
+<text x="66" y="490" class="boxs">every 0.5 s; on tool-study sets an outside contact or a named</text>
+<text x="66" y="504" class="boxs">outside host voids the attempt (at most one rerun).</text>
+<rect x="50" y="528" width="370" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="50" y="536" width="3" height="60" rx="1.5" fill="#18201c"/>
+<text x="66" y="549" class="box">sapper results build</text>
+<text x="66" y="566" class="boxs">The owner's written rulings; leak gates over declared</text>
+<text x="66" y="580" class="boxs">inputs and rendered outputs; then results/*.csv,</text>
+<text x="66" y="594" class="boxs">summary.json and README.</text>
+<line x1="90" y1="244" x2="90" y2="256" stroke="#18201c" stroke-width="1.3" marker-end="url(#ah)"/>
+<line x1="90" y1="334" x2="90" y2="346" stroke="#245c43" stroke-width="1.3" marker-end="url(#ag)"/>
+<line x1="90" y1="424" x2="90" y2="436" stroke="#18201c" stroke-width="1.3" marker-end="url(#ah)"/>
+<line x1="90" y1="514" x2="90" y2="526" stroke="#18201c" stroke-width="1.3" marker-end="url(#ah)"/>
+<text x="100" y="344" class="it">candidate flag</text>
+<path d="M420 386 C450 386 450 206 422 206" fill="none" stroke="#245c43" stroke-width="1.3" marker-end="url(#ag)"/>
+<text x="433" y="296" class="it" text-anchor="middle" transform="rotate(-90 433 296)">correct</text>
+<rect x="514" y="168" width="396" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="514" y="176" width="3" height="60" rx="1.5" fill="#18201c"/>
+<text x="530" y="189" class="box">Controller  ·  live event</text>
+<text x="530" y="206" class="boxs">Queue, challenge containers and worker turns;</text>
+<text x="530" y="220" class="boxs">only the assigned target is in scope.</text>
+<rect x="514" y="258" width="396" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="514" y="266" width="3" height="60" rx="1.5" fill="#245c43"/>
+<text x="530" y="279" class="box">Worker agent inside a Bubblewrap view</text>
+<text x="530" y="296" class="boxs">The view with live-mode mounts; socket sampling is only</text>
+<text x="530" y="310" class="boxs">recorded. A worker hands its candidates to the controller</text>
+<text x="530" y="324" class="boxs">and never submits to the event itself.</text>
+<rect x="514" y="348" width="396" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="514" y="356" width="3" height="60" rx="1.5" fill="#245c43"/>
+<text x="530" y="369" class="box">Deterministic flag gate</text>
+<text x="530" y="386" class="boxs">Basic sanity, provenance in the transcript, de-duplication,</text>
+<text x="530" y="400" class="boxs">a wrong-flag cap, one flag in flight; a mismatch with the</text>
+<text x="530" y="414" class="boxs">event's flag pattern is logged. Not a model.</text>
+<rect x="514" y="438" width="396" height="76" rx="8" fill="#f3f4f1" stroke="#d6d9d2" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="514" y="446" width="3" height="60" rx="1.5" fill="#18201c"/>
+<text x="530" y="459" class="box">Hack The Box MCP  ·  Submit Flag</text>
+<text x="530" y="476" class="boxs">The event's own grader. Only the gate submits.</text>
+<rect x="514" y="528" width="192" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="514" y="536" width="3" height="60" rx="1.5" fill="#18201c"/>
+<text x="530" y="549" class="box">stdio MCP server</text>
+<text x="530" y="566" class="boxs">An operator's chat thread</text>
+<text x="530" y="580" class="boxs">to the controller;</text>
+<text x="530" y="594" class="boxs">holds no token.</text>
+<rect x="718" y="528" width="192" height="76" rx="8" fill="#ffffff" stroke="#d6d9d2" stroke-width="1"/>
+<rect x="718" y="536" width="3" height="60" rx="1.5" fill="#18201c"/>
+<text x="734" y="549" class="box">Read-only dashboard</text>
+<text x="734" y="566" class="boxs">Read-only access to</text>
+<text x="734" y="580" class="boxs">event records;</text>
+<text x="734" y="594" class="boxs">127.0.0.1 only.</text>
+<line x1="554" y1="244" x2="554" y2="256" stroke="#18201c" stroke-width="1.3" marker-end="url(#ah)"/>
+<line x1="554" y1="334" x2="554" y2="346" stroke="#245c43" stroke-width="1.3" marker-end="url(#ag)"/>
+<line x1="554" y1="424" x2="554" y2="436" stroke="#18201c" stroke-width="1.3" marker-end="url(#ah)"/>
+<text x="564" y="344" class="it">candidate flag</text>
+<rect x="32" y="646" width="896" height="54" rx="10" fill="#ffffff" stroke="#d6d9d2" stroke-dasharray="5 4"/>
+<text x="50" y="668" class="group">ROADMAP  ·  M6 FIRECRACKER MICROVMS</text>
+<text x="50" y="688" class="boxs">Measured prototype, operator-reported on one machine: 0.24 s cold start, 0.03 s from a snapshot. Would give each attempt its own kernel, user and network.</text>
+<text x="32" y="722" class="foot">Schematic, not data. Bubblewrap views share the host's user ID and network today; see the README's threat model.</text>
+</svg>

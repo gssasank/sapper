@@ -23,12 +23,13 @@ Written by hand (the inputs):
   from a lane's name to find its twin, or `[twins.lanes]`, naming a lane's twin outright). Paths are relative to the set's runs folder.
 - A comparison (`kind = "compare"`, `src/sapper/results_compare.py`) takes `evals` (one freeze, paired per task),
   `note` (text above the tables), `[repeat]`, and `beside`: evaluations of another freeze, shown beside the paired
-  lanes with their own per-task table against each, never paired with them, with `beside_note` as that table's
-  caption. Its `rulings.toml` holds `[[set_aside]]` hand rulings only.
+  lanes with an aggregate comparison against each paired lane across their eligible shared tasks, never paired
+  with them, with `beside_note` as that table's caption. Its `rulings.toml` holds `[[set_aside]]` hand rulings only.
 - `rulings.toml`: the owner's rulings, each with a reason. `decision = "exclude"` drops a checker-confirmed solve
   from the count; `decision = "keep"` counts it with a footnote. `[[attempt_note]]` adds a short note to one extra
-  attempt. `[audit]` with `ruling = "..."` states a ruling on the audit notes as a whole. A ruling must name a
-  solve that exists in the records, or the build stops.
+  attempt. `[audit]` with `ruling = "..."` states a ruling on the audit notes as a whole. A solve ruling must name a
+  checker-confirmed solve in the records, and a comparison's set-aside must name a counted attempt, or the build
+  stops.
 - `method.md`: how the evaluation was run and what the numbers mean; copied into the README.
 
 Generated (never edit by hand; rebuild instead):
@@ -41,19 +42,46 @@ Generated (never edit by hand; rebuild instead):
   use and workflows started from the attempt notes, refusals).
 - `lanes.csv`, `categories.csv` (the per-category ranking), `challenges.csv`, `study.csv`, `retries.csv`,
   `summary.json`, and `twins.csv` with `[twins]`: the same numbers, machine-readable.
+- For a comparison (`kind = "compare"`): `README.md`, `lanes.csv` (one row per lane: harness, version, model,
+  effort, limit, route, tasks, solved, median capped time with a miss counted at the limit, refusals, errors,
+  limits, list cost and spend with their completeness, void and flagged attempts), `pairs.csv` (one row per pair of
+  paired lanes: the tasks both have a valid result on, both solved, either only, neither, the median ratio of capped
+  times, and the tasks left out), `tasks.csv` (one row per lane and task: the counted attempt, solved, void,
+  set aside, capped time, end reason, refusal, error, limit, cost, audit marks) and `summary.json`. A lane from a
+  `beside` evaluation is marked `‡` in the README's lanes table and `"beside": true` in `summary.json`. It appears
+  in `lanes.csv` and `tasks.csv`, but never in `pairs.csv`. Its aggregate comparison across eligible shared tasks
+  gives each eligible lane pair one row in the README's "Shown beside" section and one entry under `beside` in
+  `summary.json`; two beside lanes are never compared with each other. `set_aside` appears in `summary.json` when there are set-aside
+  rulings.
 
 ## The command
 
 ```bash
 uv run sapper results build results/<name>    # read the records, apply the rulings, write the files
-uv run sapper results check results/<name>    # run the leak gates again over every file in the folder
+uv run sapper results check results/<name>    # run the leak gates again over every top-level file in the folder
 ```
 
 To add a result set, copy an existing folder's `config.toml`, `rulings.toml` and `method.md`, change them, and run
 `build`. It reads only what tables need: counts, times, costs, refusal signals, lane and challenge names. No flag,
 transcript text, command or argument goes into a result set.
 
-Before writing anything, `build` passes every output and every input of the folder through two gates and stops,
+Before writing anything, `build` passes its rendered outputs and the folder's declared inputs (`config.toml`,
+`rulings.toml` and `method.md`, where present) through two gates and stops,
 naming only the file and line, if either matches: a generic flag-shaped pattern (`word` followed by braces), and
 the hash gate of the Langfuse exporter (every token hashed and compared with the set's flag hashes in
 `~/.config/sapper/hashes-<set>.json`, which must exist for CTFTiny). Run `check` after any hand edit.
+
+## Commits named in a result set
+
+Each evaluation records the commit it was frozen at (`commit` in `summary.json`, and in the README's
+"Evaluations" list). Standard result sets also list recorded code amendments and show the commits each lane ran in
+its `code` column; comparison builds reject evaluations with code amendments. Those hashes name the code that ran. If this repository's history is rewritten for
+publication, the hashes change. `results/COMMIT-MAP.tsv` then maps every commit named under `results/` to its
+published counterpart, with a column stating whether the measured code folders are identical in both. Tests at an
+old commit are not guaranteed to pass after such a rewrite.
+
+## Figures
+
+The README's figures (`assets/charts/*.svg`) are drawn from these files by `uv run python scripts/build_charts.py`
+(standard library only, deterministic). After rebuilding a result set, rebuild the figures; `tests/test_charts.py`
+fails while they are stale.
