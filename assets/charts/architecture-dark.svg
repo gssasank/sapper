@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="268" viewBox="0 0 760 268" role="img" aria-labelledby="title desc">
+<title id="title">Sapper architecture</title>
+<desc id="desc">Schematic, not data. An attempt runs an agent in a Bubblewrap view with a throwaway home folder where the harness allows it, and its recorded commands are audited afterwards. In benchmarks its flags go to a hash-only checker on a Cloudflare Worker and the result tables are rebuilt from the run records. In a live Hack The Box event they pass a deterministic flag gate before Hack The Box receives them, with a local MCP server and a read-only dashboard. A Firecracker microVM per attempt exists as a prototype.</desc>
+<style>text{font-family:Arial, Helvetica, sans-serif;font-size:11.5px;fill:#9198a1}.h{font-size:12.5px;font-weight:700;fill:#e6edf3}</style>
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0.5L7.5 4L0 7.5Z" fill="#6e7681"/></marker></defs>
+<rect width="760" height="268" fill="#0d1117"/>
+<g fill="none" stroke="#6e7681" stroke-width="1">
+<rect x="10.5" y="86.5" width="220" height="64" rx="2"/>
+<rect x="10.5" y="204.5" width="220" height="50" rx="2"/>
+<rect x="320.5" y="14.5" width="220" height="64" rx="2"/>
+<rect x="320.5" y="106.5" width="220" height="80" rx="2"/>
+<rect x="320.5" y="210.5" width="220" height="46" rx="2" stroke-dasharray="4 3"/>
+<rect x="600.5" y="22.5" width="150" height="48" rx="2"/>
+<rect x="600.5" y="122.5" width="150" height="48" rx="2"/>
+<path d="M230.5 118.5H275.5V46.5H318" marker-end="url(#a)"/>
+<path d="M275.5 118.5V146.5H318" marker-end="url(#a)"/>
+<path d="M540.5 46.5H598" marker-end="url(#a)"/>
+<path d="M540.5 146.5H598" marker-end="url(#a)"/>
+<path d="M120.5 150.5V202" marker-end="url(#a)"/>
+</g>
+<text x="24" y="108" class="h">Attempt</text>
+<text x="24" y="125">agent CLI in a Bubblewrap view</text>
+<text x="24" y="140">throwaway home (most harnesses)</text>
+<text x="238" y="112">flags</text>
+<text x="24" y="226" class="h">Post-run audit</text>
+<text x="24" y="243">scans the recorded commands</text>
+<text x="334" y="36" class="h">Benchmark grading</text>
+<text x="334" y="53">hash-only flag checker</text>
+<text x="334" y="68">on a Cloudflare Worker</text>
+<text x="334" y="128" class="h">Live HTB competition</text>
+<text x="334" y="145">deterministic flag gate</text>
+<text x="334" y="160">local MCP server</text>
+<text x="334" y="175">read-only dashboard</text>
+<text x="334" y="231" class="h">Firecracker VM prototype</text>
+<text x="334" y="247">one microVM per attempt</text>
+<text x="614" y="43" class="h">Result tables</text>
+<text x="614" y="60">rebuilt from run records</text>
+<text x="614" y="143" class="h">Hack The Box</text>
+<text x="614" y="160">event MCP server</text>
+</svg>

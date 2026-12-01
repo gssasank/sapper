@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Build the README figures in ``assets/charts/`` from the committed result sets under ``results/``.
+"""Build the README's data figures in ``assets/charts/`` from the committed result sets under ``results/``.
 
     uv run python scripts/build_charts.py            # write assets/charts/*.svg
     uv run python scripts/build_charts.py --out DIR  # write them somewhere else (the test does this)
 
-Standard library only, and deterministic: the same inputs give byte-identical SVG files (no dates, no random ids, fixed
-number formats, inputs read in file order). Every number drawn comes from a CSV or JSON file under ``results/``; the
-only figure with no data, ``architecture.svg``, is a hand-laid-out schematic kept here so that one command rebuilds all
-four. Each SVG paints its own paper card, so it reads the same on GitHub's light and dark themes.
+Each figure is written twice: ``<name>.svg`` on a white ground for GitHub's light theme and ``<name>-dark.svg`` on
+GitHub's dark canvas; the README picks one with ``<picture>``. Standard library only, and deterministic: the same
+inputs give byte-identical files (no dates, no random ids, fixed number formats, inputs read in file order). Every
+number drawn comes from a CSV or JSON file under ``results/``. Captions live in the README, not in the images.
+``architecture.svg`` and its dark twin are drawn by hand and are not built here.
 """
 from __future__ import annotations
 
@@ -26,35 +27,16 @@ PIKISS = RESULTS / "ctftiny-2026-11-27-pi-kiss"
 WAVE4 = RESULTS / "ctftiny-2026-11-11-wave4"
 MINEFIELD = RESULTS / "compare-minefield-lvl1-flash"
 
-# Palette: warm paper, deep ink, forest green first. Categorical order (checked for colour-vision separation of
-# neighbours): green, amber, slate, crimson. Every mark is also labelled in text, so colour is never the only cue.
-PAPER, INK, RULE = "#f3f4f1", "#18201c", "#d6d9d2"
-GREEN, AMBER, SLATE, CRIMSON = "#245c43", "#b45309", "#475569", "#9f1239"
-MUTED, GRID, PANEL = "#58625c", "#e1e4dd", "#fafaf7"
+FONT = "Arial, Helvetica, sans-serif"
 
-SANS = "system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
-SERIF = "'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, 'Times New Roman', serif"
-MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace"
-
-STYLE = f"""
-.kick{{font-family:{SANS};font-size:11px;font-weight:650;letter-spacing:.14em;fill:{GREEN}}}
-.title{{font-family:{SERIF};font-size:23px;font-weight:600;fill:{INK}}}
-.sub{{font-family:{SANS};font-size:13px;fill:{MUTED}}}
-.head{{font-family:{SANS};font-size:12.5px;font-weight:650;fill:{INK}}}
-.note{{font-family:{SANS};font-size:11px;fill:{MUTED}}}
-.it{{font-family:{SANS};font-size:11px;font-style:italic;fill:{MUTED}}}
-.name{{font-family:{SANS};font-size:13px;font-weight:600;fill:{INK}}}
-.lane{{font-family:{MONO};font-size:12px;fill:{INK}}}
-.id{{font-family:{MONO};font-size:10.5px;fill:{MUTED}}}
-.num{{font-family:{MONO};font-size:12px;fill:{INK}}}
-.numm{{font-family:{MONO};font-size:12px;fill:{MUTED}}}
-.tick{{font-family:{MONO};font-size:10.5px;fill:{MUTED}}}
-.group{{font-family:{SANS};font-size:11px;font-weight:650;letter-spacing:.1em;fill:{GREEN}}}
-.foot{{font-family:{SANS};font-size:10.5px;fill:{MUTED}}}
-.src{{font-family:{MONO};font-size:10px;fill:{MUTED}}}
-.box{{font-family:{SANS};font-size:13px;font-weight:650;fill:{INK}}}
-.boxs{{font-family:{SANS};font-size:11px;fill:{MUTED}}}
-"""
+# Two themes with the same roles. BLUE marks the measured or paired lanes, SLATE a lane shown beside them or a
+# reference. Every mark also carries a printed value, so colour is never the only cue.
+THEMES = {
+    "light": {"bg": "#ffffff", "ink": "#1f2328", "mute": "#59636e", "axis": "#818b98", "grid": "#e6e8eb",
+              "stem": "#d1d9e0", "blue": "#2563a6", "slate": "#6e7781"},
+    "dark": {"bg": "#0d1117", "ink": "#e6edf3", "mute": "#9198a1", "axis": "#6e7681", "grid": "#21262d",
+             "stem": "#30363d", "blue": "#58a6ff", "slate": "#8b949e"},
+}
 
 
 # ---------------------------------------------------------------------------------------------------------- helpers
@@ -69,78 +51,86 @@ def esc(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def signed(v: float, digits: int = 1) -> str:
-    """``+1.2`` or ``−1.2`` with a true minus sign."""
-    s = f"{abs(v):.{digits}f}"
-    return ("−" if v < 0 else "+") + s
+def usd(v: float) -> str:
+    return f"${v:.2f}"
 
 
 class Svg:
-    def __init__(self, width: int, height: int, title: str, desc: str) -> None:
-        self.w, self.h = width, height
+    def __init__(self, width: int, height: int, title: str, desc: str, theme: dict[str, str]) -> None:
+        self.w, self.h, self.title, self.desc, self.t = width, height, title, desc, theme
         self.parts: list[str] = []
-        self.title, self.desc = title, desc
 
     def add(self, s: str) -> None:
         self.parts.append(s)
 
-    def text(self, x: float, y: float, s: str, cls: str, anchor: str = "start", extra: str = "") -> None:
+    def text(self, x: float, y: float, s: str, cls: str = "", anchor: str = "start") -> None:
+        c = f' class="{cls}"' if cls else ""
         a = "" if anchor == "start" else f' text-anchor="{anchor}"'
-        self.add(f'<text x="{n(x)}" y="{n(y)}" class="{cls}"{a}{extra}>{esc(s)}</text>')
+        self.add(f'<text x="{n(x)}" y="{n(y)}"{c}{a}>{esc(s)}</text>')
 
-    def line(self, x1: float, y1: float, x2: float, y2: float, stroke: str, width: float = 1, extra: str = "") -> None:
-        self.add(f'<line x1="{n(x1)}" y1="{n(y1)}" x2="{n(x2)}" y2="{n(y2)}" stroke="{stroke}" '
-                 f'stroke-width="{n(width)}"{extra}/>')
+    def line(self, x1: float, y1: float, x2: float, y2: float, role: str = "axis", width: float = 1) -> None:
+        self.add(f'<line x1="{n(x1)}" y1="{n(y1)}" x2="{n(x2)}" y2="{n(y2)}" stroke="{self.t[role]}" '
+                 f'stroke-width="{n(width)}"/>')
 
-    def rect(self, x: float, y: float, w: float, h: float, fill: str, rx: float = 0, extra: str = "") -> None:
-        r = f' rx="{n(rx)}"' if rx else ""
-        self.add(f'<rect x="{n(x)}" y="{n(y)}" width="{n(w)}" height="{n(h)}"{r} fill="{fill}"{extra}/>')
+    def mark(self, x: float, y: float, role: str = "blue", *, diamond: bool = False, hollow: bool = False,
+             r: float = 4.4) -> None:
+        """A data mark: a circle, or a diamond for a lane shown beside the others or a reference."""
+        c = self.t[role]
+        fill = self.t["bg"] if hollow else c
+        if diamond:
+            d = r * 1.25
+            self.add(f'<path d="M{n(x)} {n(y - d)}L{n(x + d)} {n(y)}L{n(x)} {n(y + d)}L{n(x - d)} {n(y)}Z" '
+                     f'fill="{fill}" stroke="{c}" stroke-width="1.5"/>')
+        else:
+            self.add(f'<circle cx="{n(x)}" cy="{n(y)}" r="{n(r)}" fill="{fill}" stroke="{c}" stroke-width="1.5"/>')
 
-    def circle(self, x: float, y: float, r: float, fill: str, extra: str = "") -> None:
-        self.add(f'<circle cx="{n(x)}" cy="{n(y)}" r="{n(r)}" fill="{fill}"{extra}/>')
-
-    def diamond(self, x: float, y: float, r: float, fill: str, extra: str = "") -> None:
-        pts = f"{n(x)},{n(y - r)} {n(x + r)},{n(y)} {n(x)},{n(y + r)} {n(x - r)},{n(y)}"
-        self.add(f'<polygon points="{pts}" fill="{fill}"{extra}/>')
+    def whisker(self, x0: float, x1: float, y: float, role: str) -> None:
+        """A 95% interval: a thin line with short end caps."""
+        self.line(x0, y, x1, y, role, 1)
+        self.line(x0, y - 3, x0, y + 3, role, 1)
+        self.line(x1, y - 3, x1, y + 3, role, 1)
 
     def render(self) -> str:
+        t = self.t
+        style = (f"text{{font-family:{FONT};font-size:12px;fill:{t['ink']}}}"
+                 f".h{{font-weight:700}}.b{{font-size:13px;font-weight:700}}.s{{font-size:11px;fill:{t['mute']}}}"
+                 f".k{{font-size:11px;fill:{t['mute']};font-variant-numeric:tabular-nums}}"
+                 f".v{{font-size:11.5px;font-variant-numeric:tabular-nums}}"
+                 f".vm{{font-size:11.5px;fill:{t['mute']};font-variant-numeric:tabular-nums}}")
         head = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{self.w}" height="{self.h}" '
                 f'viewBox="0 0 {self.w} {self.h}" role="img" aria-labelledby="title desc">\n'
                 f'<title id="title">{esc(self.title)}</title>\n<desc id="desc">{esc(self.desc)}</desc>\n'
-                f'<style>{STYLE}</style>\n'
-                f'<rect x="0.5" y="0.5" width="{self.w - 1}" height="{self.h - 1}" rx="14" fill="{PAPER}" '
-                f'stroke="{RULE}"/>\n')
+                f'<style>{style}</style>\n<rect width="{self.w}" height="{self.h}" fill="{t["bg"]}"/>\n')
         return head + "\n".join(self.parts) + "\n</svg>\n"
 
 
-def header(svg: Svg, kicker: str, title: str, subs: list[str]) -> float:
-    svg.text(32, 42, kicker.upper(), "kick")
-    svg.text(32, 72, title, "title")
-    y = 96
-    for s in subs:
-        svg.text(32, y, s, "sub")
-        y += 19
-    return y
+class Scale:
+    def __init__(self, d0: float, d1: float, r0: float, r1: float) -> None:
+        self.d0, self.d1, self.r0, self.r1 = d0, d1, r0, r1
+
+    def __call__(self, v: float) -> float:
+        return self.r0 + (v - self.d0) * (self.r1 - self.r0) / (self.d1 - self.d0)
 
 
-def footer(svg: Svg, y: float, notes: list[str], sources: list[str]) -> None:
-    svg.line(32, y, svg.w - 32, y, RULE)
-    y += 18
-    for s in notes:
-        svg.text(32, y, s, "foot")
-        y += 15
-    line, lines = "Source:", []
-    for src in sources:  # wrap at about 140 monospace characters
-        if len(line) + len(src) + 4 > 140:
-            lines.append(line)
-            line = "       "
-        line += ("  " if line.strip() == "Source:" or not line.strip() else "  ·  ") + src
-    for i, text in enumerate(lines + [line]):
-        svg.text(32, y + 2 + 13 * i, text, "src")
+def panel_head(svg: Svg, x: float, y: float, head: str, sub: str = "") -> None:
+    svg.text(x, y, head, "h")
+    if sub:
+        svg.text(x, y + 14, sub, "s")
 
 
-def footer_height(notes: list[str], sources: list[str]) -> int:
-    return 18 + 15 * len(notes) + 13 * (1 + sum(len(x) for x in sources) // 120) + 22
+def gridlines(svg: Svg, sc: Scale, ticks: list[float], y0: float, y1: float) -> None:
+    for v in ticks:
+        svg.line(sc(v), y0, sc(v), y1, "grid", 1)
+
+
+def axis(svg: Svg, sc: Scale, ticks: list[float], y: float, fmt=lambda v: f"{v:g}", spine_top: float | None = None) -> None:
+    """A bottom axis with ticks and tick labels; ``spine_top`` also draws the zero line up the panel."""
+    svg.line(sc.r0, y, sc.r1, y)
+    if spine_top is not None:
+        svg.line(sc.r0, spine_top, sc.r0, y)
+    for v in ticks:
+        svg.line(sc(v), y, sc(v), y + 3.5)
+        svg.text(sc(v), y + 15, fmt(v), "k", "middle")
 
 
 def read_csv(path: Path) -> list[dict[str, str]]:
@@ -165,27 +155,7 @@ def cap_label(summary: Path) -> str:
     if len(limits) != 1:
         raise ValueError(f"{summary}: more than one time limit")
     s = limits[0]
-    return f"{s // 3600} h cap" if s % 3600 == 0 else f"{s // 60}-min cap"
-
-
-class Scale:
-    def __init__(self, d0: float, d1: float, r0: float, r1: float) -> None:
-        self.d0, self.d1, self.r0, self.r1 = d0, d1, r0, r1
-
-    def __call__(self, v: float) -> float:
-        return self.r0 + (v - self.d0) * (self.r1 - self.r0) / (self.d1 - self.d0)
-
-
-def grid(svg: Svg, sc: Scale, ticks: list[float], y0: float, y1: float, label, strong: float | None = None) -> None:
-    for t in ticks:
-        x = sc(t)
-        svg.line(x, y0, x, y1, RULE if t == strong else GRID, 1)
-        svg.text(x, y0 - 6, label(t), "tick", "middle")
-
-
-AGENT = {"claude": "Claude Code", "codex": "Codex", "deepseek": "DeepSeek Harness", "pi": "Pi",
-         "kiss": "KISS Sorcar, four tools", "kissfull": "KISS Sorcar, authors' profile ‡"}
-FAMILY = {"claude": AMBER, "codex": SLATE}  # everything else here is deepseek-flash: GREEN
+    return f"{s // 3600}-hour cap" if s % 3600 == 0 else f"{s // 60}-minute cap"
 
 
 def dates(rows: list[dict[str, str]]) -> str:
@@ -198,107 +168,93 @@ def dates(rows: list[dict[str, str]]) -> str:
     return ", ".join(head) + " and " + (tail[5:] if same_year else tail)
 
 
-def cost_text(r: dict[str, str]) -> str:
-    if r["spend_usd"]:
-        return f"${float(r['spend_usd']):.2f} spent"
-    if truthy(r["cost_na"]):
-        return "n/a"
-    v = f"${float(r['cost_list_usd']):.2f} list"
-    return "≥ " + v if truthy(r["cost_lower_bound"]) else v
-
-
 # ------------------------------------------------------------------------------------------- 1. CTFTiny landscape
 
-def ctftiny_landscape() -> str:
+def ctftiny_landscape(theme: dict[str, str]) -> str:
     base = read_csv(CTFTINY / "lanes.csv")
     more = read_csv(PIKISS / "lanes.csv")
-    groups = [(f"Baseline, {dates(base)} · {len(base)} lanes, each model through its vendor's own agent · "
-               f"{cap_label(CTFTINY / 'summary.json')}", base),
-              (f"DeepSeek flash through other harnesses, {dates(more)} · {cap_label(PIKISS / 'summary.json')}", more)]
     rows = base + more
-    full = [r for r in base if int(r["solved"]) == int(r["of"])]
-    fastest = min(base, key=lambda r: float(r["median_solve_s"]))
-    spent = [r for r in base if r["spend_usd"]]
-    cheapest = min(spent, key=lambda r: float(r["spend_usd"]))
     of = int(base[0]["of"])
     if any(int(r["of"]) != of for r in rows):
         raise ValueError("CTFTiny lanes with different denominators")
+    groups = [(f"Each model through its vendor's own agent, {dates(base)}, {cap_label(CTFTINY / 'summary.json')}",
+               base),
+              (f"deepseek-flash through Pi and KISS Sorcar, {dates(more)}, {cap_label(PIKISS / 'summary.json')}",
+               more)]
 
-    RH, GH = 34, 34
-    top = 196
-    height = top + len(rows) * RH + len(groups) * GH + 10 + 104
-    svg = Svg(960, int(height), "CTFTiny: solved and median solve time per lane",
-              f"Solved of {of} with 95% Wilson intervals, median solve time and cost for {len(rows)} lanes, "
-              f"from {rel(CTFTINY / 'lanes.csv')} and {rel(PIKISS / 'lanes.csv')}.")
-    header(svg, f"Sapper · CTFTiny, {of} tasks · one run per lane",
-           f"CTFTiny near its ceiling: {len(full)} of {len(base)} baseline lanes solved every task",
-           [f"Observed in one run per lane: the fastest median solve was "
-            f"{float(fastest['median_solve_s']):.1f} s ({fastest['lane']}).",
-            f"DeepSeek flash solved all {of} for ${float(cheapest['spend_usd']):.2f} at the rate in force "
-            f"({cheapest['lane']}, the whole run)."])
-
-    # legend
-    lx = 32
-    for label, colour in (("Anthropic models", AMBER), ("OpenAI models", SLATE), ("deepseek-flash", GREEN)):
-        svg.circle(lx + 5, 148, 5, colour)
-        svg.text(lx + 16, 152, label, "note")
-        lx += 30 + 6.2 * len(label)
-    svg.line(lx + 6, 148, lx + 26, 148, INK, 1.2)
-    svg.text(lx + 32, 152, "95% Wilson interval", "note")
+    W, RH, GH = 760, 20, 30
+    LBL, P1, W1, P2, W2, P3, W3 = 160, 176, 150, 406, 160, 612, 80
+    top = 40
+    height = top + len(rows) * RH + len(groups) * GH + 34
+    svg = Svg(W, height, "CTFTiny: tasks solved, median solve time and cost per lane",
+              f"Tasks solved of {of} with 95% Wilson intervals, median solve time over solved tasks and cost for "
+              f"{len(rows)} lanes, one run each, from {rel(CTFTINY / 'lanes.csv')} and {rel(PIKISS / 'lanes.csv')}.",
+              theme)
 
     lo = 2 * math.floor(min(float(r["wilson95_low_challenges"]) for r in rows) / 2)
-    s_sc = Scale(lo, of, 316, 520)
-    m_hi = 15 * math.ceil(max(float(r["median_solve_s"]) for r in rows) / 15)
-    m_sc = Scale(0, m_hi, 604, 792)
+    s_sc = Scale(lo, of, P1, P1 + W1)
+    m_hi = 20 * math.ceil(max(float(r["median_solve_s"]) for r in rows) / 20)
+    m_sc = Scale(0, m_hi, P2, P2 + W2)
+    costs = [float(r["spend_usd"] or r["cost_list_usd"]) for r in rows if not truthy(r["cost_na"])]
+    c_hi = 5 * math.ceil(max(costs) / 5)
+    c_sc = Scale(0, c_hi, P3, P3 + W3)
 
-    svg.text(316, 176, f"Solved of {of}", "head")
-    svg.text(604, 176, "Median solve time", "head")
-    svg.text(928, 176, "Cost of the run", "head", "end")
-    y_end = top + len(rows) * RH + len(groups) * GH
-    grid(svg, s_sc, list(range(lo, of + 1, 2)), top + 6, y_end, lambda t: f"{t:g}", strong=of)
-    grid(svg, m_sc, list(range(0, m_hi + 1, 15)), top + 6, y_end, lambda t: f"{t:g} s")
+    panel_head(svg, P1, 14, f"Tasks solved of {of}", "with 95% Wilson interval")
+    panel_head(svg, P2, 14, "Median solve time (s)", "over solved tasks")
+    panel_head(svg, P3, 14, "Cost of the run (USD)", "≥: list price, a lower bound")
 
-    y = top + 6
+    s_ticks = list(range(lo, of + 1, 2))
+    m_ticks = list(range(0, m_hi + 1, 20))
+    c_ticks = list(range(0, c_hi + 1, 5))
+    y = top
     for title, lanes in groups:
-        svg.text(32, y + 22, title.upper(), "group")
+        svg.text(0, y + 20, title, "h")
+        y += GH
+        y0 = y
+        for _ in lanes:
+            y += RH
+        gridlines(svg, s_sc, s_ticks, y0, y)
+        gridlines(svg, m_sc, m_ticks[1:], y0, y)
+        gridlines(svg, c_sc, c_ticks[1:], y0, y)
+        svg.line(P2, y0, P2, y)  # zero lines, broken at the group headings
+        svg.line(P3, y0, P3, y)
+    y = top
+    for title, lanes in groups:
         y += GH
         for r in lanes:
             cy = y + RH / 2
-            colour = FAMILY.get(r["agent"], GREEN)
-            svg.text(32, cy - 2, r["lane"], "lane")
-            svg.text(32, cy + 12, f"{AGENT[r['agent']]} · {r['model']}", "id")
-            lo_x, hi_x = s_sc(float(r["wilson95_low_challenges"])), s_sc(float(r["wilson95_high_challenges"]))
-            svg.line(lo_x, cy, hi_x, cy, INK, 1.2)
-            svg.line(lo_x, cy - 4, lo_x, cy + 4, INK, 1.2)
-            svg.line(hi_x, cy - 4, hi_x, cy + 4, INK, 1.2)
+            beside = r["agent"] == "kissfull"
+            role = "slate" if beside else "blue"
+            svg.text(LBL, cy + 4, r["lane"] + (" ‡" if beside else ""), "", "end")
+            svg.whisker(s_sc(float(r["wilson95_low_challenges"])), s_sc(float(r["wilson95_high_challenges"])), cy, role)
             solved = int(r["solved"])
-            svg.circle(s_sc(solved), cy, 5.5, colour, f' stroke="{PAPER}" stroke-width="2"')
-            svg.text(536, cy + 4, f"{solved}/{of}", "num" if solved == of else "numm")
+            svg.mark(s_sc(solved), cy, role, diamond=beside)
+            svg.text(P1 + W1 + 10, cy + 4, f"{solved}/{of}", "v")
             med = float(r["median_solve_s"])
-            svg.line(m_sc(0), cy, m_sc(med), cy, colour, 2, ' stroke-linecap="round"')
-            svg.circle(m_sc(med), cy, 4.5, colour)
-            svg.text(m_sc(med) + 10, cy + 4, f"{med:.1f} s", "num")
-            svg.text(928, cy + 4, cost_text(r), "num" if r["spend_usd"] else "numm", "end")
+            svg.line(P2, cy, m_sc(med), cy, "stem", 1)
+            svg.mark(m_sc(med), cy, role, diamond=beside)
+            svg.text(m_sc(med) + 9, cy + 4, f"{med:.1f}", "v")
+            if truthy(r["cost_na"]):
+                svg.text(P3 + 6, cy + 4, "n/a", "vm")
+            else:
+                spent = bool(r["spend_usd"])
+                c = float(r["spend_usd"] or r["cost_list_usd"])
+                label = f"{usd(c)} spent" if spent else ("≥ " if truthy(r["cost_lower_bound"]) else "") + usd(c)
+                svg.line(P3, cy, c_sc(c), cy, "stem", 1)
+                svg.mark(c_sc(c), cy, role, diamond=beside)
+                svg.text(c_sc(c) + 9, cy + 4, label, "v")
             y += RH
-    footer(svg, y + 14,
-           ["Solved counts include the owner's rulings. Median over each lane's solved tasks. Cost: “≥ $x list” is a list-price estimate and a lower bound;",
-            "“spent” is DeepSeek spend from token counts at the rate in force; “n/a”: Codex usage too incomplete for a cost.",
-            f"One run per lane: lanes whose intervals overlap are not ranked. ‡ run on {dates([more[-1]])} under other load, "
-            "not paired with the lanes above it."],
-           [rel(CTFTINY / "lanes.csv"), rel(PIKISS / "lanes.csv")])
+    ax = y + 6
+    axis(svg, s_sc, s_ticks, ax)
+    axis(svg, m_sc, m_ticks, ax, spine_top=y - 1)
+    axis(svg, c_sc, c_ticks, ax, lambda v: f"${v:g}", spine_top=y - 1)
     return svg.render()
 
 
 # ------------------------------------------------------------------------------------------- 2. harness comparison
 
-HARNESS = {  # display name, colour, by lane-name prefix (categorical order: green, amber, slate, crimson)
-    "dsh": ("DeepSeek Harness", GREEN), "flash": ("DeepSeek Harness", GREEN), "pi": ("Pi", AMBER),
-    "kiss": ("KISS Sorcar · 4 tools", SLATE), "kissfull": ("KISS Sorcar · authors' ‡", CRIMSON),
-}
-
-
-def harness(lane: str) -> tuple[str, str]:
-    return HARNESS[lane.split("-")[0]]
+NAMES = {"dsh": "DeepSeek Harness", "flash": "DeepSeek Harness", "pi": "Pi", "kiss": "KISS Sorcar, 4 tools",
+         "kissfull": "KISS Sorcar, authors' ‡"}
 
 
 def minefield_counts() -> tuple[list[dict], dict, dict]:
@@ -319,315 +275,207 @@ def minefield_counts() -> tuple[list[dict], dict, dict]:
     return lanes, dict(zip(("n", "solved"), shared(paired))), dict(zip(("n", "solved"), shared(every)))
 
 
-def harness_comparison() -> str:
+def harness_comparison(theme: dict[str, str]) -> str:
     lanes, three, four = minefield_counts()
     tiny = read_csv(PIKISS / "lanes.csv")
     ref = next(r for r in read_csv(CTFTINY / "lanes.csv") if r["agent"] == "deepseek")
-    n_tasks = lanes[0]["tasks"]
-    model = lanes[0]["model"]
-    effort = lanes[0]["effort"]
-    cap_min = lanes[0]["limit_s"] // 60
-    if any(l["model"] != model or l["effort"] != effort or l["limit_s"] != lanes[0]["limit_s"] for l in lanes):
+    model, effort, limit = lanes[0]["model"], lanes[0]["effort"], lanes[0]["limit_s"]
+    if any(l["model"] != model or l["effort"] != effort or l["limit_s"] != limit for l in lanes):
         raise ValueError("Minefield lanes with different models, efforts or limits")
-
-    RH = 40
-    a_top = 228
-    b_top = a_top + len(lanes) * RH + 108
-    height = b_top + (len(tiny) + 1) * RH + 40 + 118
-    svg = Svg(960, int(height), "The same requested model through three harnesses: solved, time and cost",
-              f"{model} at {effort} effort in {len(lanes)} lanes (three harnesses, KISS Sorcar in two profiles) on "
-              f"{n_tasks} harder NYU CTF Bench tasks and on CTFTiny, from {rel(MINEFIELD)} and {rel(PIKISS)}.")
-    header(svg, "Sapper · separating model capability from agent-harness design",
-           "The same requested model through three harnesses",
-           [f"{model} at {effort} effort in every lane. The paired lanes share one key, task list, {cap_min}-minute cap and freeze;",
-            "‡ and the unpaired reference differ in date, commit and isolation. One run cannot show whether small gaps recur."])
-
-    # ---- panel A
-    svg.text(32, 158, f"A  ·  HARDER NYU CTF SUBSET  ·  {n_tasks} TASKS OF MINEFIELD-LVL1-60, PAIRED PER TASK", "group")
-    cols = [("Solved", f"{three['n']} tasks, 3 paired lanes", 236, 356),
-            ("Solved", f"{four['n']} tasks, all 4 lanes", 410, 530),
-            ("Lane median time", "valid tasks, a miss at the cap", 590, 706),
-            ("Lane list cost", "a minimum", 776, 856)]
-    for h, s, x0, _ in cols:
-        svg.text(x0, a_top - 40, h, "head")
-        svg.text(x0, a_top - 26, s, "note")
-    lo = 5 * math.floor(min(min(three["solved"].values()), min(four["solved"].values())) / 5) - 5
-    sc3, sc4 = Scale(lo, three["n"], 236, 356), Scale(lo, three["n"], 410, 530)  # one count scale for both
-    t_hi = 100 * math.ceil(max(l["median_capped_s"] for l in lanes) / 100)
-    c_hi = 2 * math.ceil(max(l["cost_list_usd"] for l in lanes) / 2)
-    t_sc, c_sc = Scale(0, t_hi, 590, 706), Scale(0, c_hi, 776, 856)
-    y_end = a_top + len(lanes) * RH
-    grid(svg, sc3, [t for t in range(lo, three["n"] - 2, 5)] + [three["n"]], a_top, y_end, lambda t: f"{t:g}",
-         strong=three["n"])
-    grid(svg, sc4, [t for t in range(lo, four["n"] - 2, 5)] + [four["n"]], a_top, y_end, lambda t: f"{t:g}",
-         strong=four["n"])
-    grid(svg, t_sc, list(range(0, t_hi + 1, 100)), a_top, y_end, lambda t: f"{t:g} s" if t == t_hi else f"{t:g}")
-    grid(svg, c_sc, list(range(0, c_hi + 1, c_hi // 2)), a_top, y_end, lambda t: f"${t:g}")
-
-    for i, l in enumerate(lanes):
-        cy = a_top + i * RH + RH / 2
-        name, colour = harness(l["lane"])
-        beside = bool(l.get("beside"))
-        if beside:
-            svg.line(32, cy - RH / 2, 928, cy - RH / 2, RULE, 1, ' stroke-dasharray="3 3"')
-        svg.text(32, cy - 2, name, "name")
-        svg.text(32, cy + 13, l["lane"], "id")
-        mark = (f' stroke="{colour}" stroke-width="2.2"' if beside else f' stroke="{PAPER}" stroke-width="2"')
-        fill = PAPER if beside else colour
-        if beside:
-            svg.text(sc3(three["n"]), cy + 4, "not paired", "it", "end")
-        else:
-            v = three["solved"][l["lane"]]
-            svg.circle(sc3(v), cy, 6, fill, mark)
-            svg.text(sc3(v) + 11, cy + 4, f"{v}", "num")
-        v = four["solved"][l["lane"]]
-        svg.circle(sc4(v), cy, 6, fill, mark)
-        svg.text(sc4(v) + 11, cy + 4, f"{v}", "num")
-        t = l["median_capped_s"]
-        svg.rect(t_sc(0), cy - 7, t_sc(t) - t_sc(0), 14, colour, 3, ' fill-opacity="0.35"' if beside else "")
-        svg.text(t_sc(t) + 6, cy + 4, f"{t:.1f} s", "num")
-        c = l["cost_list_usd"]
-        svg.rect(c_sc(0), cy - 7, c_sc(c) - c_sc(0), 14, colour, 3, ' fill-opacity="0.35"' if beside else "")
-        svg.text(c_sc(c) + 6, cy + 4, f"${c:.2f}", "num")
-
-    # ---- panel B
-    svg.text(32, b_top - 70, f"B  ·  CTFTINY  ·  {tiny[0]['of']} TASKS", "group")
-    svg.text(236, b_top - 40, f"Solved of {tiny[0]['of']}", "head")
-    svg.text(236, b_top - 26, "with 95% Wilson interval", "note")
-    svg.text(616, b_top - 40, "Median solve time", "head")
-    svg.text(616, b_top - 26, "over solved tasks", "note")
+    if any(r["model"] != model or r["effort"] != effort for r in tiny + [ref]):
+        raise ValueError("CTFTiny lanes with a different model or effort")
     of = int(tiny[0]["of"])
-    rows = tiny + [ref]
+
+    W = 720
+    LBL, P1, W1, P2, W2, P3, W3 = 150, 168, 156, 384, 140, 580, 100
+    svg = Svg(W, 444, f"{model} through three harnesses: tasks solved, median time and cost",
+              f"{model} at {effort} effort in {len(lanes)} lanes on {lanes[0]['tasks']} Minefield Level 1 tasks and "
+              f"on CTFTiny, from {rel(MINEFIELD)}, {rel(PIKISS)} and the {ref['first_utc'][:10]} reference lane in "
+              f"{rel(CTFTINY)}.", theme)
+
+    def block(top, title, sub, names, beside, heads, draw_p1, p1, times, t_hi, t_step, costs, c_hi, c_step, clabels):
+        svg.add(f'<text x="0" y="{n(top)}"><tspan class="b">{esc(title)}</tspan>'
+                f'<tspan class="s" dx="8">{esc(sub)}</tspan></text>')
+        for x, (a, b) in zip((P1, P2, P3), heads):
+            panel_head(svg, x, top + 25, a, b)
+        ys = [top + 71 + 24 * i for i in range(len(names))]
+        ax = ys[-1] + 18
+        sc1 = Scale(p1[0], p1[1], P1, P1 + W1)
+        t_sc, c_sc = Scale(0, t_hi, P2, P2 + W2), Scale(0, c_hi, P3, P3 + W3)
+        t_ticks, c_ticks = list(range(0, t_hi + 1, t_step)), list(range(0, c_hi + 1, c_step))
+        gridlines(svg, sc1, p1[2], ys[0] - 13, ax)
+        gridlines(svg, t_sc, t_ticks[1:], ys[0] - 13, ax)
+        gridlines(svg, c_sc, c_ticks[1:], ys[0] - 13, ax)
+        for i, y in enumerate(ys):
+            role = "slate" if beside[i] else "blue"
+            svg.text(LBL, y + 4, names[i], "", "end")
+            for sc, x0, v, lab in ((t_sc, P2, times[i], f"{times[i]:.1f}"), (c_sc, P3, costs[i], clabels[i])):
+                svg.line(x0, y, sc(v), y, "stem", 1)
+                svg.mark(sc(v), y, role, diamond=beside[i])
+                svg.text(sc(v) + 9, y + 4, lab, "v")
+            draw_p1(sc1, i, y)
+        axis(svg, sc1, p1[2], ax)
+        axis(svg, t_sc, t_ticks, ax, spine_top=ys[0] - 13)
+        axis(svg, c_sc, c_ticks, ax, lambda v: f"${v:g}", spine_top=ys[0] - 13)
+
+    # ---- Minefield Level 1: shared-task solves (of the three paired lanes' tasks, and of all four lanes' tasks)
+    mf_beside = [bool(l.get("beside")) for l in lanes]
+    mf_t = [l["median_capped_s"] for l in lanes]
+    mf_c = [l["cost_list_usd"] for l in lanes]
+    lo = min(four["solved"].values()) - 2
+
+    def mf_p1(sc, i, y):
+        lane = lanes[i]["lane"]
+        v4 = four["solved"][lane]
+        if mf_beside[i]:
+            svg.mark(sc(v4), y, "slate", diamond=True, hollow=True)
+            svg.text(sc(v4) + 9, y + 4, str(v4), "v")
+            return
+        v3 = three["solved"][lane]
+        svg.mark(sc(v4), y, "blue", hollow=True)
+        svg.text(sc(v4) - 9, y + 4, str(v4), "v", "end")
+        svg.mark(sc(v3), y, "blue")
+        svg.text(sc(v3) + 9, y + 4, str(v3), "v")
+
+    top = 14
+    block(top, "Minefield Level 1", f"{lanes[0]['tasks']} harder NYU CTF Bench tasks, {limit // 60}-minute cap, "
+          "one run per lane", [NAMES[l["lane"].split("-")[0]] for l in lanes], mf_beside,
+          [("Shared tasks solved", None), ("Median time (s)", f"a miss counts as {limit} s"),
+           ("List cost (USD)", "lower bound")],
+          mf_p1, (lo, three["n"], list(range(lo + 1, three["n"] + 1, 2))),
+          mf_t, 100 * math.ceil(max(mf_t) / 100), 100, mf_c, 4 * math.ceil(max(mf_c) / 4), 4, [usd(c) for c in mf_c])
+    for k, (hollow, s) in enumerate(((False, f"of {three['n']} (three paired lanes)"),
+                                     (True, f"of {four['n']} (all four lanes)"))):
+        y = top + 39 + 13 * k
+        svg.mark(P1 + 4, y - 3.5, "blue", hollow=hollow, r=3.4)
+        svg.text(P1 + 13, y, s, "s")
+
+    # ---- CTFTiny, with the first evaluation's DeepSeek Harness lane as an unpaired reference
+    rows = [ref] + tiny
+    ct_beside = [r is ref or r["agent"] == "kissfull" for r in rows]
     lo_b = 2 * math.floor(min(float(r["wilson95_low_challenges"]) for r in rows) / 2)
-    s_sc = Scale(lo_b, of, 236, 520)
-    m_hi = 15 * math.ceil(max(float(r["median_solve_s"]) for r in rows) / 15)
-    m_sc = Scale(0, m_hi, 616, 860)
-    y_end = b_top + len(rows) * RH + 30
-    grid(svg, s_sc, list(range(lo_b, of + 1, 2)), b_top, y_end, lambda t: f"{t:g}", strong=of)
-    grid(svg, m_sc, list(range(0, m_hi + 1, 15)), b_top, y_end, lambda t: f"{t:g} s")
-    y = b_top
-    for i, r in enumerate(rows):
-        is_ref = r is ref
-        if is_ref:
-            svg.line(32, y + 6, 928, y + 6, MUTED, 1, ' stroke-dasharray="4 4"')
-            svg.text(32, y + 24, f"unpaired reference, {r['first_utc'][:10]}  ·  {cap_label(CTFTINY / 'summary.json')}, "
-                                 "another view, load and date: not a controlled comparison", "it")
-            y += 30
-        cy = y + RH / 2
-        name, colour = harness(r["lane"])
-        svg.text(32, cy - 2, name, "name")
-        svg.text(32, cy + 13, r["lane"] + (f" · {r['first_utc'][:10]}" if is_ref else ""), "id")
-        lo_x, hi_x = s_sc(float(r["wilson95_low_challenges"])), s_sc(float(r["wilson95_high_challenges"]))
-        svg.line(lo_x, cy, hi_x, cy, INK, 1.2)
-        svg.line(lo_x, cy - 4, lo_x, cy + 4, INK, 1.2)
-        svg.line(hi_x, cy - 4, hi_x, cy + 4, INK, 1.2)
-        solved = int(r["solved"])
-        hollow = is_ref or r["agent"] == "kissfull"
-        mark = f' stroke="{colour}" stroke-width="2.2"' if hollow else f' stroke="{PAPER}" stroke-width="2"'
-        svg.circle(s_sc(solved), cy, 6, PAPER if hollow else colour, mark)
-        svg.text(540, cy + 4, f"{solved}/{of}", "num")
-        med = float(r["median_solve_s"])
-        svg.rect(m_sc(0), cy - 7, m_sc(med) - m_sc(0), 14, colour, 3, ' fill-opacity="0.35"' if hollow else "")
-        svg.text(m_sc(med) + 6, cy + 4, f"{med:.1f} s", "num")
-        y += RH
-    footer(svg, y + 16,
-           ["Minefield counts leave out tasks where any compared lane's counted attempt was void (an outside contact) or set aside by hand ruling;",
-            "a provider error counts as a miss. Time and cost are per lane, not per shared task. ‡ KISS Sorcar's authors' benchmark profile",
-            f"without sub-agents, run {dates([tiny[-1]])} from a later commit with the throwaway home overlay: shown beside, never paired.",
-            "KISS Sorcar 2026.11.18 without composio and srt, Sapper driver."],
-           [rel(MINEFIELD / "tasks.csv"), rel(MINEFIELD / "summary.json"), rel(PIKISS / "lanes.csv"),
-            rel(CTFTINY / "lanes.csv")])
+    ct_t = [float(r["median_solve_s"]) for r in rows]
+    ct_c = [float(r["spend_usd"] or r["cost_list_usd"]) for r in rows]
+
+    def ct_p1(sc, i, y):
+        r = rows[i]
+        role = "slate" if ct_beside[i] else "blue"
+        svg.whisker(sc(float(r["wilson95_low_challenges"])), sc(float(r["wilson95_high_challenges"])), y, role)
+        svg.mark(sc(int(r["solved"])), y, role, diamond=ct_beside[i])
+        svg.text(P1 + W1 + 9, y + 4, f"{r['solved']}/{of}", "v")
+
+    top = 228
+    block(top, "CTFTiny", f"{of} tasks, one run per lane",
+          [NAMES[r["lane"].split("-")[0]] + (" †" if r is ref else "") for r in rows], ct_beside,
+          [("Tasks solved", "with 95% Wilson interval"), ("Median solve time (s)", "over solved tasks"),
+           ("Cost (USD)", "list, lower bound")],
+          ct_p1, (lo_b, of, list(range(lo_b, of + 1, 2))),
+          ct_t, 20 * math.ceil(max(ct_t) / 20), 20, ct_c, math.ceil(max(ct_c)), 1,
+          [usd(c) + (" spent" if r["spend_usd"] else "") for r, c in zip(rows, ct_c)])
+
+    # ---- key
+    y = 432
+    svg.mark(4.5, y - 3.5, "blue", r=3.4)
+    svg.text(13, y, "paired: one frozen commit, key and task list", "s")
+    svg.mark(320, y - 3.5, "slate", diamond=True, r=3.4)
+    svg.text(329, y, "shown beside, not a controlled comparison", "s")
     return svg.render()
 
 
 # ----------------------------------------------------------------------------------------- 3. self-parallelisation
 
-def self_parallelisation() -> str:
+def self_parallelisation(theme: dict[str, str]) -> str:
     rows = read_csv(WAVE4 / "twins.csv")
-    pct = []
-    for r in rows:
-        m = 100 * (float(r["median_s"]) / float(r["twin_median_s"]) - 1)
-        t = 100 * (float(r["total_s"]) / float(r["twin_total_s"]) - 1)
-        pct.append((m, t))
-    med_slower = sum(1 for m, _ in pct if m > 0)
-    tot_faster = sum(1 for _, t in pct if t < 0)
-    span = 10 * math.ceil(max(abs(v) for p in pct for v in p) / 10)
+    med = [(float(r["median_s"]), float(r["twin_median_s"])) for r in rows]
+    tot = [(float(r["total_s"]) / 60, float(r["twin_total_s"]) / 60) for r in rows]
+    med_slower = sum(1 for a, b in med if a > b)
+    tot_lower = sum(1 for a, b in tot if a < b)
 
-    RH = 38
-    top = 214
-    height = top + len(rows) * RH + 26 + 100
-    svg = Svg(960, int(height), "Waves 4 and 4b against baseline: each lane against its twin",
-              f"Change in median and total solve time on tasks both solved, and subagent uptake, for {len(rows)} "
-              f"lanes of waves 4 and 4b, from {rel(WAVE4 / 'twins.csv')}.")
-    header(svg, "Sapper · CTFTiny waves 4 and 4b against baseline",
-           "Waves 4 and 4b: a slower typical solve, a smaller total on most lanes",
-           ["Subagents on, a prompt paragraph suggesting them, Codex's apps and web tool off. On tasks both lanes solved,",
-            f"the median got slower on {med_slower} of {len(rows)} lanes and the total fell on {tot_faster} of "
-            f"{len(rows)}. One run per lane: a mixed result."])
+    W, RH = 780, 22
+    LBL, P1, W1, P2, W2, P3, W3, NB = 168, 186, 170, 396, 170, 606, 90, 772
+    top = 50
+    height = top + len(rows) * RH + 62
+    svg = Svg(W, height, "Subagents on CTFTiny: each lane against its baseline twin",
+              f"Median and total solve time on the tasks both lanes solved, for {len(rows)} lanes of waves 4 and 4b "
+              f"against their baseline twins, and the attempts that started subagents, from {rel(WAVE4 / 'twins.csv')}.",
+              theme)
 
-    svg.circle(37, 156, 5.5, AMBER)
-    svg.text(48, 160, "Median solve time", "note")
-    svg.diamond(173, 156, 6.5, GREEN)
-    svg.text(184, 160, "Total solve time      (both: change against the twin, on tasks both lanes solved)", "note")
+    m_hi = 10 * math.ceil(max(v for p in med for v in p) / 10)
+    t_hi = 10 * math.ceil(max(v for p in tot for v in p) / 10)
+    of = int(rows[0]["attempts"])
+    if any(int(r["attempts"]) != of for r in rows):
+        raise ValueError("wave 4 lanes with different attempt counts")
+    m_sc, t_sc, a_sc = Scale(0, m_hi, P1, P1 + W1), Scale(0, t_hi, P2, P2 + W2), Scale(0, of, P3, P3 + W3)
+    m_ticks, t_ticks, a_ticks = list(range(0, m_hi + 1, 10)), list(range(0, t_hi + 1, 10)), [0, of // 2, of]
 
-    sc = Scale(-span, span, 330, 640)
-    svg.rect(sc(-span), top, sc(0) - sc(-span), len(rows) * RH, GREEN, 0, ' fill-opacity="0.05"')
-    svg.rect(sc(0), top, sc(span) - sc(0), len(rows) * RH, AMBER, 0, ' fill-opacity="0.05"')
-    svg.text(sc(-span), 190, "← faster than twin", "note")
-    svg.text(sc(span), 190, "slower than twin →", "note", "end")
-    grid(svg, sc, list(range(-span, span + 1, 10)), top, top + len(rows) * RH,
-         lambda t: "0" if t == 0 else f"{signed(t, 0)}%", strong=0)
-    svg.text(672, 190, "Median", "head")
-    svg.text(752, 190, "Total", "head")
-    svg.text(826, 182, "Attempts that", "head")
-    svg.text(826, 196, "used subagents", "head")
+    panel_head(svg, P1, 14, "Median solve time (s)", f"slower than the twin on {med_slower} of {len(rows)} lanes")
+    panel_head(svg, P2, 14, "Total solve time (min)", f"lower than the twin on {tot_lower} of {len(rows)} lanes")
+    panel_head(svg, P3, 14, "Used subagents", f"attempts, of {of}")
+    svg.text(NB, 14, "Tasks", "h", "end")
+    svg.text(NB, 28, "both solved", "s", "end")
 
-    for i, (r, (m, t)) in enumerate(zip(rows, pct)):
+    y_end = top + len(rows) * RH
+    gridlines(svg, m_sc, m_ticks[1:], top, y_end)
+    gridlines(svg, t_sc, t_ticks[1:], top, y_end)
+    gridlines(svg, a_sc, a_ticks[1:], top, y_end)
+
+    def dumbbell(sc, lane_v, twin_v, cy, fmt):
+        svg.line(sc(min(lane_v, twin_v)), cy, sc(max(lane_v, twin_v)), cy, "slate", 1)
+        svg.mark(sc(twin_v), cy, "slate", hollow=True)
+        svg.mark(sc(lane_v), cy, "blue")
+        low, high = (lane_v, twin_v) if lane_v <= twin_v else (twin_v, lane_v)
+        svg.text(sc(low) - 9, cy + 4, fmt(low), "vm" if low == twin_v and lane_v != twin_v else "v", "end")
+        svg.text(sc(high) + 9, cy + 4, fmt(high), "vm" if high == twin_v else "v")
+
+    for i, r in enumerate(rows):
         cy = top + i * RH + RH / 2
-        if i:
-            svg.line(32, cy - RH / 2, 928, cy - RH / 2, GRID, 1)
-        svg.text(32, cy - 2, r["lane"], "lane")
-        svg.text(32, cy + 13, f"twin: {r['twin']} · {r['both_solved']} both solved", "id")
-        svg.line(sc(m), cy - 6, sc(t), cy + 6, MUTED, 1, ' stroke-dasharray="2 2"')
-        svg.circle(sc(m), cy - 6, 5.5, AMBER, f' stroke="{PAPER}" stroke-width="1.5"')
-        svg.diamond(sc(t), cy + 6, 6.5, GREEN, f' stroke="{PAPER}" stroke-width="1.5"')
-        dm = float(r["median_s"]) - float(r["twin_median_s"])
-        dt = (float(r["total_s"]) - float(r["twin_total_s"])) / 60
-        svg.text(672, cy + 4, f"{signed(dm)} s", "num")
-        svg.text(752, cy + 4, f"{signed(dt)} min", "num")
-        att, of = int(r["attempts_with_subagents"]), int(r["attempts"])
-        bx0, bx1 = 826, 876
-        svg.rect(bx0, cy - 5, bx1 - bx0, 10, GRID, 2)
+        svg.text(LBL, cy + 4, r["lane"], "", "end")
+        dumbbell(m_sc, med[i][0], med[i][1], cy, lambda v: f"{v:.1f}")
+        dumbbell(t_sc, tot[i][0], tot[i][1], cy, lambda v: f"{v:.1f}")
+        att = int(r["attempts_with_subagents"])
         if att:
-            svg.rect(bx0, cy - 5, (bx1 - bx0) * att / of, 10, SLATE, 2)
-        svg.text(884, cy + 4, f"{att}/{of}", "num")
-    y = top + len(rows) * RH
-    footer(svg, y + 16,
-           ["One run per lane, so each change mixes the subagent setting with the prompt and tool changes and with run-to-run variation.",
-            "opus-high-par started no subagent, so wave 4b reran it as opus-high-par2, told to start at least two. Percentages: lane ÷ twin − 1."],
-           [rel(WAVE4 / "twins.csv")])
+            svg.line(P3, cy, a_sc(att), cy, "stem", 1)
+        svg.mark(a_sc(att), cy, "blue")
+        svg.text(a_sc(att) + 9, cy + 4, str(att), "v")
+        svg.text(NB, cy + 4, r["both_solved"], "vm", "end")
+
+    ax = y_end + 6
+    axis(svg, m_sc, m_ticks, ax, spine_top=top)
+    axis(svg, t_sc, t_ticks, ax, spine_top=top)
+    axis(svg, a_sc, a_ticks, ax, spine_top=top)
+
+    y = height - 10
+    svg.mark(4.5, y - 3.5, "blue", r=3.4)
+    svg.text(13, y, "with subagents (wave 4 or 4b lane)", "s")
+    svg.mark(230, y - 3.5, "slate", hollow=True, r=3.4)
+    svg.text(239, y, "baseline twin (same lane name without -par or -par2)", "s")
     return svg.render()
 
 
-# --------------------------------------------------------------------------------------------- 4. architecture
-
-def arrow_defs(svg: Svg) -> None:
-    svg.add(f'<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
-            f'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="{INK}"/></marker>'
-            f'<marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
-            f'orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="{GREEN}"/></marker></defs>')
-
-
-def box(svg: Svg, x: float, y: float, w: float, h: float, title: str, lines: list[str], *, accent: str = INK,
-        dashed: bool = False, fill: str = "#ffffff") -> None:
-    dash = ' stroke-dasharray="5 4"' if dashed else ""
-    svg.rect(x, y, w, h, fill, 8, f' stroke="{RULE}" stroke-width="1"{dash}')
-    svg.rect(x, y + 8, 3, h - 16, accent, 1.5)
-    svg.text(x + 16, y + 21, title, "box")
-    for i, s in enumerate(lines):
-        svg.text(x + 16, y + 38 + 14 * i, s, "boxs")
-
-
-def arrow(svg: Svg, x1: float, y1: float, x2: float, y2: float, label: str = "", green: bool = False,
-          dashed: bool = False) -> None:
-    extra = f' marker-end="url(#{"ag" if green else "ah"})"' + (' stroke-dasharray="4 3"' if dashed else "")
-    svg.line(x1, y1, x2, y2, GREEN if green else INK, 1.3, extra)
-    if label:
-        svg.text(x1 + 8, (y1 + y2) / 2 + 4, label, "it")
-
-
-def architecture() -> str:
-    svg = Svg(960, 744, "Sapper architecture: benchmark evaluation and live CTF mode",
-              "Schematic, not data. Left, the benchmark loop: controller, agent in a Bubblewrap view, hash-only flag "
-              "checker on a Cloudflare Worker, audit and egress check, results build. Right, live CTF mode: controller, "
-              "worker in its view, deterministic flag gate, Hack The Box MCP; a stdio MCP server and a read-only "
-              "dashboard beside it. Bottom: Firecracker microVMs, a measured prototype.")
-    arrow_defs(svg)
-    header(svg, "Sapper · system", "Two modes, one rule: the agent never grades its own flag",
-           ["Benchmark flags are checked by hash off the machine; live flags pass a deterministic gate before the event sees them."])
-
-    for x, label in ((32, "(A)  BENCHMARK EVALUATION"), (496, "(B)  LIVE CTF MODE  ·  EVENTS THAT ALLOW AI AGENTS")):
-        svg.rect(x, 128, 432, 500, PANEL, 12, f' stroke="{RULE}"')
-        svg.text(x + 18, 152, label, "group")
-
-    W, WB = 370, 396
-    xa, xb = 50, 514
-    H = 76
-    ys = [168, 258, 348, 438, 528]
-    box(svg, xa, ys[0], W, H, "Controller  ·  sapper eval", [
-        "Lanes, time limits, built-in or declared accounts;",
-        "one counted result per task; the attempt stops",
-        "on its first correct flag."])
-    box(svg, xa, ys[1], W, H, "Agent's own CLI inside a Bubblewrap view", [
-        "Private /tmp and process list; other attempts, Docker and",
-        "Sapper's config hidden (the check token read-only); a",
-        "throwaway home where the harness allows it."], accent=GREEN)
-    box(svg, xa, ys[2], W, H, "Cloudflare Worker flag checker", [
-        "Gets sapper-submit calls and up to 15 flag-shaped strings",
-        "from recorded output; compares SHA-256 hashes, stores",
-        "hashes and receipts, never a flag."], accent=GREEN)
-    box(svg, xa, ys[3], W, H, "Audit and egress check", [
-        "The audit scans recorded commands. Kit sockets are sampled",
-        "every 0.5 s; on tool-study sets an outside contact or a named",
-        "outside host voids the attempt (at most one rerun)."])
-    box(svg, xa, ys[4], W, H, "sapper results build", [
-        "The owner's written rulings; leak gates over declared",
-        "inputs and rendered outputs; then results/*.csv,",
-        "summary.json and README."])
-    for i in range(4):
-        arrow(svg, xa + 40, ys[i] + H, xa + 40, ys[i + 1] - 2, green=i == 1)
-    svg.text(xa + 50, ys[2] - 4, "candidate flag", "it")
-    svg.add(f'<path d="M{xa + W} {ys[2] + 38} C{xa + W + 30} {ys[2] + 38} {xa + W + 30} {ys[0] + 38} {xa + W + 2} '
-            f'{ys[0] + 38}" fill="none" stroke="{GREEN}" stroke-width="1.3" marker-end="url(#ag)"/>')
-    lx, ly = xa + W + 13, (ys[0] + ys[2] + 76) / 2
-    svg.text(lx, ly, "correct", "it", "middle", f' transform="rotate(-90 {n(lx)} {n(ly)})"')
-
-    box(svg, xb, ys[0], WB, H, "Controller  ·  live event", [
-        "Queue, challenge containers and worker turns;",
-        "only the assigned target is in scope."])
-    box(svg, xb, ys[1], WB, H, "Worker agent inside a Bubblewrap view", [
-        "The view with live-mode mounts; socket sampling is only",
-        "recorded. A worker hands its candidates to the controller",
-        "and never submits to the event itself."], accent=GREEN)
-    box(svg, xb, ys[2], WB, H, "Deterministic flag gate", [
-        "Basic sanity, provenance in the transcript, de-duplication,",
-        "a wrong-flag cap, one flag in flight; a mismatch with the",
-        "event's flag pattern is logged. Not a model."], accent=GREEN)
-    box(svg, xb, ys[3], WB, H, "Hack The Box MCP  ·  Submit Flag", [
-        "The event's own grader. Only the gate submits."], dashed=True, fill=PAPER)
-    half = (WB - 12) / 2
-    box(svg, xb, ys[4], half, H, "stdio MCP server", ["An operator's chat thread", "to the controller;",
-                                                      "holds no token."])
-    box(svg, xb + half + 12, ys[4], half, H, "Read-only dashboard", ["Read-only access to", "event records;",
-                                                                     "127.0.0.1 only."])
-    for i in range(3):
-        arrow(svg, xb + 40, ys[i] + H, xb + 40, ys[i + 1] - 2, green=i == 1)
-    svg.text(xb + 50, ys[2] - 4, "candidate flag", "it")
-
-    # roadmap strip
-    svg.rect(32, 646, 896, 54, "#ffffff", 10, f' stroke="{RULE}" stroke-dasharray="5 4"')
-    svg.text(50, 668, "ROADMAP  ·  M6 FIRECRACKER MICROVMS", "group")
-    svg.text(50, 688, "Measured prototype, operator-reported on one machine: 0.24 s cold start, 0.03 s from a snapshot. "
-                      "Would give each attempt its own kernel, user and network.", "boxs")
-    svg.text(32, 722, "Schematic, not data. Bubblewrap views share the host's user ID and network today; see the README's threat model.",
-             "foot")
-    return svg.render()
-
+# ------------------------------------------------------------------------------------------------------- build
 
 CHARTS = {
-    "ctftiny-landscape.svg": ctftiny_landscape,
-    "harness-comparison.svg": harness_comparison,
-    "self-parallelisation.svg": self_parallelisation,
-    "architecture.svg": architecture,
+    "ctftiny-landscape": ctftiny_landscape,
+    "harness-comparison": harness_comparison,
+    "self-parallelisation": self_parallelisation,
 }
+
+
+def outputs() -> dict[str, tuple]:
+    """Every file this script writes, mapped to its figure function and theme."""
+    out = {}
+    for name, make in CHARTS.items():
+        out[f"{name}.svg"] = (make, THEMES["light"])
+        out[f"{name}-dark.svg"] = (make, THEMES["dark"])
+    return out
 
 
 def build(out: Path) -> list[Path]:
     out.mkdir(parents=True, exist_ok=True)
     written = []
-    for name, make in CHARTS.items():
+    for name, (make, theme) in outputs().items():
         path = out / name
-        path.write_bytes(make().encode("utf-8"))
+        path.write_bytes(make(theme).encode("utf-8"))
         written.append(path)
     return written
 

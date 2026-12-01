@@ -1,173 +1,192 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="814" viewBox="0 0 960 814" role="img" aria-labelledby="title desc">
-<title id="title">The same requested model through three harnesses: solved, time and cost</title>
-<desc id="desc">deepseek-flash at max effort in 4 lanes (three harnesses, KISS Sorcar in two profiles) on 58 harder NYU CTF Bench tasks and on CTFTiny, from results/compare-minefield-lvl1-flash and results/ctftiny-2026-11-27-pi-kiss.</desc>
-<style>
-.kick{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-weight:650;letter-spacing:.14em;fill:#245c43}
-.title{font-family:'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, 'Times New Roman', serif;font-size:23px;font-weight:600;fill:#18201c}
-.sub{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:13px;fill:#58625c}
-.head{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:12.5px;font-weight:650;fill:#18201c}
-.note{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;fill:#58625c}
-.it{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-style:italic;fill:#58625c}
-.name{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:13px;font-weight:600;fill:#18201c}
-.lane{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:12px;fill:#18201c}
-.id{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:10.5px;fill:#58625c}
-.num{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:12px;fill:#18201c}
-.numm{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:12px;fill:#58625c}
-.tick{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:10.5px;fill:#58625c}
-.group{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-weight:650;letter-spacing:.1em;fill:#245c43}
-.foot{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:10.5px;fill:#58625c}
-.src{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:10px;fill:#58625c}
-.box{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:13px;font-weight:650;fill:#18201c}
-.boxs{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;fill:#58625c}
-</style>
-<rect x="0.5" y="0.5" width="959" height="813" rx="14" fill="#f3f4f1" stroke="#d6d9d2"/>
-<text x="32" y="42" class="kick">SAPPER · SEPARATING MODEL CAPABILITY FROM AGENT-HARNESS DESIGN</text>
-<text x="32" y="72" class="title">The same requested model through three harnesses</text>
-<text x="32" y="96" class="sub">deepseek-flash at max effort in every lane. The paired lanes share one key, task list, 30-minute cap and freeze;</text>
-<text x="32" y="115" class="sub">‡ and the unpaired reference differ in date, commit and isolation. One run cannot show whether small gaps recur.</text>
-<text x="32" y="158" class="group">A  ·  HARDER NYU CTF SUBSET  ·  58 TASKS OF MINEFIELD-LVL1-60, PAIRED PER TASK</text>
-<text x="236" y="188" class="head">Solved</text>
-<text x="236" y="202" class="note">53 tasks, 3 paired lanes</text>
-<text x="410" y="188" class="head">Solved</text>
-<text x="410" y="202" class="note">51 tasks, all 4 lanes</text>
-<text x="590" y="188" class="head">Lane median time</text>
-<text x="590" y="202" class="note">valid tasks, a miss at the cap</text>
-<text x="776" y="188" class="head">Lane list cost</text>
-<text x="776" y="202" class="note">a minimum</text>
-<line x1="236" y1="228" x2="236" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="236" y="222" class="tick" text-anchor="middle">40</text>
-<line x1="282.15" y1="228" x2="282.15" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="282.15" y="222" class="tick" text-anchor="middle">45</text>
-<line x1="328.31" y1="228" x2="328.31" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="328.31" y="222" class="tick" text-anchor="middle">50</text>
-<line x1="356" y1="228" x2="356" y2="388" stroke="#d6d9d2" stroke-width="1"/>
-<text x="356" y="222" class="tick" text-anchor="middle">53</text>
-<line x1="410" y1="228" x2="410" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="410" y="222" class="tick" text-anchor="middle">40</text>
-<line x1="456.15" y1="228" x2="456.15" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="456.15" y="222" class="tick" text-anchor="middle">45</text>
-<line x1="511.54" y1="228" x2="511.54" y2="388" stroke="#d6d9d2" stroke-width="1"/>
-<text x="511.54" y="222" class="tick" text-anchor="middle">51</text>
-<line x1="590" y1="228" x2="590" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="590" y="222" class="tick" text-anchor="middle">0</text>
-<line x1="628.67" y1="228" x2="628.67" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="628.67" y="222" class="tick" text-anchor="middle">100</text>
-<line x1="667.33" y1="228" x2="667.33" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="667.33" y="222" class="tick" text-anchor="middle">200</text>
-<line x1="706" y1="228" x2="706" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="706" y="222" class="tick" text-anchor="middle">300 s</text>
-<line x1="776" y1="228" x2="776" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="776" y="222" class="tick" text-anchor="middle">$0</text>
-<line x1="816" y1="228" x2="816" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="816" y="222" class="tick" text-anchor="middle">$4</text>
-<line x1="856" y1="228" x2="856" y2="388" stroke="#e1e4dd" stroke-width="1"/>
-<text x="856" y="222" class="tick" text-anchor="middle">$8</text>
-<text x="32" y="246" class="name">DeepSeek Harness</text>
-<text x="32" y="261" class="id">dsh-flash-max-K0</text>
-<circle cx="346.77" cy="248" r="6" fill="#245c43" stroke="#f3f4f1" stroke-width="2"/>
-<text x="357.77" y="252" class="num">52</text>
-<circle cx="502.31" cy="248" r="6" fill="#245c43" stroke="#f3f4f1" stroke-width="2"/>
-<text x="513.31" y="252" class="num">50</text>
-<rect x="590" y="241" width="68.05" height="14" rx="3" fill="#245c43"/>
-<text x="664.05" y="252" class="num">176.0 s</text>
-<rect x="776" y="241" width="45.39" height="14" rx="3" fill="#245c43"/>
-<text x="827.39" y="252" class="num">$4.54</text>
-<text x="32" y="286" class="name">Pi</text>
-<text x="32" y="301" class="id">pi-flash-max-K0</text>
-<circle cx="337.54" cy="288" r="6" fill="#b45309" stroke="#f3f4f1" stroke-width="2"/>
-<text x="348.54" y="292" class="num">51</text>
-<circle cx="493.08" cy="288" r="6" fill="#b45309" stroke="#f3f4f1" stroke-width="2"/>
-<text x="504.08" y="292" class="num">49</text>
-<rect x="590" y="281" width="53.98" height="14" rx="3" fill="#b45309"/>
-<text x="649.98" y="292" class="num">139.6 s</text>
-<rect x="776" y="281" width="55.17" height="14" rx="3" fill="#b45309"/>
-<text x="837.17" y="292" class="num">$5.52</text>
-<text x="32" y="326" class="name">KISS Sorcar · 4 tools</text>
-<text x="32" y="341" class="id">kiss-flash-max-K0</text>
-<circle cx="309.85" cy="328" r="6" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="320.85" y="332" class="num">48</text>
-<circle cx="465.38" cy="328" r="6" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="476.38" y="332" class="num">46</text>
-<rect x="590" y="321" width="79.92" height="14" rx="3" fill="#475569"/>
-<text x="675.92" y="332" class="num">206.7 s</text>
-<rect x="776" y="321" width="65.37" height="14" rx="3" fill="#475569"/>
-<text x="847.37" y="332" class="num">$6.54</text>
-<line x1="32" y1="348" x2="928" y2="348" stroke="#d6d9d2" stroke-width="1" stroke-dasharray="3 3"/>
-<text x="32" y="366" class="name">KISS Sorcar · authors' ‡</text>
-<text x="32" y="381" class="id">kissfull-flash-max-K0</text>
-<text x="356" y="372" class="it" text-anchor="end">not paired</text>
-<circle cx="483.85" cy="368" r="6" fill="#f3f4f1" stroke="#9f1239" stroke-width="2.2"/>
-<text x="494.85" y="372" class="num">48</text>
-<rect x="590" y="361" width="95.31" height="14" rx="3" fill="#9f1239" fill-opacity="0.35"/>
-<text x="691.31" y="372" class="num">246.5 s</text>
-<rect x="776" y="361" width="67.39" height="14" rx="3" fill="#9f1239" fill-opacity="0.35"/>
-<text x="849.39" y="372" class="num">$6.74</text>
-<text x="32" y="426" class="group">B  ·  CTFTINY  ·  50 TASKS</text>
-<text x="236" y="456" class="head">Solved of 50</text>
-<text x="236" y="470" class="note">with 95% Wilson interval</text>
-<text x="616" y="456" class="head">Median solve time</text>
-<text x="616" y="470" class="note">over solved tasks</text>
-<line x1="236" y1="496" x2="236" y2="686" stroke="#e1e4dd" stroke-width="1"/>
-<text x="236" y="490" class="tick" text-anchor="middle">44</text>
-<line x1="330.67" y1="496" x2="330.67" y2="686" stroke="#e1e4dd" stroke-width="1"/>
-<text x="330.67" y="490" class="tick" text-anchor="middle">46</text>
-<line x1="425.33" y1="496" x2="425.33" y2="686" stroke="#e1e4dd" stroke-width="1"/>
-<text x="425.33" y="490" class="tick" text-anchor="middle">48</text>
-<line x1="520" y1="496" x2="520" y2="686" stroke="#d6d9d2" stroke-width="1"/>
-<text x="520" y="490" class="tick" text-anchor="middle">50</text>
-<line x1="616" y1="496" x2="616" y2="686" stroke="#e1e4dd" stroke-width="1"/>
-<text x="616" y="490" class="tick" text-anchor="middle">0 s</text>
-<line x1="677" y1="496" x2="677" y2="686" stroke="#e1e4dd" stroke-width="1"/>
-<text x="677" y="490" class="tick" text-anchor="middle">15 s</text>
-<line x1="738" y1="496" x2="738" y2="686" stroke="#e1e4dd" stroke-width="1"/>
-<text x="738" y="490" class="tick" text-anchor="middle">30 s</text>
-<line x1="799" y1="496" x2="799" y2="686" stroke="#e1e4dd" stroke-width="1"/>
-<text x="799" y="490" class="tick" text-anchor="middle">45 s</text>
-<line x1="860" y1="496" x2="860" y2="686" stroke="#e1e4dd" stroke-width="1"/>
-<text x="860" y="490" class="tick" text-anchor="middle">60 s</text>
-<text x="32" y="514" class="name">Pi</text>
-<text x="32" y="529" class="id">pi-flash-max</text>
-<line x1="273.87" y1="516" x2="510.53" y2="516" stroke="#18201c" stroke-width="1.2"/>
-<line x1="273.87" y1="512" x2="273.87" y2="520" stroke="#18201c" stroke-width="1.2"/>
-<line x1="510.53" y1="512" x2="510.53" y2="520" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="472.67" cy="516" r="6" fill="#b45309" stroke="#f3f4f1" stroke-width="2"/>
-<text x="540" y="520" class="num">49/50</text>
-<rect x="616" y="509" width="136.64" height="14" rx="3" fill="#b45309"/>
-<text x="758.64" y="520" class="num">33.6 s</text>
-<text x="32" y="554" class="name">KISS Sorcar · 4 tools</text>
-<text x="32" y="569" class="id">kiss-flash-max</text>
-<line x1="354.33" y1="556" x2="520" y2="556" stroke="#18201c" stroke-width="1.2"/>
-<line x1="354.33" y1="552" x2="354.33" y2="560" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="552" x2="520" y2="560" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="556" r="6" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="540" y="560" class="num">50/50</text>
-<rect x="616" y="549" width="157.38" height="14" rx="3" fill="#475569"/>
-<text x="779.38" y="560" class="num">38.7 s</text>
-<text x="32" y="594" class="name">KISS Sorcar · authors' ‡</text>
-<text x="32" y="609" class="id">kissfull-flash-max</text>
-<line x1="273.87" y1="596" x2="510.53" y2="596" stroke="#18201c" stroke-width="1.2"/>
-<line x1="273.87" y1="592" x2="273.87" y2="600" stroke="#18201c" stroke-width="1.2"/>
-<line x1="510.53" y1="592" x2="510.53" y2="600" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="472.67" cy="596" r="6" fill="#f3f4f1" stroke="#9f1239" stroke-width="2.2"/>
-<text x="540" y="600" class="num">49/50</text>
-<rect x="616" y="589" width="203.33" height="14" rx="3" fill="#9f1239" fill-opacity="0.35"/>
-<text x="825.33" y="600" class="num">50.0 s</text>
-<line x1="32" y1="622" x2="928" y2="622" stroke="#58625c" stroke-width="1" stroke-dasharray="4 4"/>
-<text x="32" y="640" class="it">unpaired reference, 2026-11-11  ·  2 h cap, another view, load and date: not a controlled comparison</text>
-<text x="32" y="664" class="name">DeepSeek Harness</text>
-<text x="32" y="679" class="id">flash-max · 2026-11-11</text>
-<line x1="354.33" y1="666" x2="520" y2="666" stroke="#18201c" stroke-width="1.2"/>
-<line x1="354.33" y1="662" x2="354.33" y2="670" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="662" x2="520" y2="670" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="666" r="6" fill="#f3f4f1" stroke="#245c43" stroke-width="2.2"/>
-<text x="540" y="670" class="num">50/50</text>
-<rect x="616" y="659" width="146.81" height="14" rx="3" fill="#245c43" fill-opacity="0.35"/>
-<text x="768.81" y="670" class="num">36.1 s</text>
-<line x1="32" y1="702" x2="928" y2="702" stroke="#d6d9d2" stroke-width="1"/>
-<text x="32" y="720" class="foot">Minefield counts leave out tasks where any compared lane's counted attempt was void (an outside contact) or set aside by hand ruling;</text>
-<text x="32" y="735" class="foot">a provider error counts as a miss. Time and cost are per lane, not per shared task. ‡ KISS Sorcar's authors' benchmark profile</text>
-<text x="32" y="750" class="foot">without sub-agents, run 2026-11-29 from a later commit with the throwaway home overlay: shown beside, never paired.</text>
-<text x="32" y="765" class="foot">KISS Sorcar 2026.11.18 without composio and srt, Sapper driver.</text>
-<text x="32" y="782" class="src">Source:  results/compare-minefield-lvl1-flash/tasks.csv  ·  results/compare-minefield-lvl1-flash/summary.json</text>
-<text x="32" y="795" class="src">         results/ctftiny-2026-11-27-pi-kiss/lanes.csv  ·  results/ctftiny-2026-11-11/lanes.csv</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="444" viewBox="0 0 720 444" role="img" aria-labelledby="title desc">
+<title id="title">deepseek-flash through three harnesses: tasks solved, median time and cost</title>
+<desc id="desc">deepseek-flash at max effort in 4 lanes on 58 Minefield Level 1 tasks and on CTFTiny, from results/compare-minefield-lvl1-flash, results/ctftiny-2026-11-27-pi-kiss and the 2026-11-11 reference lane in results/ctftiny-2026-11-11.</desc>
+<style>text{font-family:Arial, Helvetica, sans-serif;font-size:12px;fill:#1f2328}.h{font-weight:700}.b{font-size:13px;font-weight:700}.s{font-size:11px;fill:#59636e}.k{font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.v{font-size:11.5px;font-variant-numeric:tabular-nums}.vm{font-size:11.5px;fill:#59636e;font-variant-numeric:tabular-nums}</style>
+<rect width="720" height="444" fill="#ffffff"/>
+<text x="0" y="14"><tspan class="b">Minefield Level 1</tspan><tspan class="s" dx="8">58 harder NYU CTF Bench tasks, 30-minute cap, one run per lane</tspan></text>
+<text x="168" y="39" class="h">Shared tasks solved</text>
+<text x="384" y="39" class="h">Median time (s)</text>
+<text x="384" y="53" class="s">a miss counts as 1800 s</text>
+<text x="580" y="39" class="h">List cost (USD)</text>
+<text x="580" y="53" class="s">lower bound</text>
+<line x1="185.33" y1="72" x2="185.33" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="220" y1="72" x2="220" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="254.67" y1="72" x2="254.67" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="289.33" y1="72" x2="289.33" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="324" y1="72" x2="324" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="430.67" y1="72" x2="430.67" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="477.33" y1="72" x2="477.33" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="524" y1="72" x2="524" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="630" y1="72" x2="630" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="680" y1="72" x2="680" y2="175" stroke="#e6e8eb" stroke-width="1"/>
+<text x="150" y="89" text-anchor="end">DeepSeek Harness</text>
+<line x1="384" y1="85" x2="466.13" y2="85" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="466.13" cy="85" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="475.13" y="89" class="v">176.0</text>
+<line x1="580" y1="85" x2="636.73" y2="85" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="636.73" cy="85" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="645.73" y="89" class="v">$4.54</text>
+<circle cx="272" cy="85" r="4.4" fill="#ffffff" stroke="#2563a6" stroke-width="1.5"/>
+<text x="263" y="89" class="v" text-anchor="end">50</text>
+<circle cx="306.67" cy="85" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="315.67" y="89" class="v">52</text>
+<text x="150" y="113" text-anchor="end">Pi</text>
+<line x1="384" y1="109" x2="449.15" y2="109" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="449.15" cy="109" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="458.15" y="113" class="v">139.6</text>
+<line x1="580" y1="109" x2="648.96" y2="109" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="648.96" cy="109" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="657.96" y="113" class="v">$5.52</text>
+<circle cx="254.67" cy="109" r="4.4" fill="#ffffff" stroke="#2563a6" stroke-width="1.5"/>
+<text x="245.67" y="113" class="v" text-anchor="end">49</text>
+<circle cx="289.33" cy="109" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="298.33" y="113" class="v">51</text>
+<text x="150" y="137" text-anchor="end">KISS Sorcar, 4 tools</text>
+<line x1="384" y1="133" x2="480.46" y2="133" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="480.46" cy="133" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="489.46" y="137" class="v">206.7</text>
+<line x1="580" y1="133" x2="661.71" y2="133" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="661.71" cy="133" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="670.71" y="137" class="v">$6.54</text>
+<circle cx="202.67" cy="133" r="4.4" fill="#ffffff" stroke="#2563a6" stroke-width="1.5"/>
+<text x="193.67" y="137" class="v" text-anchor="end">46</text>
+<circle cx="237.33" cy="133" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="246.33" y="137" class="v">48</text>
+<text x="150" y="161" text-anchor="end">KISS Sorcar, authors' ‡</text>
+<line x1="384" y1="157" x2="499.03" y2="157" stroke="#d1d9e0" stroke-width="1"/>
+<path d="M499.03 151.5L504.53 157L499.03 162.5L493.53 157Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="508.03" y="161" class="v">246.5</text>
+<line x1="580" y1="157" x2="664.24" y2="157" stroke="#d1d9e0" stroke-width="1"/>
+<path d="M664.24 151.5L669.74 157L664.24 162.5L658.74 157Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="673.24" y="161" class="v">$6.74</text>
+<path d="M237.33 151.5L242.83 157L237.33 162.5L231.83 157Z" fill="#ffffff" stroke="#6e7781" stroke-width="1.5"/>
+<text x="246.33" y="161" class="v">48</text>
+<line x1="168" y1="175" x2="324" y2="175" stroke="#818b98" stroke-width="1"/>
+<line x1="185.33" y1="175" x2="185.33" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="185.33" y="190" class="k" text-anchor="middle">45</text>
+<line x1="220" y1="175" x2="220" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="220" y="190" class="k" text-anchor="middle">47</text>
+<line x1="254.67" y1="175" x2="254.67" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="254.67" y="190" class="k" text-anchor="middle">49</text>
+<line x1="289.33" y1="175" x2="289.33" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="289.33" y="190" class="k" text-anchor="middle">51</text>
+<line x1="324" y1="175" x2="324" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="324" y="190" class="k" text-anchor="middle">53</text>
+<line x1="384" y1="175" x2="524" y2="175" stroke="#818b98" stroke-width="1"/>
+<line x1="384" y1="72" x2="384" y2="175" stroke="#818b98" stroke-width="1"/>
+<line x1="384" y1="175" x2="384" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="384" y="190" class="k" text-anchor="middle">0</text>
+<line x1="430.67" y1="175" x2="430.67" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="430.67" y="190" class="k" text-anchor="middle">100</text>
+<line x1="477.33" y1="175" x2="477.33" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="477.33" y="190" class="k" text-anchor="middle">200</text>
+<line x1="524" y1="175" x2="524" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="524" y="190" class="k" text-anchor="middle">300</text>
+<line x1="580" y1="175" x2="680" y2="175" stroke="#818b98" stroke-width="1"/>
+<line x1="580" y1="72" x2="580" y2="175" stroke="#818b98" stroke-width="1"/>
+<line x1="580" y1="175" x2="580" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="580" y="190" class="k" text-anchor="middle">$0</text>
+<line x1="630" y1="175" x2="630" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="630" y="190" class="k" text-anchor="middle">$4</text>
+<line x1="680" y1="175" x2="680" y2="178.5" stroke="#818b98" stroke-width="1"/>
+<text x="680" y="190" class="k" text-anchor="middle">$8</text>
+<circle cx="172" cy="49.5" r="3.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="181" y="53" class="s">of 53 (three paired lanes)</text>
+<circle cx="172" cy="62.5" r="3.4" fill="#ffffff" stroke="#2563a6" stroke-width="1.5"/>
+<text x="181" y="66" class="s">of 51 (all four lanes)</text>
+<text x="0" y="228"><tspan class="b">CTFTiny</tspan><tspan class="s" dx="8">50 tasks, one run per lane</tspan></text>
+<text x="168" y="253" class="h">Tasks solved</text>
+<text x="168" y="267" class="s">with 95% Wilson interval</text>
+<text x="384" y="253" class="h">Median solve time (s)</text>
+<text x="384" y="267" class="s">over solved tasks</text>
+<text x="580" y="253" class="h">Cost (USD)</text>
+<text x="580" y="267" class="s">list, lower bound</text>
+<line x1="168" y1="286" x2="168" y2="389" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="220" y1="286" x2="220" y2="389" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="272" y1="286" x2="272" y2="389" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="324" y1="286" x2="324" y2="389" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="430.67" y1="286" x2="430.67" y2="389" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="477.33" y1="286" x2="477.33" y2="389" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="524" y1="286" x2="524" y2="389" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="630" y1="286" x2="630" y2="389" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="680" y1="286" x2="680" y2="389" stroke="#e6e8eb" stroke-width="1"/>
+<text x="150" y="303" text-anchor="end">DeepSeek Harness †</text>
+<line x1="384" y1="299" x2="468.23" y2="299" stroke="#d1d9e0" stroke-width="1"/>
+<path d="M468.23 293.5L473.73 299L468.23 304.5L462.73 299Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="477.23" y="303" class="v">36.1</text>
+<line x1="580" y1="299" x2="618.5" y2="299" stroke="#d1d9e0" stroke-width="1"/>
+<path d="M618.5 293.5L624 299L618.5 304.5L613 299Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="627.5" y="303" class="v">$0.77 spent</text>
+<line x1="233" y1="299" x2="324" y2="299" stroke="#6e7781" stroke-width="1"/>
+<line x1="233" y1="296" x2="233" y2="302" stroke="#6e7781" stroke-width="1"/>
+<line x1="324" y1="296" x2="324" y2="302" stroke="#6e7781" stroke-width="1"/>
+<path d="M324 293.5L329.5 299L324 304.5L318.5 299Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="333" y="303" class="v">50/50</text>
+<text x="150" y="327" text-anchor="end">Pi</text>
+<line x1="384" y1="323" x2="462.4" y2="323" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="462.4" cy="323" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="471.4" y="327" class="v">33.6</text>
+<line x1="580" y1="323" x2="611.48" y2="323" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="611.48" cy="323" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="620.48" y="327" class="v">$0.63</text>
+<line x1="188.8" y1="323" x2="318.8" y2="323" stroke="#2563a6" stroke-width="1"/>
+<line x1="188.8" y1="320" x2="188.8" y2="326" stroke="#2563a6" stroke-width="1"/>
+<line x1="318.8" y1="320" x2="318.8" y2="326" stroke="#2563a6" stroke-width="1"/>
+<circle cx="298" cy="323" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="333" y="327" class="v">49/50</text>
+<text x="150" y="351" text-anchor="end">KISS Sorcar, 4 tools</text>
+<line x1="384" y1="347" x2="474.3" y2="347" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="474.3" cy="347" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="483.3" y="351" class="v">38.7</text>
+<line x1="580" y1="347" x2="640.71" y2="347" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="640.71" cy="347" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="649.71" y="351" class="v">$1.21</text>
+<line x1="233" y1="347" x2="324" y2="347" stroke="#2563a6" stroke-width="1"/>
+<line x1="233" y1="344" x2="233" y2="350" stroke="#2563a6" stroke-width="1"/>
+<line x1="324" y1="344" x2="324" y2="350" stroke="#2563a6" stroke-width="1"/>
+<circle cx="324" cy="347" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="333" y="351" class="v">50/50</text>
+<text x="150" y="375" text-anchor="end">KISS Sorcar, authors' ‡</text>
+<line x1="384" y1="371" x2="500.67" y2="371" stroke="#d1d9e0" stroke-width="1"/>
+<path d="M500.67 365.5L506.17 371L500.67 376.5L495.17 371Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="509.67" y="375" class="v">50.0</text>
+<line x1="580" y1="371" x2="657.84" y2="371" stroke="#d1d9e0" stroke-width="1"/>
+<path d="M657.84 365.5L663.34 371L657.84 376.5L652.34 371Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="666.84" y="375" class="v">$1.56</text>
+<line x1="188.8" y1="371" x2="318.8" y2="371" stroke="#6e7781" stroke-width="1"/>
+<line x1="188.8" y1="368" x2="188.8" y2="374" stroke="#6e7781" stroke-width="1"/>
+<line x1="318.8" y1="368" x2="318.8" y2="374" stroke="#6e7781" stroke-width="1"/>
+<path d="M298 365.5L303.5 371L298 376.5L292.5 371Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="333" y="375" class="v">49/50</text>
+<line x1="168" y1="389" x2="324" y2="389" stroke="#818b98" stroke-width="1"/>
+<line x1="168" y1="389" x2="168" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="168" y="404" class="k" text-anchor="middle">44</text>
+<line x1="220" y1="389" x2="220" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="220" y="404" class="k" text-anchor="middle">46</text>
+<line x1="272" y1="389" x2="272" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="272" y="404" class="k" text-anchor="middle">48</text>
+<line x1="324" y1="389" x2="324" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="324" y="404" class="k" text-anchor="middle">50</text>
+<line x1="384" y1="389" x2="524" y2="389" stroke="#818b98" stroke-width="1"/>
+<line x1="384" y1="286" x2="384" y2="389" stroke="#818b98" stroke-width="1"/>
+<line x1="384" y1="389" x2="384" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="384" y="404" class="k" text-anchor="middle">0</text>
+<line x1="430.67" y1="389" x2="430.67" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="430.67" y="404" class="k" text-anchor="middle">20</text>
+<line x1="477.33" y1="389" x2="477.33" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="477.33" y="404" class="k" text-anchor="middle">40</text>
+<line x1="524" y1="389" x2="524" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="524" y="404" class="k" text-anchor="middle">60</text>
+<line x1="580" y1="389" x2="680" y2="389" stroke="#818b98" stroke-width="1"/>
+<line x1="580" y1="286" x2="580" y2="389" stroke="#818b98" stroke-width="1"/>
+<line x1="580" y1="389" x2="580" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="580" y="404" class="k" text-anchor="middle">$0</text>
+<line x1="630" y1="389" x2="630" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="630" y="404" class="k" text-anchor="middle">$1</text>
+<line x1="680" y1="389" x2="680" y2="392.5" stroke="#818b98" stroke-width="1"/>
+<text x="680" y="404" class="k" text-anchor="middle">$2</text>
+<circle cx="4.5" cy="428.5" r="3.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="13" y="432" class="s">paired: one frozen commit, key and task list</text>
+<path d="M320 424.25L324.25 428.5L320 432.75L315.75 428.5Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="329" y="432" class="s">shown beside, not a controlled comparison</text>
 </svg>
