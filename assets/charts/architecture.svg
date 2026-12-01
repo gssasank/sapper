@@ -1,40 +1,59 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="760" height="268" viewBox="0 0 760 268" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="566" viewBox="0 0 760 566" role="img" aria-labelledby="title desc">
 <title id="title">Sapper architecture</title>
-<desc id="desc">Schematic, not data. An attempt runs an agent in a Bubblewrap view with a throwaway home folder where the harness allows it, and its recorded commands are audited afterwards. In benchmarks its flags go to a hash-only checker on a Cloudflare Worker and the result tables are rebuilt from the run records. In a live Hack The Box event they pass a deterministic flag gate before Hack The Box receives them, with a local MCP server and a read-only dashboard. A Firecracker microVM per attempt exists as a prototype.</desc>
-<style>text{font-family:Arial, Helvetica, sans-serif;font-size:11.5px;fill:#59636e}.h{font-size:12.5px;font-weight:700;fill:#1f2328}</style>
+<desc id="desc">Schematic, not data. A chat or MCP client starts, checks, pauses and hints through Sapper's local stdio MCP server to a deterministic controller. The controller keeps a persistent session with Hack The Box's MCP server in live events, where its flag gate submits flags, or uses the Cloudflare checker's SHA-256 hash check in benchmarks. Inside a Sapper attempt, agents (Claude Code, Codex, DeepSeek Harness, Pi, KISS Sorcar) solve and check their flag but grade nothing, with curated tool kits, a Bubblewrap sandbox (a Firecracker VM is a prototype) and logging and audit. The logs feed a read-only operator dashboard, which leads back to the chat client; an automated judge is planned.</desc>
+<style>text{font-family:Arial, Helvetica, sans-serif;font-size:11.5px;fill:#59636e}.h{font-size:12.5px;font-weight:700;fill:#1f2328}.l{font-size:10.5px}</style>
 <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0.5L7.5 4L0 7.5Z" fill="#818b98"/></marker></defs>
-<rect width="760" height="268" fill="#ffffff"/>
+<rect width="760" height="566" fill="#ffffff"/>
 <g fill="none" stroke="#818b98" stroke-width="1">
-<rect x="10.5" y="86.5" width="220" height="64" rx="2"/>
-<rect x="10.5" y="204.5" width="220" height="50" rx="2"/>
-<rect x="320.5" y="14.5" width="220" height="64" rx="2"/>
-<rect x="320.5" y="106.5" width="220" height="80" rx="2"/>
-<rect x="320.5" y="210.5" width="220" height="46" rx="2" stroke-dasharray="4 3"/>
-<rect x="600.5" y="22.5" width="150" height="48" rx="2"/>
-<rect x="600.5" y="122.5" width="150" height="48" rx="2"/>
-<path d="M230.5 118.5H275.5V46.5H318" marker-end="url(#a)"/>
-<path d="M275.5 118.5V146.5H318" marker-end="url(#a)"/>
-<path d="M540.5 46.5H598" marker-end="url(#a)"/>
-<path d="M540.5 146.5H598" marker-end="url(#a)"/>
-<path d="M120.5 150.5V202" marker-end="url(#a)"/>
+<rect x="230.5" y="10.5" width="240" height="46"/>
+<rect x="230.5" y="86.5" width="240" height="40"/>
+<rect x="230.5" y="156.5" width="240" height="46"/>
+<rect x="590.5" y="139.5" width="160" height="80"/>
+<rect x="190.5" y="244.5" width="320" height="312" stroke-dasharray="4 3"/>
+<rect x="216.5" y="276.5" width="40" height="116"/>
+<rect x="270.5" y="276.5" width="40" height="116"/>
+<rect x="324.5" y="276.5" width="40" height="116"/>
+<rect x="216.5" y="406.5" width="268" height="40"/>
+<rect x="216.5" y="454.5" width="268" height="40"/>
+<rect x="216.5" y="502.5" width="268" height="40"/>
+<rect x="10.5" y="276.5" width="150" height="62"/>
+<path d="M342.5 56.5V84" marker-end="url(#a)"/>
+<path d="M358.5 86.5V59" marker-end="url(#a)"/>
+<path d="M342.5 126.5V154" marker-end="url(#a)"/>
+<path d="M358.5 156.5V129" marker-end="url(#a)"/>
+<path d="M470.5 172.5H588" marker-end="url(#a)"/>
+<path d="M590.5 186.5H473" marker-end="url(#a)"/>
+<path d="M342.5 202.5V242" marker-end="url(#a)"/>
+<path d="M358.5 244.5V205" marker-end="url(#a)"/>
+<path d="M216.5 522.5H85.5V341" marker-end="url(#a)"/>
+<path d="M85.5 276.5V33.5H228" marker-end="url(#a)"/>
 </g>
-<text x="24" y="108" class="h">Attempt</text>
-<text x="24" y="125">agent CLI in a Bubblewrap view</text>
-<text x="24" y="140">throwaway home (most harnesses)</text>
-<text x="238" y="112">flags</text>
-<text x="24" y="226" class="h">Post-run audit</text>
-<text x="24" y="243">scans the recorded commands</text>
-<text x="334" y="36" class="h">Benchmark grading</text>
-<text x="334" y="53">hash-only flag checker</text>
-<text x="334" y="68">on a Cloudflare Worker</text>
-<text x="334" y="128" class="h">Live HTB competition</text>
-<text x="334" y="145">deterministic flag gate</text>
-<text x="334" y="160">local MCP server</text>
-<text x="334" y="175">read-only dashboard</text>
-<text x="334" y="231" class="h">Firecracker VM prototype</text>
-<text x="334" y="247">one microVM per attempt</text>
-<text x="614" y="43" class="h">Result tables</text>
-<text x="614" y="60">rebuilt from run records</text>
-<text x="614" y="143" class="h">Hack The Box</text>
-<text x="614" y="160">event MCP server</text>
+<text x="244" y="30" class="h">Chat / MCP client</text>
+<text x="244" y="47">start, status, pause, hint</text>
+<text x="244" y="104" class="h">Sapper MCP</text>
+<text x="244" y="119">local stdio server</text>
+<text x="244" y="176" class="h">Deterministic controller</text>
+<text x="244" y="193">CLI or service, not a model</text>
+<text x="480" y="166" class="l">persistent session</text>
+<text x="480" y="201" class="l">or hash check</text>
+<text x="604" y="159" class="h">HTB MCP or</text>
+<text x="604" y="175" class="h">Cloudflare checker</text>
+<text x="604" y="193">live: flag gate to HTB</text>
+<text x="604" y="208">benchmarks: SHA-256</text>
+<text x="368" y="227" class="l">sapper-submit / flag gate</text>
+<text x="204" y="264" class="h">Sapper attempt</text>
+<text transform="translate(240.5 334.5) rotate(-90)" text-anchor="middle">Claude Code</text>
+<text transform="translate(294.5 334.5) rotate(-90)" text-anchor="middle">Codex</text>
+<text transform="translate(348.5 334.5) rotate(-90)" text-anchor="middle">DeepSeek, Pi, KISS</text>
+<text x="378" y="327">solve and check flag;</text>
+<text x="378" y="342">no direct grading</text>
+<text x="230" y="423" class="h">Curated tools</text>
+<text x="230" y="438">study kits K1 to K4 (K0: none)</text>
+<text x="230" y="471" class="h">Sandbox</text>
+<text x="230" y="486">Bubblewrap; Firecracker VM prototype</text>
+<text x="230" y="519" class="h">Logging and audit</text>
+<text x="230" y="534">JSONL run records, Langfuse, egress check</text>
+<text x="24" y="296" class="h">Operator / dashboard</text>
+<text x="24" y="313">read-only UI;</text>
+<text x="24" y="328">automated judge planned</text>
 </svg>

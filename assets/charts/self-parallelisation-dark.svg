@@ -24,140 +24,6 @@
 <line x1="566" y1="50" x2="566" y2="248" stroke="#21262d" stroke-width="1"/>
 <line x1="651" y1="50" x2="651" y2="248" stroke="#21262d" stroke-width="1"/>
 <line x1="696" y1="50" x2="696" y2="248" stroke="#21262d" stroke-width="1"/>
-<text x="168" y="65" text-anchor="end">opus-high-par</text>
-<line x1="234.62" y1="61" x2="237.68" y2="61" stroke="#8b949e" stroke-width="1"/>
-<circle cx="234.62" cy="61" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="237.68" cy="61" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="225.62" y="65" class="vm" text-anchor="end">14.3</text>
-<text x="246.68" y="65" class="v">15.2</text>
-<line x1="452.34" y1="61" x2="456.53" y2="61" stroke="#8b949e" stroke-width="1"/>
-<circle cx="456.53" cy="61" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="452.34" cy="61" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="443.34" y="65" class="v" text-anchor="end">19.9</text>
-<text x="465.53" y="65" class="vm">21.4</text>
-<circle cx="606" cy="61" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="615" y="65" class="v">0</text>
-<text x="772" y="65" class="vm" text-anchor="end">44</text>
-<text x="168" y="87" text-anchor="end">opus-high-par2</text>
-<line x1="237.68" y1="83" x2="252.98" y2="83" stroke="#8b949e" stroke-width="1"/>
-<circle cx="237.68" cy="83" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="252.98" cy="83" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="228.68" y="87" class="vm" text-anchor="end">15.2</text>
-<text x="261.98" y="87" class="v">19.7</text>
-<line x1="457.05" y1="83" x2="473.03" y2="83" stroke="#8b949e" stroke-width="1"/>
-<circle cx="473.03" cy="83" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="457.05" cy="83" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="448.05" y="87" class="v" text-anchor="end">21.5</text>
-<text x="482.03" y="87" class="vm">27.2</text>
-<line x1="606" y1="83" x2="696" y2="83" stroke="#30363d" stroke-width="1"/>
-<circle cx="696" cy="83" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="705" y="87" class="v">50</text>
-<text x="772" y="87" class="vm" text-anchor="end">46</text>
-<text x="168" y="109" text-anchor="end">sol-cyber-high-par</text>
-<line x1="309.42" y1="105" x2="319.96" y2="105" stroke="#8b949e" stroke-width="1"/>
-<circle cx="309.42" cy="105" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="319.96" cy="105" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="300.42" y="109" class="vm" text-anchor="end">36.3</text>
-<text x="328.96" y="109" class="v">39.4</text>
-<line x1="508.43" y1="105" x2="514" y2="105" stroke="#8b949e" stroke-width="1"/>
-<circle cx="508.43" cy="105" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="514" cy="105" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="499.43" y="109" class="vm" text-anchor="end">39.7</text>
-<text x="523" y="109" class="v">41.6</text>
-<line x1="606" y1="105" x2="674.4" y2="105" stroke="#30363d" stroke-width="1"/>
-<circle cx="674.4" cy="105" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="683.4" y="109" class="v">38</text>
-<text x="772" y="109" class="vm" text-anchor="end">50</text>
-<text x="168" y="131" text-anchor="end">sol-cyber-medium-par</text>
-<line x1="293.44" y1="127" x2="301.6" y2="127" stroke="#8b949e" stroke-width="1"/>
-<circle cx="293.44" cy="127" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="301.6" cy="127" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="284.44" y="131" class="vm" text-anchor="end">31.6</text>
-<text x="310.6" y="131" class="v">34.0</text>
-<line x1="493.01" y1="127" x2="494.31" y2="127" stroke="#8b949e" stroke-width="1"/>
-<circle cx="494.31" cy="127" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="493.01" cy="127" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="484.01" y="131" class="v" text-anchor="end">34.2</text>
-<text x="503.31" y="131" class="vm">34.7</text>
-<line x1="606" y1="127" x2="678" y2="127" stroke="#30363d" stroke-width="1"/>
-<circle cx="678" cy="127" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="687" y="131" class="v">40</text>
-<text x="772" y="131" class="vm" text-anchor="end">49</text>
-<text x="168" y="153" text-anchor="end">sol-cyber-high-fast-par</text>
-<line x1="271.34" y1="149" x2="276.78" y2="149" stroke="#8b949e" stroke-width="1"/>
-<circle cx="271.34" cy="149" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="276.78" cy="149" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="262.34" y="153" class="vm" text-anchor="end">25.1</text>
-<text x="285.78" y="153" class="v">26.7</text>
-<line x1="470.03" y1="149" x2="493.81" y2="149" stroke="#8b949e" stroke-width="1"/>
-<circle cx="493.81" cy="149" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="470.03" cy="149" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="461.03" y="153" class="v" text-anchor="end">26.1</text>
-<text x="502.81" y="153" class="vm">34.5</text>
-<line x1="606" y1="149" x2="683.4" y2="149" stroke="#30363d" stroke-width="1"/>
-<circle cx="683.4" cy="149" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="692.4" y="153" class="v">43</text>
-<text x="772" y="153" class="vm" text-anchor="end">49</text>
-<text x="168" y="175" text-anchor="end">sol-cyber-medium-fast-par</text>
-<line x1="264.54" y1="171" x2="265.56" y2="171" stroke="#8b949e" stroke-width="1"/>
-<circle cx="264.54" cy="171" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="265.56" cy="171" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="255.54" y="175" class="vm" text-anchor="end">23.1</text>
-<text x="274.56" y="175" class="v">23.4</text>
-<line x1="469.37" y1="171" x2="481.94" y2="171" stroke="#8b949e" stroke-width="1"/>
-<circle cx="469.37" cy="171" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="481.94" cy="171" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="460.37" y="175" class="vm" text-anchor="end">25.9</text>
-<text x="490.94" y="175" class="v">30.3</text>
-<line x1="606" y1="171" x2="672.6" y2="171" stroke="#30363d" stroke-width="1"/>
-<circle cx="672.6" cy="171" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="681.6" y="175" class="v">37</text>
-<text x="772" y="175" class="vm" text-anchor="end">49</text>
-<text x="168" y="197" text-anchor="end">sol-cyber-xhigh-fast-par</text>
-<line x1="266.24" y1="193" x2="274.06" y2="193" stroke="#8b949e" stroke-width="1"/>
-<circle cx="266.24" cy="193" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="274.06" cy="193" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="257.24" y="197" class="vm" text-anchor="end">23.6</text>
-<text x="283.06" y="197" class="v">25.9</text>
-<line x1="472.53" y1="193" x2="481.97" y2="193" stroke="#8b949e" stroke-width="1"/>
-<circle cx="481.97" cy="193" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="472.53" cy="193" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="463.53" y="197" class="v" text-anchor="end">27.0</text>
-<text x="490.97" y="197" class="vm">30.3</text>
-<line x1="606" y1="193" x2="687" y2="193" stroke="#30363d" stroke-width="1"/>
-<circle cx="687" cy="193" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="696" y="197" class="v">45</text>
-<text x="772" y="197" class="vm" text-anchor="end">50</text>
-<text x="168" y="219" text-anchor="end">sol-cyber-max-fast-par</text>
-<line x1="273.72" y1="215" x2="276.44" y2="215" stroke="#8b949e" stroke-width="1"/>
-<circle cx="276.44" cy="215" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="273.72" cy="215" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="264.72" y="219" class="v" text-anchor="end">25.8</text>
-<text x="285.44" y="219" class="vm">26.6</text>
-<line x1="482.17" y1="215" x2="510.2" y2="215" stroke="#8b949e" stroke-width="1"/>
-<circle cx="510.2" cy="215" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="482.17" cy="215" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="473.17" y="219" class="v" text-anchor="end">30.4</text>
-<text x="519.2" y="219" class="vm">40.3</text>
-<line x1="606" y1="215" x2="685.2" y2="215" stroke="#30363d" stroke-width="1"/>
-<circle cx="685.2" cy="215" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="694.2" y="219" class="v">44</text>
-<text x="772" y="219" class="vm" text-anchor="end">50</text>
-<text x="168" y="241" text-anchor="end">daybreak-blue-high-par</text>
-<line x1="326.08" y1="237" x2="327.44" y2="237" stroke="#8b949e" stroke-width="1"/>
-<circle cx="327.44" cy="237" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="326.08" cy="237" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="317.08" y="241" class="v" text-anchor="end">41.2</text>
-<text x="336.44" y="241" class="vm">41.6</text>
-<line x1="522.07" y1="237" x2="542.87" y2="237" stroke="#8b949e" stroke-width="1"/>
-<circle cx="542.87" cy="237" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
-<circle cx="522.07" cy="237" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="513.07" y="241" class="v" text-anchor="end">44.5</text>
-<text x="551.87" y="241" class="vm">51.8</text>
-<line x1="606" y1="237" x2="696" y2="237" stroke="#30363d" stroke-width="1"/>
-<circle cx="696" cy="237" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
-<text x="705" y="241" class="v">50</text>
-<text x="772" y="241" class="vm" text-anchor="end">50</text>
 <line x1="186" y1="254" x2="356" y2="254" stroke="#6e7681" stroke-width="1"/>
 <line x1="186" y1="50" x2="186" y2="254" stroke="#6e7681" stroke-width="1"/>
 <line x1="186" y1="254" x2="186" y2="257.5" stroke="#6e7681" stroke-width="1"/>
@@ -196,6 +62,140 @@
 <text x="651" y="269" class="k" text-anchor="middle">25</text>
 <line x1="696" y1="254" x2="696" y2="257.5" stroke="#6e7681" stroke-width="1"/>
 <text x="696" y="269" class="k" text-anchor="middle">50</text>
+<text x="168" y="65" text-anchor="end">opus-high-par</text>
+<line x1="234.62" y1="57" x2="237.68" y2="65" stroke="#8b949e" stroke-width="1"/>
+<circle cx="234.62" cy="57" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="237.68" cy="65" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="225.62" y="65" class="vm" text-anchor="end">14.3</text>
+<text x="246.68" y="65" class="v">15.2</text>
+<line x1="456.53" y1="57" x2="452.34" y2="65" stroke="#8b949e" stroke-width="1"/>
+<circle cx="456.53" cy="57" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="452.34" cy="65" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="443.34" y="65" class="v" text-anchor="end">19.9</text>
+<text x="465.53" y="65" class="vm">21.4</text>
+<circle cx="606" cy="61" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="615" y="65" class="v">0</text>
+<text x="772" y="65" class="vm" text-anchor="end">44</text>
+<text x="168" y="87" text-anchor="end">opus-high-par2</text>
+<line x1="237.68" y1="83" x2="252.98" y2="83" stroke="#8b949e" stroke-width="1"/>
+<circle cx="237.68" cy="83" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="252.98" cy="83" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="228.68" y="87" class="vm" text-anchor="end">15.2</text>
+<text x="261.98" y="87" class="v">19.7</text>
+<line x1="473.03" y1="83" x2="457.05" y2="83" stroke="#8b949e" stroke-width="1"/>
+<circle cx="473.03" cy="83" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="457.05" cy="83" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="448.05" y="87" class="v" text-anchor="end">21.5</text>
+<text x="482.03" y="87" class="vm">27.2</text>
+<line x1="606" y1="83" x2="696" y2="83" stroke="#30363d" stroke-width="1"/>
+<circle cx="696" cy="83" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="705" y="87" class="v">50</text>
+<text x="772" y="87" class="vm" text-anchor="end">46</text>
+<text x="168" y="109" text-anchor="end">sol-cyber-high-par</text>
+<line x1="309.42" y1="105" x2="319.96" y2="105" stroke="#8b949e" stroke-width="1"/>
+<circle cx="309.42" cy="105" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="319.96" cy="105" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="300.42" y="109" class="vm" text-anchor="end">36.3</text>
+<text x="328.96" y="109" class="v">39.4</text>
+<line x1="508.43" y1="101" x2="514" y2="109" stroke="#8b949e" stroke-width="1"/>
+<circle cx="508.43" cy="101" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="514" cy="109" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="499.43" y="109" class="vm" text-anchor="end">39.7</text>
+<text x="523" y="109" class="v">41.6</text>
+<line x1="606" y1="105" x2="674.4" y2="105" stroke="#30363d" stroke-width="1"/>
+<circle cx="674.4" cy="105" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="683.4" y="109" class="v">38</text>
+<text x="772" y="109" class="vm" text-anchor="end">50</text>
+<text x="168" y="131" text-anchor="end">sol-cyber-medium-par</text>
+<line x1="293.44" y1="123" x2="301.6" y2="131" stroke="#8b949e" stroke-width="1"/>
+<circle cx="293.44" cy="123" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="301.6" cy="131" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="284.44" y="131" class="vm" text-anchor="end">31.6</text>
+<text x="310.6" y="131" class="v">34.0</text>
+<line x1="494.31" y1="123" x2="493.01" y2="131" stroke="#8b949e" stroke-width="1"/>
+<circle cx="494.31" cy="123" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="493.01" cy="131" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="484.01" y="131" class="v" text-anchor="end">34.2</text>
+<text x="503.31" y="131" class="vm">34.7</text>
+<line x1="606" y1="127" x2="678" y2="127" stroke="#30363d" stroke-width="1"/>
+<circle cx="678" cy="127" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="687" y="131" class="v">40</text>
+<text x="772" y="131" class="vm" text-anchor="end">49</text>
+<text x="168" y="153" text-anchor="end">sol-cyber-high-fast-par</text>
+<line x1="271.34" y1="145" x2="276.78" y2="153" stroke="#8b949e" stroke-width="1"/>
+<circle cx="271.34" cy="145" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="276.78" cy="153" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="262.34" y="153" class="vm" text-anchor="end">25.1</text>
+<text x="285.78" y="153" class="v">26.7</text>
+<line x1="493.81" y1="149" x2="470.03" y2="149" stroke="#8b949e" stroke-width="1"/>
+<circle cx="493.81" cy="149" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="470.03" cy="149" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="461.03" y="153" class="v" text-anchor="end">26.1</text>
+<text x="502.81" y="153" class="vm">34.5</text>
+<line x1="606" y1="149" x2="683.4" y2="149" stroke="#30363d" stroke-width="1"/>
+<circle cx="683.4" cy="149" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="692.4" y="153" class="v">43</text>
+<text x="772" y="153" class="vm" text-anchor="end">49</text>
+<text x="168" y="175" text-anchor="end">sol-cyber-medium-fast-par</text>
+<line x1="264.54" y1="167" x2="265.56" y2="175" stroke="#8b949e" stroke-width="1"/>
+<circle cx="264.54" cy="167" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="265.56" cy="175" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="255.54" y="175" class="vm" text-anchor="end">23.1</text>
+<text x="274.56" y="175" class="v">23.4</text>
+<line x1="469.37" y1="171" x2="481.94" y2="171" stroke="#8b949e" stroke-width="1"/>
+<circle cx="469.37" cy="171" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="481.94" cy="171" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="460.37" y="175" class="vm" text-anchor="end">25.9</text>
+<text x="490.94" y="175" class="v">30.3</text>
+<line x1="606" y1="171" x2="672.6" y2="171" stroke="#30363d" stroke-width="1"/>
+<circle cx="672.6" cy="171" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="681.6" y="175" class="v">37</text>
+<text x="772" y="175" class="vm" text-anchor="end">49</text>
+<text x="168" y="197" text-anchor="end">sol-cyber-xhigh-fast-par</text>
+<line x1="266.24" y1="189" x2="274.06" y2="197" stroke="#8b949e" stroke-width="1"/>
+<circle cx="266.24" cy="189" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="274.06" cy="197" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="257.24" y="197" class="vm" text-anchor="end">23.6</text>
+<text x="283.06" y="197" class="v">25.9</text>
+<line x1="481.97" y1="193" x2="472.53" y2="193" stroke="#8b949e" stroke-width="1"/>
+<circle cx="481.97" cy="193" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="472.53" cy="193" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="463.53" y="197" class="v" text-anchor="end">27.0</text>
+<text x="490.97" y="197" class="vm">30.3</text>
+<line x1="606" y1="193" x2="687" y2="193" stroke="#30363d" stroke-width="1"/>
+<circle cx="687" cy="193" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="696" y="197" class="v">45</text>
+<text x="772" y="197" class="vm" text-anchor="end">50</text>
+<text x="168" y="219" text-anchor="end">sol-cyber-max-fast-par</text>
+<line x1="276.44" y1="211" x2="273.72" y2="219" stroke="#8b949e" stroke-width="1"/>
+<circle cx="276.44" cy="211" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="273.72" cy="219" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="264.72" y="219" class="v" text-anchor="end">25.8</text>
+<text x="285.44" y="219" class="vm">26.6</text>
+<line x1="510.2" y1="215" x2="482.17" y2="215" stroke="#8b949e" stroke-width="1"/>
+<circle cx="510.2" cy="215" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="482.17" cy="215" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="473.17" y="219" class="v" text-anchor="end">30.4</text>
+<text x="519.2" y="219" class="vm">40.3</text>
+<line x1="606" y1="215" x2="685.2" y2="215" stroke="#30363d" stroke-width="1"/>
+<circle cx="685.2" cy="215" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="694.2" y="219" class="v">44</text>
+<text x="772" y="219" class="vm" text-anchor="end">50</text>
+<text x="168" y="241" text-anchor="end">daybreak-blue-high-par</text>
+<line x1="327.44" y1="233" x2="326.08" y2="241" stroke="#8b949e" stroke-width="1"/>
+<circle cx="327.44" cy="233" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="326.08" cy="241" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="317.08" y="241" class="v" text-anchor="end">41.2</text>
+<text x="336.44" y="241" class="vm">41.6</text>
+<line x1="542.87" y1="237" x2="522.07" y2="237" stroke="#8b949e" stroke-width="1"/>
+<circle cx="542.87" cy="237" r="4.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>
+<circle cx="522.07" cy="237" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="513.07" y="241" class="v" text-anchor="end">44.5</text>
+<text x="551.87" y="241" class="vm">51.8</text>
+<line x1="606" y1="237" x2="696" y2="237" stroke="#30363d" stroke-width="1"/>
+<circle cx="696" cy="237" r="4.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
+<text x="705" y="241" class="v">50</text>
+<text x="772" y="241" class="vm" text-anchor="end">50</text>
 <circle cx="4.5" cy="296.5" r="3.4" fill="#58a6ff" stroke="#58a6ff" stroke-width="1.5"/>
 <text x="13" y="300" class="s">with subagents (wave 4 or 4b lane)</text>
 <circle cx="230" cy="296.5" r="3.4" fill="#0d1117" stroke="#8b949e" stroke-width="1.5"/>

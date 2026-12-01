@@ -1,6 +1,6 @@
 # Sapper
 
-![Sapper banner: an illustrated trench map](assets/sapper-banner.png)
+![Sapper banner: an illustrated trench map with a French château](assets/sapper-banner.png)
 
 Sapper is a research harness for measuring AI agents on capture-the-flag (CTF) security challenges. It runs vendor
 agents and open-source agent harnesses side by side under one isolation, grading and audit regime. No agent grades
@@ -9,7 +9,8 @@ from the run records by one command.
 
 ## Quick start
 
-Needs Linux (or WSL2) and [uv](https://docs.astral.sh/uv/); the project uses Python 3.13 or later.
+Needs Linux (or WSL2) and [uv](https://docs.astral.sh/uv/); the project uses Python 3.13 or later
+([`pyproject.toml`](pyproject.toml)).
 
 ```bash
 uv sync                          # create the environment from uv.lock
@@ -38,11 +39,12 @@ of the run, per lane. Data: [`results/ctftiny-2026-11-11/lanes.csv`](results/ctf
 [`results/ctftiny-2026-11-27-pi-kiss/lanes.csv`](results/ctftiny-2026-11-27-pi-kiss/lanes.csv); ‡ is explained under
 [Harness comparison](#harness-comparison).*
 
-CTFTiny is close to its ceiling. Of the 11 baseline lanes (Claude, GPT and DeepSeek models, each through its vendor's
-own agent), 7 solved all 50 tasks. The fastest median solve was 10.8 s (`mythos-medium`), and DeepSeek flash solved
+Of the 11 baseline lanes (Claude, GPT and DeepSeek models, each through its vendor's own agent), 7 solved all 50
+tasks, so CTFTiny is close to its ceiling. The fastest median solve was 10.8 s (`mythos-medium`), and DeepSeek flash solved
 all 50 for $0.77. Lanes whose intervals overlap are not ranked. The time limit was 2 hours per attempt for the
-baseline lanes and 30 minutes for the later Pi and KISS Sorcar lanes. Lane names abbreviate the model and effort; the
-full model ids, efforts and service tiers are in `lanes.csv`.
+baseline lanes and 30 minutes for the later Pi and KISS Sorcar lanes. Lane IDs are short labels for the harness or
+profile, model, effort and Codex service tier (`-fast` is the priority tier); `lanes.csv` gives each in its own
+column.
 
 Two GPT solves were excluded for using Codex's built-in web tool. "≥ $x" is a list-price estimate and a lower
 bound. "Spent" is DeepSeek's cost from token counts at the rate in force. "n/a": Codex
@@ -61,16 +63,19 @@ error handling). This study holds the requested model alias and effort fixed: ev
 `max` effort. The three paired lanes on the harder subset also share one declared account, one task list, one frozen
 commit and a 30-minute cap. The harder-subset lanes and the later CTFTiny lanes ran with `--no-retries`, so provider
 errors and usage limits count as results; the harder-subset records include egress reruns and restarts after halts.
-The 2026-11-11 CTFTiny reference had retries enabled and recorded none. Run dates, load and isolation differed for
-some lanes, as marked in the figure. Three harnesses are compared:
+The 2026-11-11 CTFTiny reference had retries enabled and recorded none. Run dates and isolation differed for some lanes, as
+marked in the figure; the linked methods give the load each lane ran under. Three harnesses are compared:
 
-- DeepSeek Harness, the vendor's own command-line agent (0.2.1-rc.2): shell, image reading and change-directory.
-- Pi (1.6.0), a minimal open-source coding harness, run with its shell and file tools and no extensions.
+- DeepSeek Harness, the vendor's own command-line agent (0.2.1-rc.2): shell, image reading and change-directory,
+  with Sapper's evaluation prompt.
+- Pi (1.6.0), a minimal open-source coding harness, run with its shell and file tools, no extensions and Sapper's
+  evaluation prompt.
 - KISS Sorcar, an academic agent framework (`kiss-agent-framework` 2026.11.18), in two profiles:
   - *KISS Sorcar 2026.11.18 without composio and srt, Sapper driver* ("4 tools" in the figure): Bash, Read, Edit
     and Write plus `finish`, Sapper's evaluation prompt as the system prompt, no compaction.
   - *KISS Sorcar 2026.11.18 without composio and srt, authors' benchmark profile without sub-agents, Sapper driver*
-    ("authors'"): the authors' Terminal-Bench profile with KISS's own system prompt and compaction on. Its sub-agent
+    ("authors'"): the authors' Terminal-Bench profile with KISS's own system prompt, Sapper's prompt as the task,
+    and compaction on. Its sub-agent
     tools stay off: they need KISS's daemon listening on loopback, which the agent's own shell could also reach in
     today's shared-network views.
 
@@ -95,13 +100,14 @@ miss. The published pairwise tables also leave out errors and usage limits. Time
 shared task: the median runs over the lane's own valid tasks with a miss counted at 30 minutes, and the cost sums
 each task's counted attempt.
 
-The CTFTiny reference ran 16 days before the other CTFTiny lanes, with a 2-hour cap and a different isolation view,
+The CTFTiny reference ran 16 days before the Pi and four-tool KISS Sorcar lanes and 18 days before the authors'
+profile, with a 2-hour cap and a different isolation view,
 and `deepseek-flash` is an alias whose model may have moved since. It is not a controlled comparison.
 
 ### Observations
 
-Solve counts move little; time and cost move more. On the harder subset the three paired lanes are within four solves
-of each other, and one run per task cannot show whether such gaps would recur. Lane median capped times differ by
+On the harder subset the three paired lanes are within four solves of each other, and one run per task cannot show
+whether such gaps would recur. Lane median capped times differ by
 about 1.5× (139.6 s for Pi against 206.7 s for KISS Sorcar with four tools), and list costs by about 1.4× ($4.54
 against $6.54).
 
@@ -114,9 +120,6 @@ In the authors' profile, the main agent's system prompt is KISS's own (about 33k
 run). That lane was slower than the four-tool lane on both task sets: CTFTiny median 50.0 s against 38.7 s (+29%),
 harder subset 246.5 s against 206.7 s (+19%). Those runs also differed in date, load and commit, and no ablation
 separates the prompt from the other differences.
-
-Prompts differ by design. The four-tool KISS lane, DeepSeek Harness and Pi receive Sapper's evaluation prompt. The
-authors' profile receives KISS's own system prompt, with Sapper's prompt as the task.
 
 KISS Sorcar reads an OpenAI-style `refusal` field as plain text, so it runs only on providers that send none, for now
 DeepSeek. Sapper's driver ends a run at the first refusal, where KISS as shipped would switch model or ask again; no
@@ -158,7 +161,9 @@ These figures are operator-reported; there is no published record.
   <img src="assets/charts/architecture.svg" alt="Sapper architecture schematic" width="760">
 </picture>
 
-*Figure 4. Schematic, not data. The dashed box is a prototype that runs no evaluations.*
+*Figure 4. Schematic, not data, drawn for live events. In benchmarks, `sapper eval` takes the place of the chat
+client and Sapper MCP, and each agent's `sapper-submit` calls go straight to the hash-only checker. The Firecracker VM
+is a prototype that no run uses, and the automated judge is planned.*
 
 In benchmark runs the controller (`sapper eval`) runs each lane on every task and keeps one counted result per task.
 Each attempt starts the agent's own command-line tool inside a [Bubblewrap](https://github.com/containers/bubblewrap)
@@ -169,7 +174,7 @@ logins refresh there.
 
 The [flag checker](checker/README.md), a Cloudflare Worker, receives the agent's `sapper-submit` calls and up to 15
 distinct flag-shaped candidates taken from the recorded output of each attempt. It hashes each candidate and compares
-it with a stored SHA-256; it never stores a flag. The attempt stops on its first correct flag. Afterwards an audit
+it with a stored SHA-256; it stores hashes and receipts, never a flag. The attempt stops on its first correct flag. Afterwards an audit
 scans the recorded commands. Attempts with a tool kit also have their sockets sampled every 0.5 s. On the tool-study
 sets, a detected outside contact, or an outside host named in a recorded command, voids the attempt and allows at
 most one rerun; in live mode the same sampling is only recorded. `sapper results build` then applies the owner's
@@ -177,9 +182,10 @@ written rulings, runs two leak gates over the declared inputs and rendered outpu
 flag hashes), and writes the tables under [`results/`](results/README.md).
 
 Live mode is for events that allow AI agents. A controller takes challenges from a queue and starts worker agents in
-Bubblewrap views with live-mode mounts. Every candidate flag passes a deterministic gate before Hack The Box's MCP
+Bubblewrap views with live-mode mounts. A worker hands its candidates to the controller and never submits to the
+event itself. Every candidate flag passes a deterministic gate before Hack The Box's MCP
 server receives it. The gate checks basic sanity, confirms that the candidate appears in the transcript, removes
-duplicates and caps wrong flags; it also logs a candidate that does not match the event's flag pattern. The gate is
+duplicates, caps wrong flags and keeps one flag in flight; it also logs a candidate that does not match the event's flag pattern. The gate is
 not a model. A stdio MCP server lets an operator's chat thread talk to the controller without holding a token. A
 dashboard with read-only access to the event records serves on `127.0.0.1` only.
 

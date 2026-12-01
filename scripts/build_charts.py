@@ -218,6 +218,10 @@ def ctftiny_landscape(theme: dict[str, str]) -> str:
         gridlines(svg, c_sc, c_ticks[1:], y0, y)
         svg.line(P2, y0, P2, y)  # zero lines, broken at the group headings
         svg.line(P3, y0, P3, y)
+    ax = top + len(rows) * RH + len(groups) * GH + 6
+    axis(svg, s_sc, s_ticks, ax)
+    axis(svg, m_sc, m_ticks, ax, spine_top=ax - 7)
+    axis(svg, c_sc, c_ticks, ax, lambda v: f"${v:g}", spine_top=ax - 7)
     y = top
     for title, lanes in groups:
         y += GH
@@ -244,10 +248,6 @@ def ctftiny_landscape(theme: dict[str, str]) -> str:
                 svg.mark(c_sc(c), cy, role, diamond=beside)
                 svg.text(c_sc(c) + 9, cy + 4, label, "v")
             y += RH
-    ax = y + 6
-    axis(svg, s_sc, s_ticks, ax)
-    axis(svg, m_sc, m_ticks, ax, spine_top=y - 1)
-    axis(svg, c_sc, c_ticks, ax, lambda v: f"${v:g}", spine_top=y - 1)
     return svg.render()
 
 
@@ -306,6 +306,9 @@ def harness_comparison(theme: dict[str, str]) -> str:
         gridlines(svg, sc1, p1[2], ys[0] - 13, ax)
         gridlines(svg, t_sc, t_ticks[1:], ys[0] - 13, ax)
         gridlines(svg, c_sc, c_ticks[1:], ys[0] - 13, ax)
+        axis(svg, sc1, p1[2], ax)
+        axis(svg, t_sc, t_ticks, ax, spine_top=ys[0] - 13)
+        axis(svg, c_sc, c_ticks, ax, lambda v: f"${v:g}", spine_top=ys[0] - 13)
         for i, y in enumerate(ys):
             role = "slate" if beside[i] else "blue"
             svg.text(LBL, y + 4, names[i], "", "end")
@@ -314,9 +317,6 @@ def harness_comparison(theme: dict[str, str]) -> str:
                 svg.mark(sc(v), y, role, diamond=beside[i])
                 svg.text(sc(v) + 9, y + 4, lab, "v")
             draw_p1(sc1, i, y)
-        axis(svg, sc1, p1[2], ax)
-        axis(svg, t_sc, t_ticks, ax, spine_top=ys[0] - 13)
-        axis(svg, c_sc, c_ticks, ax, lambda v: f"${v:g}", spine_top=ys[0] - 13)
 
     # ---- Minefield Level 1: shared-task solves (of the three paired lanes' tasks, and of all four lanes' tasks)
     mf_beside = [bool(l.get("beside")) for l in lanes]
@@ -368,17 +368,18 @@ def harness_comparison(theme: dict[str, str]) -> str:
     block(top, "CTFTiny", f"{of} tasks, one run per lane",
           [NAMES[r["lane"].split("-")[0]] + (" †" if r is ref else "") for r in rows], ct_beside,
           [("Tasks solved", "with 95% Wilson interval"), ("Median solve time (s)", "over solved tasks"),
-           ("Cost (USD)", "list, lower bound")],
+           ("Cost (USD)", "≥: list price, a lower bound")],
           ct_p1, (lo_b, of, list(range(lo_b, of + 1, 2))),
           ct_t, 20 * math.ceil(max(ct_t) / 20), 20, ct_c, math.ceil(max(ct_c)), 1,
-          [usd(c) + (" spent" if r["spend_usd"] else "") for r, c in zip(rows, ct_c)])
+          [f"{usd(c)} spent" if r["spend_usd"] else ("≥ " if truthy(r["cost_lower_bound"]) else "") + usd(c)
+           for r, c in zip(rows, ct_c)])
 
     # ---- key
     y = 432
     svg.mark(4.5, y - 3.5, "blue", r=3.4)
-    svg.text(13, y, "paired: one frozen commit, key and task list", "s")
-    svg.mark(320, y - 3.5, "slate", diamond=True, r=3.4)
-    svg.text(329, y, "shown beside, not a controlled comparison", "s")
+    svg.text(13, y, "Minefield: paired lanes; CTFTiny: lanes of 2026-11-27, run side by side", "s")
+    svg.mark(420, y - 3.5, "slate", diamond=True, r=3.4)
+    svg.text(429, y, "a later run or a reference, shown beside", "s")
     return svg.render()
 
 
@@ -418,11 +419,16 @@ def self_parallelisation(theme: dict[str, str]) -> str:
     gridlines(svg, m_sc, m_ticks[1:], top, y_end)
     gridlines(svg, t_sc, t_ticks[1:], top, y_end)
     gridlines(svg, a_sc, a_ticks[1:], top, y_end)
+    ax = y_end + 6
+    axis(svg, m_sc, m_ticks, ax, spine_top=top)
+    axis(svg, t_sc, t_ticks, ax, spine_top=top)
+    axis(svg, a_sc, a_ticks, ax, spine_top=top)
 
     def dumbbell(sc, lane_v, twin_v, cy, fmt):
-        svg.line(sc(min(lane_v, twin_v)), cy, sc(max(lane_v, twin_v)), cy, "slate", 1)
-        svg.mark(sc(twin_v), cy, "slate", hollow=True)
-        svg.mark(sc(lane_v), cy, "blue")
+        dy = 4 if abs(sc(lane_v) - sc(twin_v)) < 9 else 0  # pull close pairs apart vertically, keep their x
+        svg.line(sc(twin_v), cy - dy, sc(lane_v), cy + dy, "slate", 1)
+        svg.mark(sc(twin_v), cy - dy, "slate", hollow=True)
+        svg.mark(sc(lane_v), cy + dy, "blue")
         low, high = (lane_v, twin_v) if lane_v <= twin_v else (twin_v, lane_v)
         svg.text(sc(low) - 9, cy + 4, fmt(low), "vm" if low == twin_v and lane_v != twin_v else "v", "end")
         svg.text(sc(high) + 9, cy + 4, fmt(high), "vm" if high == twin_v else "v")
@@ -438,11 +444,6 @@ def self_parallelisation(theme: dict[str, str]) -> str:
         svg.mark(a_sc(att), cy, "blue")
         svg.text(a_sc(att) + 9, cy + 4, str(att), "v")
         svg.text(NB, cy + 4, r["both_solved"], "vm", "end")
-
-    ax = y_end + 6
-    axis(svg, m_sc, m_ticks, ax, spine_top=top)
-    axis(svg, t_sc, t_ticks, ax, spine_top=top)
-    axis(svg, a_sc, a_ticks, ax, spine_top=top)
 
     y = height - 10
     svg.mark(4.5, y - 3.5, "blue", r=3.4)
