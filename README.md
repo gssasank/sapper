@@ -88,9 +88,9 @@ Figure 2 caption, the notes below it and the linked methods give the details, in
 </picture>
 
 *Figure 2. `deepseek-flash` at `max` effort through three harnesses, on 58 tasks of `minefield-lvl1-60` (Minefield
-Level 1, harder NYU CTF Bench tasks, paired per task) and on CTFTiny. ‡ KISS Sorcar's authors' profile was frozen two
-days after the paired lanes, from a later commit and with the throwaway home folder, so it is shown beside the others
-and never paired with them. † The DeepSeek Harness CTFTiny lane is the 2026-11-11 run: an unpaired reference. Data:
+Level 1, harder NYU CTF Bench tasks, paired per task) and on CTFTiny. ‡ KISS Sorcar's authors' profile ran two days
+after the other lanes from a later commit; on Minefield it also had the throwaway home folder the paired lanes lacked.
+It is shown beside the others and never paired with them. † The DeepSeek Harness CTFTiny lane is the 2026-11-11 run: an unpaired reference. Data:
 [`results/compare-minefield-lvl1-flash`](results/compare-minefield-lvl1-flash/README.md)
 ([`tasks.csv`](results/compare-minefield-lvl1-flash/tasks.csv), pairwise counts and median time ratios in
 [`pairs.csv`](results/compare-minefield-lvl1-flash/pairs.csv)) and
@@ -111,8 +111,8 @@ and `deepseek-flash` is an alias whose model may have moved since. It is not a c
 
 On the harder subset the three paired lanes are within four solves of each other, and one run per task cannot show
 whether such gaps would recur. Lane median capped times differ by
-about 1.5× (139.6 s for Pi against 206.7 s for KISS Sorcar with four tools), and list costs by about 1.4× ($4.54
-against $6.54).
+about 1.5× (139.6 s for Pi against 206.7 s for KISS Sorcar with four tools), and list costs by about 1.4× ($4.54 for
+DeepSeek Harness against $6.54 for KISS Sorcar with four tools).
 
 KISS compacts context only when the tokens it drops pay for the cache miss the compaction causes. At DeepSeek's
 prices a cache read costs 1/50 of a miss ($0.006 against $0.30 per million tokens,
