@@ -425,7 +425,7 @@ def self_parallelisation(theme: dict[str, str]) -> str:
     axis(svg, a_sc, a_ticks, ax, spine_top=top)
 
     def dumbbell(sc, lane_v, twin_v, cy, fmt):
-        dy = 4 if abs(sc(lane_v) - sc(twin_v)) < 9 else 0  # pull close pairs apart vertically, keep their x
+        dy = 5.5 if abs(sc(lane_v) - sc(twin_v)) < 11 else 0  # pull close pairs apart vertically, keep their x
         svg.line(sc(twin_v), cy - dy, sc(lane_v), cy + dy, "slate", 1)
         svg.mark(sc(twin_v), cy - dy, "slate", hollow=True)
         svg.mark(sc(lane_v), cy + dy, "blue")

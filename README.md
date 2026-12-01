@@ -43,8 +43,9 @@ Of the 11 baseline lanes (Claude, GPT and DeepSeek models, each through its vend
 tasks, so CTFTiny is close to its ceiling. The fastest median solve was 10.8 s (`mythos-medium`), and DeepSeek flash solved
 all 50 for $0.77. Lanes whose intervals overlap are not ranked. The time limit was 2 hours per attempt for the
 baseline lanes and 30 minutes for the later Pi and KISS Sorcar lanes. Lane IDs are short labels for the harness or
-profile, model, effort and Codex service tier (`-fast` is the priority tier); `lanes.csv` gives each in its own
-column.
+profile, model, effort and Codex service tier: `mythos` is claude-mythos-5-2, `opus` claude-opus-5-5, `sol-cyber`
+gpt-6-sol, `daybreak-blue` gpt-daybreak-blue-latest and `flash` deepseek-flash, and `-fast` is Codex's priority tier.
+`lanes.csv` gives each in its own column.
 
 Two GPT solves were excluded for using Codex's built-in web tool. "≥ $x" is a list-price estimate and a lower
 bound. "Spent" is DeepSeek's cost from token counts at the rate in force. "n/a": Codex
@@ -56,6 +57,8 @@ Figures 1 to 3 are rebuilt from the committed CSV and JSON files by `uv run pyth
 library only), in a light and a dark version; `tests/test_charts.py` checks that the committed SVGs match byte for
 byte.
 
+<a id="same-model-harness-study-separating-model-capability-from-agent-harness-design"></a>
+
 ## Harness comparison
 
 Agent results usually bundle two things: the model, and the harness around it (prompt, tools, context management,
@@ -63,8 +66,8 @@ error handling). This study holds the requested model alias and effort fixed: ev
 `max` effort. The three paired lanes on the harder subset also share one declared account, one task list, one frozen
 commit and a 30-minute cap. The harder-subset lanes and the later CTFTiny lanes ran with `--no-retries`, so provider
 errors and usage limits count as results; the harder-subset records include egress reruns and restarts after halts.
-The 2026-11-11 CTFTiny reference had retries enabled and recorded none. Run dates and isolation differed for some lanes, as
-marked in the figure; the linked methods give the load each lane ran under. Three harnesses are compared:
+The 2026-11-11 CTFTiny reference had retries enabled and recorded none. Run dates and isolation differed for some lanes; the
+Figure 2 caption, the notes below it and the linked methods give the details, including the load each lane ran under. Three harnesses are compared:
 
 - DeepSeek Harness, the vendor's own command-line agent (0.2.1-rc.2): shell, image reading and change-directory,
   with Sapper's evaluation prompt.
@@ -161,8 +164,9 @@ These figures are operator-reported; there is no published record.
   <img src="assets/charts/architecture.svg" alt="Sapper architecture schematic" width="760">
 </picture>
 
-*Figure 4. Schematic, not data, drawn for live events. In benchmarks, `sapper eval` takes the place of the chat
-client and Sapper MCP, and each agent's `sapper-submit` calls go straight to the hash-only checker. The Firecracker VM
+*Figure 4. Schematic, not data, drawn for live events. In benchmarks the controller is `sapper eval`, there is no
+chat client or Sapper MCP layer, and each agent's `sapper-submit` calls go directly to the hash-only checker.
+Langfuse export is an optional separate step after an attempt finishes. The Firecracker VM
 is a prototype that no run uses, and the automated judge is planned.*
 
 In benchmark runs the controller (`sapper eval`) runs each lane on every task and keeps one counted result per task.

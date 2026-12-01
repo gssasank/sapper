@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="566" viewBox="0 0 760 566" role="img" aria-labelledby="title desc">
 <title id="title">Sapper architecture</title>
-<desc id="desc">Schematic, not data. A chat or MCP client starts, checks, pauses and hints through Sapper's local stdio MCP server to a deterministic controller. The controller keeps a persistent session with Hack The Box's MCP server in live events, where its flag gate submits flags, or uses the Cloudflare checker's SHA-256 hash check in benchmarks. Inside a Sapper attempt, agents (Claude Code, Codex, DeepSeek Harness, Pi, KISS Sorcar) solve and check their flag but grade nothing, with curated tool kits, a Bubblewrap sandbox (a Firecracker VM is a prototype) and logging and audit. The logs feed a read-only operator dashboard, which leads back to the chat client; an automated judge is planned.</desc>
+<desc id="desc">Schematic, not data. A chat or MCP client starts, checks, pauses and hints through Sapper's local stdio MCP server to a deterministic controller. The controller keeps a persistent session with Hack The Box's MCP server in live events, where its flag gate submits flags, or uses the Cloudflare checker's SHA-256 hash check in benchmarks. Inside a Sapper attempt, agents (Claude Code, Codex, DeepSeek Harness, Pi, KISS Sorcar) solve and check their flag but grade nothing, with curated tool kits, a Bubblewrap sandbox (a Firecracker VM is a prototype) and logging and audit (an optional Langfuse export runs after an attempt). The logs feed a read-only operator dashboard, which leads back to the chat client; an automated judge is planned.</desc>
 <style>text{font-family:Arial, Helvetica, sans-serif;font-size:11.5px;fill:#9198a1}.h{font-size:12.5px;font-weight:700;fill:#e6edf3}.l{font-size:10.5px}</style>
 <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0.5L7.5 4L0 7.5Z" fill="#6e7681"/></marker></defs>
 <rect width="760" height="566" fill="#0d1117"/>
@@ -52,7 +52,7 @@
 <text x="230" y="471" class="h">Sandbox</text>
 <text x="230" y="486">Bubblewrap; Firecracker VM prototype</text>
 <text x="230" y="519" class="h">Logging and audit</text>
-<text x="230" y="534">JSONL run records, Langfuse, egress check</text>
+<text x="230" y="534">JSONL records, egress check, Langfuse export</text>
 <text x="24" y="296" class="h">Operator / dashboard</text>
 <text x="24" y="313">read-only UI;</text>
 <text x="24" y="328">automated judge planned</text>
