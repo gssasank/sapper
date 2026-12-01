@@ -8,7 +8,7 @@ Each figure is written twice: ``<name>.svg`` on a white ground for GitHub's ligh
 GitHub's dark canvas; the README picks one with ``<picture>``. Standard library only, and deterministic: the same
 inputs give byte-identical files (no dates, no random ids, fixed number formats, inputs read in file order). Every
 number drawn comes from a CSV or JSON file under ``results/``. Captions live in the README, not in the images.
-``architecture.svg`` and its dark twin are drawn by hand and are not built here.
+The architecture diagram (``architecture.png``) is drawn by hand and is not built here.
 """
 from __future__ import annotations
 

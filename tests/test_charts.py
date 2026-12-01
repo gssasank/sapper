@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "build_charts.py"
 COMMITTED = ROOT / "assets" / "charts"
-HAND_DRAWN = ["architecture.svg", "architecture-dark.svg"]
+HAND_DRAWN = ["architecture.png"]
 GENERATED = [f"{name}{suffix}.svg" for name in ("ctftiny-landscape", "harness-comparison", "self-parallelisation")
              for suffix in ("", "-dark")]
 
@@ -44,8 +44,8 @@ def test_two_builds_are_byte_identical_and_match_the_committed_figures(tmp_path)
             f"{name}: assets/charts is stale; run `uv run python scripts/build_charts.py`")
 
 
-def test_every_figure_is_valid_self_contained_svg():
-    for name in GENERATED + HAND_DRAWN:
+def test_every_generated_figure_is_valid_self_contained_svg():
+    for name in GENERATED:
         text = (COMMITTED / name).read_text(encoding="utf-8")
         root = ET.fromstring(text)  # well-formed XML
         assert root.tag == "{http://www.w3.org/2000/svg}svg", name
@@ -54,8 +54,13 @@ def test_every_figure_is_valid_self_contained_svg():
         assert "<script" not in text and "href=" not in text, name  # nothing external, nothing executable
 
 
+def test_the_hand_drawn_architecture_diagram_is_a_png():
+    for name in HAND_DRAWN:
+        assert (COMMITTED / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), name
+
+
 def test_light_and_dark_twins_differ_only_in_colour():
-    for light in [n for n in GENERATED + HAND_DRAWN if not n.endswith("-dark.svg")]:
+    for light in [n for n in GENERATED if not n.endswith("-dark.svg")]:
         dark = light.replace(".svg", "-dark.svg")
         a = (COMMITTED / light).read_text(encoding="utf-8")
         b = (COMMITTED / dark).read_text(encoding="utf-8")

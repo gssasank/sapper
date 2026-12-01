@@ -159,15 +159,16 @@ These figures are operator-reported; there is no published record.
 
 ## Architecture and isolation
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/charts/architecture-dark.svg">
-  <img src="assets/charts/architecture.svg" alt="Sapper architecture schematic" width="760">
-</picture>
+<img src="assets/charts/architecture.png" alt="Sapper architecture diagram" width="760">
 
-*Figure 4. Schematic, not data, drawn for live events. In benchmarks the controller is `sapper eval`, there is no
-chat client or Sapper MCP layer, and each agent's `sapper-submit` calls go directly to the hash-only checker.
-Langfuse export is an optional separate step after an attempt finishes. The Firecracker VM
-is a prototype that no run uses, and the automated judge is planned.*
+*Figure 4. The author's sketch of the live-event architecture; not data. In the benchmarks reported here the
+controller is `sapper eval`, there is no chat client or Sapper MCP layer, and each agent's `sapper-submit` calls go
+directly to the hash-only checker. At live events the controller talks to HTB's MCP server, keeping one session for
+most calls and opening a fresh one for each flag submission. Agents do not run preflight: the operator runs
+`sapper htb preflight` and the controller runs the same checks at start-up. The Firecracker VM is a measured prototype
+that no run uses yet. Curated tool kits are configured, not tuned automatically by difficulty: per lane and matched by
+category in tool studies, and per category (with optional per-agent overrides) at live events, where a category with no
+kit gets the standard sandbox. Langfuse export is a separate step after an attempt finishes.*
 
 In benchmark runs the controller (`sapper eval`) runs each lane on every task and keeps one counted result per task.
 Each attempt starts the agent's own command-line tool inside a [Bubblewrap](https://github.com/containers/bubblewrap)

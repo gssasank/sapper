@@ -84,5 +84,5 @@ old commit are not guaranteed to pass after such a rewrite.
 
 The README's data figures (`assets/charts/*.svg`, each with a `-dark.svg` twin for GitHub's dark theme) are drawn
 from these files by `uv run python scripts/build_charts.py` (standard library only, deterministic). After rebuilding a
-result set, rebuild the figures; `tests/test_charts.py` fails while they are stale. The architecture schematic is drawn
-by hand.
+result set, rebuild the figures; `tests/test_charts.py` fails while they are stale. The architecture diagram
+(`architecture.png`) is drawn by hand.
