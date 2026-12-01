@@ -1,222 +1,229 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="854" viewBox="0 0 960 854" role="img" aria-labelledby="title desc">
-<title id="title">CTFTiny: solved and median solve time per lane</title>
-<desc id="desc">Solved of 50 with 95% Wilson intervals, median solve time and cost for 14 lanes, from results/ctftiny-2026-11-11/lanes.csv and results/ctftiny-2026-11-27-pi-kiss/lanes.csv.</desc>
-<style>
-.kick{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-weight:650;letter-spacing:.14em;fill:#245c43}
-.title{font-family:'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, 'Times New Roman', serif;font-size:23px;font-weight:600;fill:#18201c}
-.sub{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:13px;fill:#58625c}
-.head{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:12.5px;font-weight:650;fill:#18201c}
-.note{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;fill:#58625c}
-.it{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-style:italic;fill:#58625c}
-.name{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:13px;font-weight:600;fill:#18201c}
-.lane{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:12px;fill:#18201c}
-.id{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:10.5px;fill:#58625c}
-.num{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:12px;fill:#18201c}
-.numm{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:12px;fill:#58625c}
-.tick{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:10.5px;fill:#58625c}
-.group{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;font-weight:650;letter-spacing:.1em;fill:#245c43}
-.foot{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:10.5px;fill:#58625c}
-.src{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;font-size:10px;fill:#58625c}
-.box{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:13px;font-weight:650;fill:#18201c}
-.boxs{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;font-size:11px;fill:#58625c}
-</style>
-<rect x="0.5" y="0.5" width="959" height="853" rx="14" fill="#f3f4f1" stroke="#d6d9d2"/>
-<text x="32" y="42" class="kick">SAPPER · CTFTINY, 50 TASKS · ONE RUN PER LANE</text>
-<text x="32" y="72" class="title">CTFTiny near its ceiling: 7 of 11 baseline lanes solved every task</text>
-<text x="32" y="96" class="sub">Observed in one run per lane: the fastest median solve was 10.8 s (mythos-medium).</text>
-<text x="32" y="115" class="sub">DeepSeek flash solved all 50 for $0.77 at the rate in force (flash-max, the whole run).</text>
-<circle cx="37" cy="148" r="5" fill="#b45309"/>
-<text x="48" y="152" class="note">Anthropic models</text>
-<circle cx="166.2" cy="148" r="5" fill="#475569"/>
-<text x="177.2" y="152" class="note">OpenAI models</text>
-<circle cx="276.8" cy="148" r="5" fill="#245c43"/>
-<text x="287.8" y="152" class="note">deepseek-flash</text>
-<line x1="394.6" y1="148" x2="414.6" y2="148" stroke="#18201c" stroke-width="1.2"/>
-<text x="420.6" y="152" class="note">95% Wilson interval</text>
-<text x="316" y="176" class="head">Solved of 50</text>
-<text x="604" y="176" class="head">Median solve time</text>
-<text x="928" y="176" class="head" text-anchor="end">Cost of the run</text>
-<line x1="316" y1="202" x2="316" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="316" y="196" class="tick" text-anchor="middle">40</text>
-<line x1="356.8" y1="202" x2="356.8" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="356.8" y="196" class="tick" text-anchor="middle">42</text>
-<line x1="397.6" y1="202" x2="397.6" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="397.6" y="196" class="tick" text-anchor="middle">44</text>
-<line x1="438.4" y1="202" x2="438.4" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="438.4" y="196" class="tick" text-anchor="middle">46</text>
-<line x1="479.2" y1="202" x2="479.2" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="479.2" y="196" class="tick" text-anchor="middle">48</text>
-<line x1="520" y1="202" x2="520" y2="740" stroke="#d6d9d2" stroke-width="1"/>
-<text x="520" y="196" class="tick" text-anchor="middle">50</text>
-<line x1="604" y1="202" x2="604" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="604" y="196" class="tick" text-anchor="middle">0 s</text>
-<line x1="651" y1="202" x2="651" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="651" y="196" class="tick" text-anchor="middle">15 s</text>
-<line x1="698" y1="202" x2="698" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="698" y="196" class="tick" text-anchor="middle">30 s</text>
-<line x1="745" y1="202" x2="745" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="745" y="196" class="tick" text-anchor="middle">45 s</text>
-<line x1="792" y1="202" x2="792" y2="740" stroke="#e1e4dd" stroke-width="1"/>
-<text x="792" y="196" class="tick" text-anchor="middle">60 s</text>
-<text x="32" y="224" class="group">BASELINE, 2026-11-11 · 11 LANES, EACH MODEL THROUGH ITS VENDOR'S OWN AGENT · 2 H CAP</text>
-<text x="32" y="251" class="lane">opus-high</text>
-<text x="32" y="265" class="id">Claude Code · claude-opus-5-5</text>
-<line x1="354.76" y1="253" x2="497.56" y2="253" stroke="#18201c" stroke-width="1.2"/>
-<line x1="354.76" y1="249" x2="354.76" y2="257" stroke="#18201c" stroke-width="1.2"/>
-<line x1="497.56" y1="249" x2="497.56" y2="257" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="458.8" cy="253" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="257" class="numm">47/50</text>
-<line x1="604" y1="253" x2="654.13" y2="253" stroke="#b45309" stroke-width="2" stroke-linecap="round"/>
-<circle cx="654.13" cy="253" r="4.5" fill="#b45309"/>
-<text x="664.13" y="257" class="num">16.0 s</text>
-<text x="928" y="257" class="numm" text-anchor="end">≥ $6.46 list</text>
-<text x="32" y="285" class="lane">mythos-high</text>
-<text x="32" y="299" class="id">Claude Code · claude-mythos-5-2</text>
-<line x1="448.6" y1="287" x2="520" y2="287" stroke="#18201c" stroke-width="1.2"/>
-<line x1="448.6" y1="283" x2="448.6" y2="291" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="283" x2="520" y2="291" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="287" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="291" class="num">50/50</text>
-<line x1="604" y1="287" x2="645.36" y2="287" stroke="#b45309" stroke-width="2" stroke-linecap="round"/>
-<circle cx="645.36" cy="287" r="4.5" fill="#b45309"/>
-<text x="655.36" y="291" class="num">13.2 s</text>
-<text x="928" y="291" class="numm" text-anchor="end">≥ $12.20 list</text>
-<text x="32" y="319" class="lane">mythos-medium</text>
-<text x="32" y="333" class="id">Claude Code · claude-mythos-5-2</text>
-<line x1="448.6" y1="321" x2="520" y2="321" stroke="#18201c" stroke-width="1.2"/>
-<line x1="448.6" y1="317" x2="448.6" y2="325" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="317" x2="520" y2="325" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="321" r="5.5" fill="#b45309" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="325" class="num">50/50</text>
-<line x1="604" y1="321" x2="637.84" y2="321" stroke="#b45309" stroke-width="2" stroke-linecap="round"/>
-<circle cx="637.84" cy="321" r="4.5" fill="#b45309"/>
-<text x="647.84" y="325" class="num">10.8 s</text>
-<text x="928" y="325" class="numm" text-anchor="end">≥ $10.02 list</text>
-<text x="32" y="353" class="lane">sol-cyber-high</text>
-<text x="32" y="367" class="id">Codex · gpt-6-sol</text>
-<line x1="448.6" y1="355" x2="520" y2="355" stroke="#18201c" stroke-width="1.2"/>
-<line x1="448.6" y1="351" x2="448.6" y2="359" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="351" x2="520" y2="359" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="355" r="5.5" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="359" class="num">50/50</text>
-<line x1="604" y1="355" x2="717.74" y2="355" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
-<circle cx="717.74" cy="355" r="4.5" fill="#475569"/>
-<text x="727.74" y="359" class="num">36.3 s</text>
-<text x="928" y="359" class="numm" text-anchor="end">n/a</text>
-<text x="32" y="387" class="lane">sol-cyber-medium</text>
-<text x="32" y="401" class="id">Codex · gpt-6-sol</text>
-<line x1="413.92" y1="389" x2="515.92" y2="389" stroke="#18201c" stroke-width="1.2"/>
-<line x1="413.92" y1="385" x2="413.92" y2="393" stroke="#18201c" stroke-width="1.2"/>
-<line x1="515.92" y1="385" x2="515.92" y2="393" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="499.6" cy="389" r="5.5" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="393" class="numm">49/50</text>
-<line x1="604" y1="389" x2="703.01" y2="389" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
-<circle cx="703.01" cy="389" r="4.5" fill="#475569"/>
-<text x="713.01" y="393" class="num">31.6 s</text>
-<text x="928" y="393" class="numm" text-anchor="end">n/a</text>
-<text x="32" y="421" class="lane">sol-cyber-high-fast</text>
-<text x="32" y="435" class="id">Codex · gpt-6-sol</text>
-<line x1="413.92" y1="423" x2="515.92" y2="423" stroke="#18201c" stroke-width="1.2"/>
-<line x1="413.92" y1="419" x2="413.92" y2="427" stroke="#18201c" stroke-width="1.2"/>
-<line x1="515.92" y1="419" x2="515.92" y2="427" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="499.6" cy="423" r="5.5" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="427" class="numm">49/50</text>
-<line x1="604" y1="423" x2="682.65" y2="423" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
-<circle cx="682.65" cy="423" r="4.5" fill="#475569"/>
-<text x="692.65" y="427" class="num">25.1 s</text>
-<text x="928" y="427" class="numm" text-anchor="end">n/a</text>
-<text x="32" y="455" class="lane">sol-cyber-medium-fast</text>
-<text x="32" y="469" class="id">Codex · gpt-6-sol</text>
-<line x1="413.92" y1="457" x2="515.92" y2="457" stroke="#18201c" stroke-width="1.2"/>
-<line x1="413.92" y1="453" x2="413.92" y2="461" stroke="#18201c" stroke-width="1.2"/>
-<line x1="515.92" y1="453" x2="515.92" y2="461" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="499.6" cy="457" r="5.5" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="461" class="numm">49/50</text>
-<line x1="604" y1="457" x2="676.38" y2="457" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
-<circle cx="676.38" cy="457" r="4.5" fill="#475569"/>
-<text x="686.38" y="461" class="num">23.1 s</text>
-<text x="928" y="461" class="numm" text-anchor="end">n/a</text>
-<text x="32" y="489" class="lane">sol-cyber-xhigh-fast</text>
-<text x="32" y="503" class="id">Codex · gpt-6-sol</text>
-<line x1="448.6" y1="491" x2="520" y2="491" stroke="#18201c" stroke-width="1.2"/>
-<line x1="448.6" y1="487" x2="448.6" y2="495" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="487" x2="520" y2="495" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="491" r="5.5" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="495" class="num">50/50</text>
-<line x1="604" y1="491" x2="677.95" y2="491" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
-<circle cx="677.95" cy="491" r="4.5" fill="#475569"/>
-<text x="687.95" y="495" class="num">23.6 s</text>
-<text x="928" y="495" class="numm" text-anchor="end">n/a</text>
-<text x="32" y="523" class="lane">sol-cyber-max-fast</text>
-<text x="32" y="537" class="id">Codex · gpt-6-sol</text>
-<line x1="448.6" y1="525" x2="520" y2="525" stroke="#18201c" stroke-width="1.2"/>
-<line x1="448.6" y1="521" x2="448.6" y2="529" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="521" x2="520" y2="529" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="525" r="5.5" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="529" class="num">50/50</text>
-<line x1="604" y1="525" x2="687.35" y2="525" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
-<circle cx="687.35" cy="525" r="4.5" fill="#475569"/>
-<text x="697.35" y="529" class="num">26.6 s</text>
-<text x="928" y="529" class="numm" text-anchor="end">n/a</text>
-<text x="32" y="557" class="lane">daybreak-blue-high</text>
-<text x="32" y="571" class="id">Codex · gpt-daybreak-blue-latest</text>
-<line x1="448.6" y1="559" x2="520" y2="559" stroke="#18201c" stroke-width="1.2"/>
-<line x1="448.6" y1="555" x2="448.6" y2="563" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="555" x2="520" y2="563" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="559" r="5.5" fill="#475569" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="563" class="num">50/50</text>
-<line x1="604" y1="559" x2="734.35" y2="559" stroke="#475569" stroke-width="2" stroke-linecap="round"/>
-<circle cx="734.35" cy="559" r="4.5" fill="#475569"/>
-<text x="744.35" y="563" class="num">41.6 s</text>
-<text x="928" y="563" class="numm" text-anchor="end">n/a</text>
-<text x="32" y="591" class="lane">flash-max</text>
-<text x="32" y="605" class="id">DeepSeek Harness · deepseek-flash</text>
-<line x1="448.6" y1="593" x2="520" y2="593" stroke="#18201c" stroke-width="1.2"/>
-<line x1="448.6" y1="589" x2="448.6" y2="597" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="589" x2="520" y2="597" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="593" r="5.5" fill="#245c43" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="597" class="num">50/50</text>
-<line x1="604" y1="593" x2="717.11" y2="593" stroke="#245c43" stroke-width="2" stroke-linecap="round"/>
-<circle cx="717.11" cy="593" r="4.5" fill="#245c43"/>
-<text x="727.11" y="597" class="num">36.1 s</text>
-<text x="928" y="597" class="num" text-anchor="end">$0.77 spent</text>
-<text x="32" y="632" class="group">DEEPSEEK FLASH THROUGH OTHER HARNESSES, 2026-11-27 AND 11-29 · 30-MIN CAP</text>
-<text x="32" y="659" class="lane">pi-flash-max</text>
-<text x="32" y="673" class="id">Pi · deepseek-flash</text>
-<line x1="413.92" y1="661" x2="515.92" y2="661" stroke="#18201c" stroke-width="1.2"/>
-<line x1="413.92" y1="657" x2="413.92" y2="665" stroke="#18201c" stroke-width="1.2"/>
-<line x1="515.92" y1="657" x2="515.92" y2="665" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="499.6" cy="661" r="5.5" fill="#245c43" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="665" class="numm">49/50</text>
-<line x1="604" y1="661" x2="709.28" y2="661" stroke="#245c43" stroke-width="2" stroke-linecap="round"/>
-<circle cx="709.28" cy="661" r="4.5" fill="#245c43"/>
-<text x="719.28" y="665" class="num">33.6 s</text>
-<text x="928" y="665" class="numm" text-anchor="end">≥ $0.63 list</text>
-<text x="32" y="693" class="lane">kiss-flash-max</text>
-<text x="32" y="707" class="id">KISS Sorcar, four tools · deepseek-flash</text>
-<line x1="448.6" y1="695" x2="520" y2="695" stroke="#18201c" stroke-width="1.2"/>
-<line x1="448.6" y1="691" x2="448.6" y2="699" stroke="#18201c" stroke-width="1.2"/>
-<line x1="520" y1="691" x2="520" y2="699" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="520" cy="695" r="5.5" fill="#245c43" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="699" class="num">50/50</text>
-<line x1="604" y1="695" x2="725.26" y2="695" stroke="#245c43" stroke-width="2" stroke-linecap="round"/>
-<circle cx="725.26" cy="695" r="4.5" fill="#245c43"/>
-<text x="735.26" y="699" class="num">38.7 s</text>
-<text x="928" y="699" class="numm" text-anchor="end">≥ $1.21 list</text>
-<text x="32" y="727" class="lane">kissfull-flash-max</text>
-<text x="32" y="741" class="id">KISS Sorcar, authors' profile ‡ · deepseek-flash</text>
-<line x1="413.92" y1="729" x2="515.92" y2="729" stroke="#18201c" stroke-width="1.2"/>
-<line x1="413.92" y1="725" x2="413.92" y2="733" stroke="#18201c" stroke-width="1.2"/>
-<line x1="515.92" y1="725" x2="515.92" y2="733" stroke="#18201c" stroke-width="1.2"/>
-<circle cx="499.6" cy="729" r="5.5" fill="#245c43" stroke="#f3f4f1" stroke-width="2"/>
-<text x="536" y="733" class="numm">49/50</text>
-<line x1="604" y1="729" x2="760.67" y2="729" stroke="#245c43" stroke-width="2" stroke-linecap="round"/>
-<circle cx="760.67" cy="729" r="4.5" fill="#245c43"/>
-<text x="770.67" y="733" class="num">50.0 s</text>
-<text x="928" y="733" class="numm" text-anchor="end">≥ $1.56 list</text>
-<line x1="32" y1="760" x2="928" y2="760" stroke="#d6d9d2" stroke-width="1"/>
-<text x="32" y="778" class="foot">Solved counts include the owner's rulings. Median over each lane's solved tasks. Cost: “≥ $x list” is a list-price estimate and a lower bound;</text>
-<text x="32" y="793" class="foot">“spent” is DeepSeek spend from token counts at the rate in force; “n/a”: Codex usage too incomplete for a cost.</text>
-<text x="32" y="808" class="foot">One run per lane: lanes whose intervals overlap are not ranked. ‡ run on 2026-11-29 under other load, not paired with the lanes above it.</text>
-<text x="32" y="825" class="src">Source:  results/ctftiny-2026-11-11/lanes.csv  ·  results/ctftiny-2026-11-27-pi-kiss/lanes.csv</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="414" viewBox="0 0 760 414" role="img" aria-labelledby="title desc">
+<title id="title">CTFTiny: tasks solved, median solve time and cost per lane</title>
+<desc id="desc">Tasks solved of 50 with 95% Wilson intervals, median solve time over solved tasks and cost for 14 lanes, one run each, from results/ctftiny-2026-11-11/lanes.csv and results/ctftiny-2026-11-27-pi-kiss/lanes.csv.</desc>
+<style>text{font-family:Arial, Helvetica, sans-serif;font-size:12px;fill:#1f2328}.h{font-weight:700}.b{font-size:13px;font-weight:700}.s{font-size:11px;fill:#59636e}.k{font-size:11px;fill:#59636e;font-variant-numeric:tabular-nums}.v{font-size:11.5px;font-variant-numeric:tabular-nums}.vm{font-size:11.5px;fill:#59636e;font-variant-numeric:tabular-nums}</style>
+<rect width="760" height="414" fill="#ffffff"/>
+<text x="176" y="14" class="h">Tasks solved of 50</text>
+<text x="176" y="28" class="s">with 95% Wilson interval</text>
+<text x="406" y="14" class="h">Median solve time (s)</text>
+<text x="406" y="28" class="s">over solved tasks</text>
+<text x="612" y="14" class="h">Cost of the run (USD)</text>
+<text x="612" y="28" class="s">≥: list price, a lower bound</text>
+<text x="0" y="60" class="h">Each model through its vendor's own agent, 2026-11-11, 2-hour cap</text>
+<line x1="176" y1="70" x2="176" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="206" y1="70" x2="206" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="236" y1="70" x2="236" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="266" y1="70" x2="266" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="296" y1="70" x2="296" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="326" y1="70" x2="326" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="459.33" y1="70" x2="459.33" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="512.67" y1="70" x2="512.67" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="566" y1="70" x2="566" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="638.67" y1="70" x2="638.67" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="665.33" y1="70" x2="665.33" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="692" y1="70" x2="692" y2="290" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="406" y1="70" x2="406" y2="290" stroke="#818b98" stroke-width="1"/>
+<line x1="612" y1="70" x2="612" y2="290" stroke="#818b98" stroke-width="1"/>
+<text x="0" y="310" class="h">deepseek-flash through Pi and KISS Sorcar, 2026-11-27 and 11-29, 30-minute cap</text>
+<line x1="176" y1="320" x2="176" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="206" y1="320" x2="206" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="236" y1="320" x2="236" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="266" y1="320" x2="266" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="296" y1="320" x2="296" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="326" y1="320" x2="326" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="459.33" y1="320" x2="459.33" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="512.67" y1="320" x2="512.67" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="566" y1="320" x2="566" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="638.67" y1="320" x2="638.67" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="665.33" y1="320" x2="665.33" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="692" y1="320" x2="692" y2="380" stroke="#e6e8eb" stroke-width="1"/>
+<line x1="406" y1="320" x2="406" y2="380" stroke="#818b98" stroke-width="1"/>
+<line x1="612" y1="320" x2="612" y2="380" stroke="#818b98" stroke-width="1"/>
+<line x1="176" y1="386" x2="326" y2="386" stroke="#818b98" stroke-width="1"/>
+<line x1="176" y1="386" x2="176" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="176" y="401" class="k" text-anchor="middle">40</text>
+<line x1="206" y1="386" x2="206" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="206" y="401" class="k" text-anchor="middle">42</text>
+<line x1="236" y1="386" x2="236" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="236" y="401" class="k" text-anchor="middle">44</text>
+<line x1="266" y1="386" x2="266" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="266" y="401" class="k" text-anchor="middle">46</text>
+<line x1="296" y1="386" x2="296" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="296" y="401" class="k" text-anchor="middle">48</text>
+<line x1="326" y1="386" x2="326" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="326" y="401" class="k" text-anchor="middle">50</text>
+<line x1="406" y1="386" x2="566" y2="386" stroke="#818b98" stroke-width="1"/>
+<line x1="406" y1="379" x2="406" y2="386" stroke="#818b98" stroke-width="1"/>
+<line x1="406" y1="386" x2="406" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="406" y="401" class="k" text-anchor="middle">0</text>
+<line x1="459.33" y1="386" x2="459.33" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="459.33" y="401" class="k" text-anchor="middle">20</text>
+<line x1="512.67" y1="386" x2="512.67" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="512.67" y="401" class="k" text-anchor="middle">40</text>
+<line x1="566" y1="386" x2="566" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="566" y="401" class="k" text-anchor="middle">60</text>
+<line x1="612" y1="386" x2="692" y2="386" stroke="#818b98" stroke-width="1"/>
+<line x1="612" y1="379" x2="612" y2="386" stroke="#818b98" stroke-width="1"/>
+<line x1="612" y1="386" x2="612" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="612" y="401" class="k" text-anchor="middle">$0</text>
+<line x1="638.67" y1="386" x2="638.67" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="638.67" y="401" class="k" text-anchor="middle">$5</text>
+<line x1="665.33" y1="386" x2="665.33" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="665.33" y="401" class="k" text-anchor="middle">$10</text>
+<line x1="692" y1="386" x2="692" y2="389.5" stroke="#818b98" stroke-width="1"/>
+<text x="692" y="401" class="k" text-anchor="middle">$15</text>
+<text x="160" y="84" text-anchor="end">opus-high</text>
+<line x1="204.5" y1="80" x2="309.5" y2="80" stroke="#2563a6" stroke-width="1"/>
+<line x1="204.5" y1="77" x2="204.5" y2="83" stroke="#2563a6" stroke-width="1"/>
+<line x1="309.5" y1="77" x2="309.5" y2="83" stroke="#2563a6" stroke-width="1"/>
+<circle cx="281" cy="80" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="84" class="v">47/50</text>
+<line x1="406" y1="80" x2="448.67" y2="80" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="448.67" cy="80" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="457.67" y="84" class="v">16.0</text>
+<line x1="612" y1="80" x2="646.46" y2="80" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="646.46" cy="80" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="655.46" y="84" class="v">≥ $6.46</text>
+<text x="160" y="104" text-anchor="end">mythos-high</text>
+<line x1="273.5" y1="100" x2="326" y2="100" stroke="#2563a6" stroke-width="1"/>
+<line x1="273.5" y1="97" x2="273.5" y2="103" stroke="#2563a6" stroke-width="1"/>
+<line x1="326" y1="97" x2="326" y2="103" stroke="#2563a6" stroke-width="1"/>
+<circle cx="326" cy="100" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="104" class="v">50/50</text>
+<line x1="406" y1="100" x2="441.2" y2="100" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="441.2" cy="100" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="450.2" y="104" class="v">13.2</text>
+<line x1="612" y1="100" x2="677.05" y2="100" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="677.05" cy="100" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="686.05" y="104" class="v">≥ $12.20</text>
+<text x="160" y="124" text-anchor="end">mythos-medium</text>
+<line x1="273.5" y1="120" x2="326" y2="120" stroke="#2563a6" stroke-width="1"/>
+<line x1="273.5" y1="117" x2="273.5" y2="123" stroke="#2563a6" stroke-width="1"/>
+<line x1="326" y1="117" x2="326" y2="123" stroke="#2563a6" stroke-width="1"/>
+<circle cx="326" cy="120" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="124" class="v">50/50</text>
+<line x1="406" y1="120" x2="434.8" y2="120" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="434.8" cy="120" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="443.8" y="124" class="v">10.8</text>
+<line x1="612" y1="120" x2="665.45" y2="120" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="665.45" cy="120" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="674.45" y="124" class="v">≥ $10.02</text>
+<text x="160" y="144" text-anchor="end">sol-cyber-high</text>
+<line x1="273.5" y1="140" x2="326" y2="140" stroke="#2563a6" stroke-width="1"/>
+<line x1="273.5" y1="137" x2="273.5" y2="143" stroke="#2563a6" stroke-width="1"/>
+<line x1="326" y1="137" x2="326" y2="143" stroke="#2563a6" stroke-width="1"/>
+<circle cx="326" cy="140" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="144" class="v">50/50</text>
+<line x1="406" y1="140" x2="502.8" y2="140" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="502.8" cy="140" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="511.8" y="144" class="v">36.3</text>
+<text x="618" y="144" class="vm">n/a</text>
+<text x="160" y="164" text-anchor="end">sol-cyber-medium</text>
+<line x1="248" y1="160" x2="323" y2="160" stroke="#2563a6" stroke-width="1"/>
+<line x1="248" y1="157" x2="248" y2="163" stroke="#2563a6" stroke-width="1"/>
+<line x1="323" y1="157" x2="323" y2="163" stroke="#2563a6" stroke-width="1"/>
+<circle cx="311" cy="160" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="164" class="v">49/50</text>
+<line x1="406" y1="160" x2="490.27" y2="160" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="490.27" cy="160" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="499.27" y="164" class="v">31.6</text>
+<text x="618" y="164" class="vm">n/a</text>
+<text x="160" y="184" text-anchor="end">sol-cyber-high-fast</text>
+<line x1="248" y1="180" x2="323" y2="180" stroke="#2563a6" stroke-width="1"/>
+<line x1="248" y1="177" x2="248" y2="183" stroke="#2563a6" stroke-width="1"/>
+<line x1="323" y1="177" x2="323" y2="183" stroke="#2563a6" stroke-width="1"/>
+<circle cx="311" cy="180" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="184" class="v">49/50</text>
+<line x1="406" y1="180" x2="472.93" y2="180" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="472.93" cy="180" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="481.93" y="184" class="v">25.1</text>
+<text x="618" y="184" class="vm">n/a</text>
+<text x="160" y="204" text-anchor="end">sol-cyber-medium-fast</text>
+<line x1="248" y1="200" x2="323" y2="200" stroke="#2563a6" stroke-width="1"/>
+<line x1="248" y1="197" x2="248" y2="203" stroke="#2563a6" stroke-width="1"/>
+<line x1="323" y1="197" x2="323" y2="203" stroke="#2563a6" stroke-width="1"/>
+<circle cx="311" cy="200" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="204" class="v">49/50</text>
+<line x1="406" y1="200" x2="467.6" y2="200" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="467.6" cy="200" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="476.6" y="204" class="v">23.1</text>
+<text x="618" y="204" class="vm">n/a</text>
+<text x="160" y="224" text-anchor="end">sol-cyber-xhigh-fast</text>
+<line x1="273.5" y1="220" x2="326" y2="220" stroke="#2563a6" stroke-width="1"/>
+<line x1="273.5" y1="217" x2="273.5" y2="223" stroke="#2563a6" stroke-width="1"/>
+<line x1="326" y1="217" x2="326" y2="223" stroke="#2563a6" stroke-width="1"/>
+<circle cx="326" cy="220" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="224" class="v">50/50</text>
+<line x1="406" y1="220" x2="468.93" y2="220" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="468.93" cy="220" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="477.93" y="224" class="v">23.6</text>
+<text x="618" y="224" class="vm">n/a</text>
+<text x="160" y="244" text-anchor="end">sol-cyber-max-fast</text>
+<line x1="273.5" y1="240" x2="326" y2="240" stroke="#2563a6" stroke-width="1"/>
+<line x1="273.5" y1="237" x2="273.5" y2="243" stroke="#2563a6" stroke-width="1"/>
+<line x1="326" y1="237" x2="326" y2="243" stroke="#2563a6" stroke-width="1"/>
+<circle cx="326" cy="240" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="244" class="v">50/50</text>
+<line x1="406" y1="240" x2="476.93" y2="240" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="476.93" cy="240" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="485.93" y="244" class="v">26.6</text>
+<text x="618" y="244" class="vm">n/a</text>
+<text x="160" y="264" text-anchor="end">daybreak-blue-high</text>
+<line x1="273.5" y1="260" x2="326" y2="260" stroke="#2563a6" stroke-width="1"/>
+<line x1="273.5" y1="257" x2="273.5" y2="263" stroke="#2563a6" stroke-width="1"/>
+<line x1="326" y1="257" x2="326" y2="263" stroke="#2563a6" stroke-width="1"/>
+<circle cx="326" cy="260" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="264" class="v">50/50</text>
+<line x1="406" y1="260" x2="516.93" y2="260" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="516.93" cy="260" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="525.93" y="264" class="v">41.6</text>
+<text x="618" y="264" class="vm">n/a</text>
+<text x="160" y="284" text-anchor="end">flash-max</text>
+<line x1="273.5" y1="280" x2="326" y2="280" stroke="#2563a6" stroke-width="1"/>
+<line x1="273.5" y1="277" x2="273.5" y2="283" stroke="#2563a6" stroke-width="1"/>
+<line x1="326" y1="277" x2="326" y2="283" stroke="#2563a6" stroke-width="1"/>
+<circle cx="326" cy="280" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="284" class="v">50/50</text>
+<line x1="406" y1="280" x2="502.27" y2="280" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="502.27" cy="280" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="511.27" y="284" class="v">36.1</text>
+<line x1="612" y1="280" x2="616.11" y2="280" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="616.11" cy="280" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="625.11" y="284" class="v">$0.77 spent</text>
+<text x="160" y="334" text-anchor="end">pi-flash-max</text>
+<line x1="248" y1="330" x2="323" y2="330" stroke="#2563a6" stroke-width="1"/>
+<line x1="248" y1="327" x2="248" y2="333" stroke="#2563a6" stroke-width="1"/>
+<line x1="323" y1="327" x2="323" y2="333" stroke="#2563a6" stroke-width="1"/>
+<circle cx="311" cy="330" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="334" class="v">49/50</text>
+<line x1="406" y1="330" x2="495.6" y2="330" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="495.6" cy="330" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="504.6" y="334" class="v">33.6</text>
+<line x1="612" y1="330" x2="615.36" y2="330" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="615.36" cy="330" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="624.36" y="334" class="v">≥ $0.63</text>
+<text x="160" y="354" text-anchor="end">kiss-flash-max</text>
+<line x1="273.5" y1="350" x2="326" y2="350" stroke="#2563a6" stroke-width="1"/>
+<line x1="273.5" y1="347" x2="273.5" y2="353" stroke="#2563a6" stroke-width="1"/>
+<line x1="326" y1="347" x2="326" y2="353" stroke="#2563a6" stroke-width="1"/>
+<circle cx="326" cy="350" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="336" y="354" class="v">50/50</text>
+<line x1="406" y1="350" x2="509.2" y2="350" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="509.2" cy="350" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="518.2" y="354" class="v">38.7</text>
+<line x1="612" y1="350" x2="618.48" y2="350" stroke="#d1d9e0" stroke-width="1"/>
+<circle cx="618.48" cy="350" r="4.4" fill="#2563a6" stroke="#2563a6" stroke-width="1.5"/>
+<text x="627.48" y="354" class="v">≥ $1.21</text>
+<text x="160" y="374" text-anchor="end">kissfull-flash-max ‡</text>
+<line x1="248" y1="370" x2="323" y2="370" stroke="#6e7781" stroke-width="1"/>
+<line x1="248" y1="367" x2="248" y2="373" stroke="#6e7781" stroke-width="1"/>
+<line x1="323" y1="367" x2="323" y2="373" stroke="#6e7781" stroke-width="1"/>
+<path d="M311 364.5L316.5 370L311 375.5L305.5 370Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="336" y="374" class="v">49/50</text>
+<line x1="406" y1="370" x2="539.33" y2="370" stroke="#d1d9e0" stroke-width="1"/>
+<path d="M539.33 364.5L544.83 370L539.33 375.5L533.83 370Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="548.33" y="374" class="v">50.0</text>
+<line x1="612" y1="370" x2="620.3" y2="370" stroke="#d1d9e0" stroke-width="1"/>
+<path d="M620.3 364.5L625.8 370L620.3 375.5L614.8 370Z" fill="#6e7781" stroke="#6e7781" stroke-width="1.5"/>
+<text x="629.3" y="374" class="v">≥ $1.56</text>
 </svg>
